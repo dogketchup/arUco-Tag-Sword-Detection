@@ -1,0 +1,24 @@
+I have a four faced cube with 4 aruCo tags per face totaling 16 detectable ArUcoTags at the forte or base of a kendo shinai
+at the tip of the shinai I have smaller cube with 4 arUco tags to label the orientation of the tip
+
+For cameras I want to be able to specify a web or stereo camera and use the calibration script generated with the AruCo planes from the mesh calibrate repo
+
+my goal is to have a pipeline where camera-> detects aruco tags-> detects camera pose from visible tags and orientation-> deducts the shania position and velocity-> smoothes and estimates said pose with a kalman filter->
+output a stream of sword poses
+
+ this stream should have a visualize option for where a UDP stream pipes into a mujocu sword simulator
+
+ the stream should denote (head, point 1 position, point 2 position, point 1 velocity, point 2 velocity) where depth should be taken from the calibrated stereo camera
+
+ there should be  mujocu UI element for saving the stream to a csv file for a svm classifier
+
+ Once the base case is written in python I want a c++ header and source file  doing essentially the same thing for streaming the pose(use a callback function in main so I can edit later where the stream goes/poses do)
+ and create a web UI that shows the webcamera or stereo display with a 3js representation of the mujocu swords
+
+ the web ui should have a /tutorial endpoint explaining all the math homography and localization /tracking used in this project
+
+ create a tutorial md file for how to run this along with a docker compose file and a place holder cloudflare
+
+I'm attaching an image of the arUco tag shinai, and the smallest number should represet the flase edge of a messer or the spine of a katana
+
+data should also be able to be saved for an imitation policy training set where a judge starts the record, the blade/shinai interactions and poses are logged, and when the jusge stops recording they select (draw, point left, point right, dismiss) as options to add metadata labels for when an RL policy is run on the imitation
