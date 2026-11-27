@@ -533,3 +533,16 @@ Answered; no files changed. Where the calibration data lives:
 ### Summary of what was done
 - Added the calibration frame folders (`calibration/stereo_frames*/`, `calibration/annotated*/`) to `.gitignore`. `recordings/`, `data/`, `.venv/` and `cpp/build/` were already ignored.
 - Created the branch `shinai-pipeline` (the repo was on `main`) and committed the code, configs, calibration results, docs and this log.
+
+---
+
+## 2026-11-27 — Prompt 16
+
+> push branch, also can this render points as mujocu or just rviz?
+
+### Summary of what was done
+- Pushed branch `shinai-pipeline` to `origin` (this log entry was committed first).
+- Answered the rendering question (summary below). No rendering code changed.
+  - Sword poses render in the custom MuJoCo viewer (`viz/mujoco_viewer.py`) and the web UI (three.js). There is no RViz/ROS integration.
+  - The MuJoCo viewer draws p1/p2 as the sword body, velocity arrows and the blade-gap line. It does not yet draw raw points (tag corners, triangulated points, a stereo depth cloud).
+  - Offered: (a) point rendering in the MuJoCo viewer (scene spheres from extra stream fields), or (b) an optional ROS 2 publisher (TF, Marker, PointCloud2) for RViz.
