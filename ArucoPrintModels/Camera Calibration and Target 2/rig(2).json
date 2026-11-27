@@ -1,0 +1,121 @@
+{
+  "format": "meshcalibrate-rig/1",
+  "name": "meshcalibrate corner rig",
+  "units": "mm",
+  "dictionary": "DICT_ARUCO_ORIGINAL",
+  "frame": "origin = inner corner where the floor top face (z=0) and the wall faces y=0 and x=0 meet; +x,+y along the floor, +z up; faces span [0,S] on each axis",
+  "corner_order": "opencv: TL,TR,BR,BL as printed",
+  "planes": [
+    {
+      "name": "floor",
+      "normal": [0, 0, 1],
+      "u": [1, 0, 0],
+      "v": [0, -1, 0]
+    },
+    {
+      "name": "wall_xz",
+      "normal": [0, 1, 0],
+      "u": [-1, 0, 0],
+      "v": [0, 0, -1]
+    },
+    {
+      "name": "wall_yz",
+      "normal": [1, 0, 0],
+      "u": [0, 1, 0],
+      "v": [0, 0, -1]
+    }
+  ],
+  "tags": [
+    {
+      "id": 92,
+      "plane": "floor",
+      "size_mm": 35,
+      "center": [25, 75, 0],
+      "corners": [[7.5, 92.5, 0], [42.5, 92.5, 0], [42.5, 57.5, 0], [7.5, 57.5, 0]]
+    },
+    {
+      "id": 93,
+      "plane": "floor",
+      "size_mm": 35,
+      "center": [75, 75, 0],
+      "corners": [[57.5, 92.5, 0], [92.5, 92.5, 0], [92.5, 57.5, 0], [57.5, 57.5, 0]]
+    },
+    {
+      "id": 94,
+      "plane": "floor",
+      "size_mm": 35,
+      "center": [25, 25, 0],
+      "corners": [[7.5, 42.5, 0], [42.5, 42.5, 0], [42.5, 7.5, 0], [7.5, 7.5, 0]]
+    },
+    {
+      "id": 95,
+      "plane": "floor",
+      "size_mm": 35,
+      "center": [75, 25, 0],
+      "corners": [[57.5, 42.5, 0], [92.5, 42.5, 0], [92.5, 7.5, 0], [57.5, 7.5, 0]]
+    },
+    {
+      "id": 96,
+      "plane": "wall_xz",
+      "size_mm": 35,
+      "center": [75, 0, 75],
+      "corners": [[92.5, 0, 92.5], [57.5, 0, 92.5], [57.5, 0, 57.5], [92.5, 0, 57.5]]
+    },
+    {
+      "id": 97,
+      "plane": "wall_xz",
+      "size_mm": 35,
+      "center": [25, 0, 75],
+      "corners": [[42.5, 0, 92.5], [7.5, 0, 92.5], [7.5, 0, 57.5], [42.5, 0, 57.5]]
+    },
+    {
+      "id": 98,
+      "plane": "wall_xz",
+      "size_mm": 35,
+      "center": [75, 0, 25],
+      "corners": [[92.5, 0, 42.5], [57.5, 0, 42.5], [57.5, 0, 7.5], [92.5, 0, 7.5]]
+    },
+    {
+      "id": 99,
+      "plane": "wall_xz",
+      "size_mm": 35,
+      "center": [25, 0, 25],
+      "corners": [[42.5, 0, 42.5], [7.5, 0, 42.5], [7.5, 0, 7.5], [42.5, 0, 7.5]]
+    },
+    {
+      "id": 100,
+      "plane": "wall_yz",
+      "size_mm": 35,
+      "center": [0, 25, 75],
+      "corners": [[0, 7.5, 92.5], [0, 42.5, 92.5], [0, 42.5, 57.5], [0, 7.5, 57.5]]
+    },
+    {
+      "id": 101,
+      "plane": "wall_yz",
+      "size_mm": 35,
+      "center": [0, 75, 75],
+      "corners": [[0, 57.5, 92.5], [0, 92.5, 92.5], [0, 92.5, 57.5], [0, 57.5, 57.5]]
+    },
+    {
+      "id": 102,
+      "plane": "wall_yz",
+      "size_mm": 35,
+      "center": [0, 25, 25],
+      "corners": [[0, 7.5, 42.5], [0, 42.5, 42.5], [0, 42.5, 7.5], [0, 7.5, 7.5]]
+    },
+    {
+      "id": 103,
+      "plane": "wall_yz",
+      "size_mm": 35,
+      "center": [0, 75, 25],
+      "corners": [[0, 57.5, 42.5], [0, 92.5, 42.5], [0, 92.5, 7.5], [0, 57.5, 7.5]]
+    }
+  ],
+  "print": {
+    "mode": "rig",
+    "face_mm": 100,
+    "thickness_mm": 5,
+    "inlay_depth_mm": 1,
+    "layout": "grid"
+  }
+}

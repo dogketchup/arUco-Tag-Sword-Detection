@@ -1,0 +1,5 @@
+tag_id,center_x_mm,center_y_mm,center_z_mm,size_mm,plane_id
+56,16.2,48.6,0,24,floor
+57,48.6,48.6,0,24,floor
+58,16.2,16.2,0,24,floor
+59,48.6,16.2,0,24,floor

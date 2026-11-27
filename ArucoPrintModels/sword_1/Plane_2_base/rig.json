@@ -1,0 +1,53 @@
+{
+  "format": "meshcalibrate-rig/1",
+  "name": "meshcalibrate single plate",
+  "units": "mm",
+  "dictionary": "DICT_ARUCO_ORIGINAL",
+  "frame": "origin = corner of the plate top face (z=0, the marker face); +x,+y along the plate, +z up out of the markers; the face spans [0,S] x [0,S]",
+  "corner_order": "opencv: TL,TR,BR,BL as printed",
+  "planes": [
+    {
+      "name": "floor",
+      "normal": [0, 0, 1],
+      "u": [1, 0, 0],
+      "v": [0, -1, 0]
+    }
+  ],
+  "tags": [
+    {
+      "id": 44,
+      "plane": "floor",
+      "size_mm": 24,
+      "center": [16.2, 48.6, 0],
+      "corners": [[4.2, 60.6, 0], [28.2, 60.6, 0], [28.2, 36.6, 0], [4.2, 36.6, 0]]
+    },
+    {
+      "id": 45,
+      "plane": "floor",
+      "size_mm": 24,
+      "center": [48.6, 48.6, 0],
+      "corners": [[36.6, 60.6, 0], [60.6, 60.6, 0], [60.6, 36.6, 0], [36.6, 36.6, 0]]
+    },
+    {
+      "id": 46,
+      "plane": "floor",
+      "size_mm": 24,
+      "center": [16.2, 16.2, 0],
+      "corners": [[4.2, 28.2, 0], [28.2, 28.2, 0], [28.2, 4.2, 0], [4.2, 4.2, 0]]
+    },
+    {
+      "id": 47,
+      "plane": "floor",
+      "size_mm": 24,
+      "center": [48.6, 16.2, 0],
+      "corners": [[36.6, 28.2, 0], [60.6, 28.2, 0], [60.6, 4.2, 0], [36.6, 4.2, 0]]
+    }
+  ],
+  "print": {
+    "mode": "plane",
+    "face_mm": 64.8,
+    "thickness_mm": 5,
+    "inlay_depth_mm": 1,
+    "layout": "grid"
+  }
+}

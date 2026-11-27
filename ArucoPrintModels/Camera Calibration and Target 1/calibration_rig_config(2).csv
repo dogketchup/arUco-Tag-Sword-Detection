@@ -1,0 +1,13 @@
+tag_id,center_x_mm,center_y_mm,center_z_mm,size_mm,plane_id
+80,25,75,0,35,floor
+81,75,75,0,35,floor
+82,25,25,0,35,floor
+83,75,25,0,35,floor
+84,75,0,75,35,wall_xz
+85,25,0,75,35,wall_xz
+86,75,0,25,35,wall_xz
+87,25,0,25,35,wall_xz
+88,0,25,75,35,wall_yz
+89,0,75,75,35,wall_yz
+90,0,25,25,35,wall_yz
+91,0,75,25,35,wall_yz

@@ -1,0 +1,32 @@
+{
+  "format": "meshcalibrate-rig/1",
+  "name": "meshcalibrate single plate",
+  "units": "mm",
+  "dictionary": "DICT_ARUCO_ORIGINAL",
+  "frame": "origin = corner of the plate top face (z=0, the marker face); +x,+y along the plate, +z up out of the markers; the face spans [0,S] x [0,S]",
+  "corner_order": "opencv: TL,TR,BR,BL as printed",
+  "planes": [
+    {
+      "name": "floor",
+      "normal": [0, 0, 1],
+      "u": [1, 0, 0],
+      "v": [0, -1, 0]
+    }
+  ],
+  "tags": [
+    {
+      "id": 1,
+      "plane": "floor",
+      "size_mm": 17.5,
+      "center": [12, 12, 0],
+      "corners": [[3.25, 20.75, 0], [20.75, 20.75, 0], [20.75, 3.25, 0], [3.25, 3.25, 0]]
+    }
+  ],
+  "print": {
+    "mode": "plane",
+    "face_mm": 24,
+    "thickness_mm": 3,
+    "inlay_depth_mm": 1,
+    "layout": "grid"
+  }
+}
