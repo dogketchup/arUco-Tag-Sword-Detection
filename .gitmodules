@@ -1,0 +1,3 @@
+[submodule "MeshCalibrate"]
+	path = MeshCalibrate
+	url = git@github.com:dogketchup/MeshCalibrate.git
