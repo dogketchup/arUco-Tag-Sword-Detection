@@ -1,0 +1,10 @@
+# tracker + web UI
+numpy>=1.24
+opencv-python>=4.8          # use opencv-python-headless on servers / in Docker
+# MuJoCo viewer (runs on the desktop, receives the UDP stream)
+mujoco>=3.1
+glfw>=2.6
+# capture/solve_cube.py (plate assembly from a turnaround)
+scipy>=1.10
+# tests
+pytest>=7

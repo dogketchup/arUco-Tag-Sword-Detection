@@ -1,0 +1,382 @@
+{
+ "format": "meshcalibrate-stereo/1",
+ "rig": "meshcalibrate corner rig",
+ "camera1": {
+  "image_size": [
+   1600,
+   1200
+  ],
+  "K": [
+   [
+    865.807312,
+    0.0,
+    773.980088
+   ],
+   [
+    0.0,
+    863.421775,
+    598.096848
+   ],
+   [
+    0.0,
+    0.0,
+    1.0
+   ]
+  ],
+  "dist": [
+   0.0663391,
+   -0.3620384,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "rms_px": 1.3425145667917682,
+  "source": "calibrated here (planes)",
+  "fov_deg": {
+   "h": 85.48,
+   "v": 69.59,
+   "d": 98.28
+  },
+  "notes": [
+   "k3 and tangential p1, p2 fixed at 0",
+   "k2 fixed: 420 corners reaching 41% of the way to the image corners (freed with 120+ corners reaching 60%: put the rig near the edges in some photos)"
+  ]
+ },
+ "camera2": {
+  "image_size": [
+   1600,
+   1200
+  ],
+  "K": [
+   [
+    867.577186,
+    0.0,
+    827.293588
+   ],
+   [
+    0.0,
+    864.525249,
+    586.614896
+   ],
+   [
+    0.0,
+    0.0,
+    1.0
+   ]
+  ],
+  "dist": [
+   -0.1160762,
+   0.0129867,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "rms_px": 1.3065549379955341,
+  "source": "calibrated here (planes)",
+  "fov_deg": {
+   "h": 85.36,
+   "v": 69.52,
+   "d": 98.18
+  },
+  "notes": [
+   "k3 and tangential p1, p2 fixed at 0",
+   "k2 fixed: 396 corners reaching 28% of the way to the image corners (freed with 120+ corners reaching 60%: put the rig near the edges in some photos)",
+   "k1 fixed too: the markers never got further than 28% of the way to the corners"
+  ]
+ },
+ "intrinsics": "refined jointly with the pair",
+ "R": [
+  [
+   0.99994878,
+   -0.00125365,
+   -0.01004299
+  ],
+  [
+   0.00122773,
+   0.9999959,
+   -0.00258655
+  ],
+  [
+   0.01004619,
+   0.00257408,
+   0.99994622
+  ]
+ ],
+ "T_m": [
+  -0.0590011,
+  0.0002265,
+  -0.0025502
+ ],
+ "baseline_mm": 59.057,
+ "rotation_deg": 0.5984,
+ "E": [
+  [
+   5.406775520534081e-06,
+   0.002550769096043571,
+   0.00021992743040033177
+  ],
+  [
+   -0.0019573294814219334,
+   0.00015507093893770834,
+   0.05902355878460761
+  ],
+  [
+   -0.00029896169438155577,
+   -0.05900059429125342,
+   0.00015488428747595373
+  ]
+ ],
+ "F": [
+  [
+   4.4771013484222045e-09,
+   2.118009898062177e-06,
+   -0.0011125665392787865
+  ],
+  [
+   -1.6264958737314972e-06,
+   1.2921641768010598e-07,
+   0.04364703546416418
+  ],
+  [
+   0.0007356485586525711,
+   -0.044331188819827075,
+   1.0
+  ]
+ ],
+ "stereo_rms_px": 1.2163,
+ "epipolar_sampson_px": {
+  "mean": 0.2313,
+  "max": 2.743,
+  "points": 368
+ },
+ "pair_spread": {
+  "mm_max": 16.32,
+  "deg_max": 1.369
+ },
+ "pairs": [
+  {
+   "left": "stereo_frames/left_000.png",
+   "right": "stereo_frames/right_000.png",
+   "shared_markers": 9,
+   "sampson_px": 0.2315,
+   "pair_pose_vs_solution": {
+    "mm": 15.83,
+    "deg": 1.095
+   }
+  },
+  {
+   "left": "stereo_frames/left_001.png",
+   "right": "stereo_frames/right_001.png",
+   "shared_markers": 9,
+   "sampson_px": 0.2132,
+   "pair_pose_vs_solution": {
+    "mm": 15.0,
+    "deg": 1.254
+   }
+  },
+  {
+   "left": "stereo_frames/left_002.png",
+   "right": "stereo_frames/right_002.png",
+   "shared_markers": 10,
+   "sampson_px": 0.2064,
+   "pair_pose_vs_solution": {
+    "mm": 16.32,
+    "deg": 1.018
+   }
+  },
+  {
+   "left": "stereo_frames/left_003.png",
+   "right": "stereo_frames/right_003.png",
+   "shared_markers": 10,
+   "sampson_px": 0.2527,
+   "pair_pose_vs_solution": {
+    "mm": 16.32,
+    "deg": 1.369
+   }
+  },
+  {
+   "left": "stereo_frames/left_004.png",
+   "right": "stereo_frames/right_004.png",
+   "shared_markers": 10,
+   "sampson_px": 0.2357,
+   "pair_pose_vs_solution": {
+    "mm": 15.79,
+    "deg": 1.173
+   }
+  },
+  {
+   "left": "stereo_frames/left_005.png",
+   "right": "stereo_frames/right_005.png",
+   "shared_markers": 10,
+   "sampson_px": 0.2138,
+   "pair_pose_vs_solution": {
+    "mm": 16.03,
+    "deg": 1.298
+   }
+  },
+  {
+   "left": "stereo_frames/left_006.png",
+   "right": "stereo_frames/right_006.png",
+   "shared_markers": 8,
+   "sampson_px": 0.2026,
+   "pair_pose_vs_solution": {
+    "mm": 15.89,
+    "deg": 1.285
+   }
+  },
+  {
+   "left": "stereo_frames/left_007.png",
+   "right": "stereo_frames/right_007.png",
+   "shared_markers": 9,
+   "sampson_px": 0.2642,
+   "pair_pose_vs_solution": {
+    "mm": 15.89,
+    "deg": 1.271
+   }
+  },
+  {
+   "left": "stereo_frames/left_008.png",
+   "right": "stereo_frames/right_008.png",
+   "shared_markers": 8,
+   "sampson_px": 0.2009,
+   "pair_pose_vs_solution": {
+    "mm": 15.83,
+    "deg": 1.324
+   }
+  },
+  {
+   "left": "stereo_frames/left_009.png",
+   "right": "stereo_frames/right_009.png",
+   "shared_markers": 9,
+   "sampson_px": 0.2877,
+   "pair_pose_vs_solution": {
+    "mm": 15.47,
+    "deg": 1.035
+   }
+  }
+ ],
+ "rectification": {
+  "R1": [
+   [
+    0.9994377866429682,
+    -0.004977207990635818,
+    0.03315626684086599
+   ],
+   [
+    0.005020738775855588,
+    0.9999866398357055,
+    -0.0012297691814946554
+   ],
+   [
+    -0.03314970305069683,
+    0.0013955467434252989,
+    0.9994494232510905
+   ]
+  ],
+  "R2": [
+   [
+    0.999059849263163,
+    -0.003835907495439101,
+    0.04318221166119821
+   ],
+   [
+    0.0037791994161554504,
+    0.9999918860780755,
+    0.001394786645436814
+   ],
+   [
+    -0.04318721155665203,
+    -0.0012302811466460798,
+    0.9990662396289153
+   ]
+  ],
+  "P1": [
+   [
+    909.7294291747224,
+    0.0,
+    739.6982116699219,
+    0.0
+   ],
+   [
+    0.0,
+    909.7294291747224,
+    589.4003067016602,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ]
+  ],
+  "P2": [
+   [
+    909.7294291747224,
+    0.0,
+    739.6982116699219,
+    -53.72556545790848
+   ],
+   [
+    0.0,
+    909.7294291747224,
+    589.4003067016602,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ]
+  ],
+  "Q": [
+   [
+    1.0,
+    0.0,
+    0.0,
+    -739.6982116699219
+   ],
+   [
+    0.0,
+    1.0,
+    0.0,
+    -589.4003067016602
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    909.7294291747224
+   ],
+   [
+    0.0,
+    0.0,
+    16.93289631148608,
+    -0.0
+   ]
+  ],
+  "roi1": [
+   0,
+   0,
+   1600,
+   1199
+  ],
+  "roi2": [
+   0,
+   0,
+   1600,
+   1200
+  ],
+  "row_error_px": {
+   "mean": 0.3455,
+   "max": 4.0804
+  },
+  "horizontal": true
+ },
+ "conventions": {
+  "R_T": "x2 = R x1 + T: camera-1 coordinates to camera-2 coordinates, metres",
+  "E_F": "E = [T]x R; F = K2^-T E K1^-1; x2^T F x1 = 0 for undistorted pixels",
+  "rectification": "cv2.stereoRectify outputs; Q maps (x, y, disparity, 1) to 3D"
+ }
+}

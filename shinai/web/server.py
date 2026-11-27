@@ -1,0 +1,199 @@
+"""Web UI served from the tracker process (standard library only).
+
+  /                 camera view (MJPEG) + three.js swords + judge / CSV controls
+  /tutorial         the math: projection, homography, ArUco, PnP, stereo, Kabsch, Kalman
+  /video.mjpg       annotated camera stream
+  /events           Server-Sent Events: {"swords": [...messages], "judge": {...}, "csv": {...}, "fps": f}
+  /api/model        sword geometry for the 3D view
+  /api/status       recorder state
+  POST /api/judge   {"action": "start"|"stop"|"label"|"discard", "label": ..., "note": ..., "judge": ...}
+  POST /api/csv     {"action": "start"|"stop", "label": ...}
+"""
+import json
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import cv2
+
+from ..recording import CsvRecorder, JudgeSession
+
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
+TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}
+
+
+class WebApp:
+    def __init__(self, tracker, model, port=8080, host='0.0.0.0', data_dir='data', jpeg_width=1280, jpeg_fps=15):
+        self.tracker = tracker
+        self.model = model
+        self.port = port
+        self.host = host
+        self.jpeg_width = jpeg_width
+        self.jpeg_dt = 1.0 / jpeg_fps
+        self.csv = CsvRecorder(os.path.join(data_dir, 'svm'))
+        self.judge = JudgeSession(os.path.join(data_dir, 'imitation'),
+                                  extra_meta={'sides': {s.name: s.side for s in model.swords}})
+        self._jpeg = None
+        self._jpeg_t = 0.0
+        self._frame_cv = threading.Condition()
+        self._msgs = []
+        self._pose_cv = threading.Condition()
+        self._pose_seq = 0
+
+    # tracker hooks ------------------------------------------------------
+    def on_frame(self, vis):
+        now = time.time()
+        if now - self._jpeg_t < self.jpeg_dt:
+            return
+        s = self.jpeg_width / vis.shape[1]
+        small = cv2.resize(vis, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else vis
+        ok, buf = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        if ok:
+            with self._frame_cv:
+                self._jpeg = buf.tobytes()
+                self._jpeg_t = now
+                self._frame_cv.notify_all()
+
+    def on_poses(self, msgs):
+        self.csv.write(msgs)
+        self.judge.write(msgs)
+        with self._pose_cv:
+            self._msgs = msgs
+            self._pose_seq += 1
+            self._pose_cv.notify_all()
+
+    def status(self):
+        return {'judge': self.judge.status(),
+                'csv': {'active': self.csv.active, 'path': self.csv.path, 'rows': self.csv.rows, 'label': self.csv.label},
+                'fps': round(self.tracker.fps, 1), 'world': self.tracker.world.name,
+                'world_locked': self.tracker.world.locked}
+
+    # server --------------------------------------------------------------
+    def start(self):
+        app = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *args):
+                pass
+
+            def _send(self, code, body, ctype='application/json'):
+                if isinstance(body, (dict, list)):
+                    body = json.dumps(body).encode()
+                elif isinstance(body, str):
+                    body = body.encode()
+                self.send_response(code)
+                self.send_header('Content-Type', ctype)
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _static(self, name):
+                p = os.path.join(STATIC, name)
+                if not os.path.isfile(p):
+                    return self._send(404, {'error': 'not found'})
+                with open(p, 'rb') as fh:
+                    self._send(200, fh.read(), TYPES.get(os.path.splitext(p)[1], 'application/octet-stream'))
+
+            def do_GET(self):
+                path = self.path.split('?')[0]
+                if path in ('/', '/index.html'):
+                    return self._static('index.html')
+                if path in ('/tutorial', '/tutorial/'):
+                    return self._static('tutorial.html')
+                if path.startswith('/static/'):
+                    name = os.path.normpath(path[len('/static/'):])
+                    if name.startswith('..'):
+                        return self._send(403, {'error': 'forbidden'})
+                    return self._static(name)
+                if path == '/api/model':
+                    return self._send(200, app.model.to_dict())
+                if path == '/api/status':
+                    return self._send(200, app.status())
+                if path == '/video.mjpg':
+                    return self._mjpeg()
+                if path == '/events':
+                    return self._sse()
+                self._send(404, {'error': 'not found'})
+
+            def do_POST(self):
+                n = int(self.headers.get('Content-Length', 0) or 0)
+                try:
+                    body = json.loads(self.rfile.read(n) or b'{}')
+                except ValueError:
+                    return self._send(400, {'error': 'bad json'})
+                act = body.get('action')
+                try:
+                    if self.path == '/api/judge':
+                        j = app.judge
+                        if act == 'start':
+                            j.start(body.get('judge'))
+                        elif act == 'stop':
+                            j.stop()
+                        elif act == 'label':
+                            j.label(body.get('label'), body.get('note', ''))
+                        elif act == 'discard':
+                            j.discard()
+                        else:
+                            return self._send(400, {'error': 'action?'})
+                    elif self.path == '/api/csv':
+                        if act == 'start':
+                            app.csv.start(body.get('label', ''))
+                        elif act == 'stop':
+                            app.csv.stop()
+                        else:
+                            return self._send(400, {'error': 'action?'})
+                    else:
+                        return self._send(404, {'error': 'not found'})
+                except ValueError as e:
+                    return self._send(400, {'error': str(e)})
+                self._send(200, app.status())
+
+            def _mjpeg(self):
+                self.send_response(200)
+                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                last = None
+                try:
+                    while True:
+                        with app._frame_cv:
+                            app._frame_cv.wait_for(lambda: app._jpeg is not None and app._jpeg is not last, timeout=5)
+                            jpg = app._jpeg
+                        if jpg is None or jpg is last:
+                            continue
+                        last = jpg
+                        self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '
+                                         + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n')
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def _sse(self):
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                seq = -1
+                last_status = 0.0
+                try:
+                    while True:
+                        with app._pose_cv:
+                            app._pose_cv.wait_for(lambda: app._pose_seq != seq, timeout=1.0)
+                            seq = app._pose_seq
+                            msgs = app._msgs
+                        payload = {'swords': msgs}
+                        if time.time() - last_status > 0.25:
+                            payload.update(app.status())
+                            last_status = time.time()
+                        self.wfile.write(b'data: ' + json.dumps(payload, separators=(',', ':')).encode() + b'\n\n')
+                        self.wfile.flush()
+                        time.sleep(1 / 60)                # cap at ~60 events/s per client
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        self.httpd = ThreadingHTTPServer((self.host, self.port), H)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()

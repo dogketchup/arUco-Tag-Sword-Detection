@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shinai Tracker</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <h1>Shinai Tracker</h1>
+  <span id="conn" class="pill off">connecting</span>
+  <span id="fps" class="pill">– fps</span>
+  <span id="world" class="pill">world –</span>
+  <nav><a href="/tutorial">Tutorial: the math →</a></nav>
+</header>
+
+<main>
+  <section class="panel cam">
+    <h2>Camera <small>(annotated stereo pair)</small></h2>
+    <img id="video" src="/video.mjpg" alt="camera stream">
+  </section>
+
+  <section class="panel scene">
+    <h2>3D swords <small>(same geometry as the MuJoCo model, world frame, z up)</small></h2>
+    <div id="three"></div>
+  </section>
+
+  <section class="panel table">
+    <h2>Stream</h2>
+    <table>
+      <thead><tr><th>sword</th><th>side</th><th>source</th><th>tags</th><th>p1 (m)</th><th>p2 (m)</th><th>|v1|</th><th>|v2|</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+
+  <section class="panel judge">
+    <h2>Judge recording <small>(imitation dataset)</small></h2>
+    <div class="row">
+      <label>Judge <input id="judgeName" value="judge"></label>
+      <button id="jStart" class="go">● Start</button>
+      <button id="jStop" class="stop" disabled>■ Stop</button>
+      <span id="jState" class="pill">idle</span>
+    </div>
+    <div id="labelBox" class="row labels" hidden>
+      <span>Decision:</span>
+      <button data-label="draw">Draw</button>
+      <button data-label="point_left">Point left</button>
+      <button data-label="point_right">Point right</button>
+      <button data-label="dismiss">Dismiss</button>
+      <input id="note" placeholder="note (optional, e.g. men / kote / do)">
+      <button id="jDiscard" class="ghost">discard</button>
+    </div>
+    <p id="jLast" class="muted"></p>
+  </section>
+
+  <section class="panel csv">
+    <h2>CSV for SVM</h2>
+    <div class="row">
+      <label>Label <input id="csvLabel" placeholder="e.g. men, kote, do, tsuki"></label>
+      <button id="csvBtn" class="go">● Record CSV</button>
+      <span id="csvState" class="muted"></span>
+    </div>
+  </section>
+</main>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

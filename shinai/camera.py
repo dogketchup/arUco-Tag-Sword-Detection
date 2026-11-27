@@ -1,0 +1,210 @@
+"""Frame sources and camera calibration.
+
+Sources return (frame1, frame2_or_None, timestamp). Kinds:
+  sbs:N     one V4L2 device streaming both eyes side by side (e.g. the 3D USB Camera on /dev/video2)
+  dual:A,B  two separate devices, one per eye
+  mono:N    a single webcam (depth from PnP only)
+  video:PATH[,sbs]   a recorded video (optionally side by side)
+  images:LEFTGLOB[,RIGHTGLOB]  still images (testing)
+Calibration: stereo.json from MeshCalibrate stereo_calibrate.py, or calibration.json from calibrate.py.
+"""
+import csv
+import glob
+import json
+import os
+import threading
+import time
+
+import cv2
+import numpy as np
+
+
+class Calibration:
+    """Camera 1 is the reference frame. For stereo: x2 = R x1 + T (metres)."""
+
+    def __init__(self, path):
+        with open(path) as fh:
+            d = json.load(fh)
+        self.path = path
+        if 'camera1' in d:
+            self.stereo = True
+            c1, c2 = d['camera1'], d['camera2']
+            self.K = [np.array(c1['K'], float), np.array(c2['K'], float)]
+            self.D = [np.array(c1['dist'], float), np.array(c2['dist'], float)]
+            self.size = [tuple(c1['image_size']), tuple(c2['image_size'])]
+            self.R = np.array(d['R'], float)
+            self.T = np.array(d['T_m'], float)
+            rect = d.get('rectification')
+            if rect:
+                self.R1, self.R2 = np.array(rect['R1']), np.array(rect['R2'])
+                self.P1, self.P2 = np.array(rect['P1']), np.array(rect['P2'])
+            else:
+                self.R1, self.R2, self.P1, self.P2, *_ = cv2.stereoRectify(
+                    self.K[0], self.D[0], self.K[1], self.D[1], self.size[0], self.R, self.T.reshape(3, 1))
+            self.T21 = np.eye(4)
+            self.T21[:3, :3], self.T21[:3, 3] = self.R, self.T
+            self.baseline = float(np.linalg.norm(self.T))
+        else:
+            self.stereo = False
+            k = d.get('intrinsics', d)
+            self.K = [np.array(k['K'], float)]
+            self.D = [np.array(k['dist'], float)]
+            self.size = [tuple(k['image_size'])]
+            self.T21 = None
+            self.baseline = 0.0
+
+    def summary(self):
+        if self.stereo:
+            return f'stereo, {self.size[0][0]}x{self.size[0][1]} per eye, baseline {self.baseline * 1000:.1f} mm'
+        return f'mono, {self.size[0][0]}x{self.size[0][1]}'
+
+
+def _open(dev, w=None, h=None, fps=None, mjpg=True):
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2) if isinstance(dev, int) else cv2.VideoCapture(dev)
+    if isinstance(dev, int):
+        if mjpg:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        if w:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        if fps:
+            cap.set(cv2.CAP_PROP_FPS, fps)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    if not cap.isOpened():
+        raise RuntimeError(f'cannot open camera/video {dev}')
+    return cap
+
+
+class _Threaded:
+    """Grab in a thread so the tracker always gets the newest frame (no V4L2 queue lag)."""
+
+    def __init__(self, read):
+        self._read = read
+        self._lock = threading.Lock()
+        self._frame = None
+        self._seq = 0
+        self._last = -1
+        self._stop = False
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+    def _loop(self):
+        while not self._stop:
+            out = self._read()
+            if out is None:
+                time.sleep(0.01)
+                continue
+            with self._lock:
+                self._frame = out
+                self._seq += 1
+
+    def read(self, timeout=2.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            with self._lock:
+                if self._seq != self._last and self._frame is not None:
+                    self._last = self._seq
+                    return self._frame
+            time.sleep(0.001)
+        return None
+
+    def close(self):
+        self._stop = True
+        self._t.join(timeout=2.0)      # never release the capture while the thread is inside read()
+
+
+class Source:
+    def __init__(self, spec, size=None, fps=None, swap=False):
+        self.spec = spec
+        kind, _, arg = spec.partition(':')
+        w, h = (int(v) for v in size.lower().split('x')) if size else (None, None)
+        self.kind = kind
+        self.swap = swap
+        self.live = kind in ('sbs', 'dual', 'mono')
+        self._files = None
+        if kind == 'sbs':
+            cap = _open(int(arg), w, h, fps)
+
+            def rd():
+                ok, f = cap.read()
+                if not ok:
+                    return None
+                m = f.shape[1] // 2
+                return f[:, :m], f[:, m:], time.time()
+            self._caps = [cap]
+        elif kind == 'dual':
+            a, b = (int(v) for v in arg.split(','))
+            caps = [_open(a, w, h, fps), _open(b, w, h, fps)]
+
+            def rd():
+                for c in caps:
+                    c.grab()
+                t = time.time()
+                f = [c.retrieve()[1] for c in caps]
+                return (f[0], f[1], t) if all(x is not None for x in f) else None
+            self._caps = caps
+        elif kind == 'mono':
+            cap = _open(int(arg), w, h, fps)
+
+            def rd():
+                ok, f = cap.read()
+                return (f, None, time.time()) if ok else None
+            self._caps = [cap]
+        elif kind == 'video':
+            path, _, flag = arg.partition(',')
+            cap = _open(path)
+            vfps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            n = [0]
+            # capture/record.py writes frames.csv beside the video: use the real capture times
+            stamps = None
+            fcsv = os.path.join(os.path.dirname(path), 'frames.csv')
+            if os.path.exists(fcsv):
+                with open(fcsv, newline='') as fh:
+                    stamps = [float(r['t_unix']) for r in csv.DictReader(fh)]
+
+            def rd():
+                ok, f = cap.read()
+                if not ok:
+                    return None
+                n[0] += 1
+                t = stamps[n[0] - 1] if stamps and n[0] <= len(stamps) else n[0] / vfps
+                if flag == 'sbs':
+                    m = f.shape[1] // 2
+                    return f[:, :m], f[:, m:], t
+                return f, None, t
+            self._caps = [cap]
+        elif kind == 'images':
+            lg, _, rg = arg.partition(',')
+            L = sorted(glob.glob(lg))
+            R = sorted(glob.glob(rg)) if rg else [None] * len(L)
+            self._files = list(zip(L, R))
+            self._i = 0
+            rd = None
+            self._caps = []
+        else:
+            raise ValueError(f'unknown source {spec!r} (sbs:N, dual:A,B, mono:N, video:PATH[,sbs], images:L[,R])')
+        self._thr = _Threaded(rd) if self.live else None
+        self._rd = rd
+
+    def read(self):
+        if self._files is not None:
+            if self._i >= len(self._files):
+                return None
+            l, r = self._files[self._i]
+            self._i += 1
+            out = (cv2.imread(l), cv2.imread(r) if r else None, self._i / 30.0)
+        elif self._thr:
+            out = self._thr.read()
+        else:
+            out = self._rd()
+        if out is None:
+            return None
+        if self.swap and out[1] is not None:
+            out = (out[1], out[0], out[2])
+        return out
+
+    def close(self):
+        if self._thr:
+            self._thr.close()
+        for c in self._caps:
+            c.release()
