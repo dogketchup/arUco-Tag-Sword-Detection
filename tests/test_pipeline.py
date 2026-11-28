@@ -158,3 +158,99 @@ if __name__ == '__main__':
             else:
                 fn()
             print('ok', name)
+
+
+def test_contour_tracking_continues_when_tags_stop_decoding():
+    """Tags readable for 15 frames, then only their outlines (bits blanked, as when too far away): with contour
+    tracking the sword stays tracked from the outlines; without it, it is lost."""
+    cal = Calibration(CAL)
+    m = Model()
+    s = m.swords[0]
+    T_wc = look_at(np.array([0.45, -1.15, 0.55]), np.array([0.45, 0.0, 0.35]))
+    Tcw = np.linalg.inv(T_wc)
+    world_path = os.path.join(ROOT, 'tests', '_world_c.json')
+    import json
+    with open(world_path, 'w') as fh:
+        json.dump({'rig': 'synthetic', 'T_world_cam1': T_wc.tolist()}, fh)
+    results = {}
+    for contours in (True, False):
+        tr = Tracker(m, cal, world=world_path, contours=contours)
+        modes, errs, valid = [], [], 0
+        for k in range(45):
+            t = k / 30.0
+            Tws = swing(t * 0.25)                      # a slow movement
+            Tc = Tcw @ Tws
+            bodies = [(s.base, Tc), (s.tip, Tc @ T_from_rt([0, 0, 0], s.tip_in_base))]
+            blank = k >= 15
+            msg = tr.process(render(cal, bodies, 0, undecodable=blank), render(cal, bodies, 1, undecodable=blank), t)[0]
+            if k >= 15:
+                modes.append(msg['head']['source'])
+                if msg['head']['valid']:
+                    valid += 1
+                    errs.append(np.linalg.norm(np.array(msg['p1']) - Tws[:3, 3]) * 1000)
+        results[contours] = (valid, modes, errs)
+    os.remove(world_path)
+    v_on, modes_on, errs_on = results[True]
+    v_off = results[False][0]
+    print(f'outlines only for 30 frames: with contours {v_on}/30 valid (modes {sorted(set(modes_on))}), '
+          f'p1 err median {np.median(errs_on):.1f} mm max {np.max(errs_on):.1f} mm; without contours {v_off}/30 valid')
+    assert v_on >= 27 and 'contour' in modes_on
+    assert np.median(errs_on) < 15
+    assert v_off <= 8                                  # only the 0.25 s coast
+
+
+def test_shaft_lines_keep_tracking_sideways_without_tags():
+    """Tags readable for 15 frames, then GONE for 30 frames (1 s) while the sword slides sideways. With shaft-line
+    RANSAC the sideways (cross-shaft) position stays accurate and the sword stays tracked; without it, it is lost."""
+    cal = Calibration(CAL)
+    m = Model()
+    s = m.swords[0]
+    import json
+    T_wc = look_at(np.array([0.45, -1.15, 0.55]), np.array([0.45, 0.0, 0.35]))
+    Tcw = np.linalg.inv(T_wc)
+    wp = os.path.join(ROOT, 'tests', '_world_l.json')
+    with open(wp, 'w') as fh:
+        json.dump({'rig': 'synthetic', 'T_world_cam1': T_wc.tolist()}, fh)
+
+    def pose(t):                       # blade level along +x, sliding in +y... toward the camera's right at 0.3 m/s
+        T = swing(0.15)
+        T[:3, 3] += np.array([0.0, 0.0, 0.0]) + np.array([0, 0, 0.3]) * t
+        return T
+    res = {}
+    for lines in (True, False):
+        tr = Tracker(m, cal, world=wp, shaft_lines=lines, contours=False)
+        valid, lat, dep = 0, [], []
+        for k in range(45):
+            t = k / 30.0
+            Tws = pose(t)
+            Tc = Tcw @ Tws
+            Ttip = Tc @ T_from_rt([0, 0, 0], s.tip_in_base)
+            shaft = (Tc[:3, 3], Ttip[:3, 3], 0.014)
+            gone = k >= 15
+            bodies = [(s.base, Tc), (s.tip, Ttip)]
+            msg = tr.process(render(cal, bodies, 0, shaft=shaft, no_tags=gone),
+                             render(cal, bodies, 1, shaft=shaft, no_tags=gone), t)[0]
+            if gone and msg['head']['valid']:
+                valid += 1
+                p1, p2 = np.array(msg['p1']), np.array(msg['p2'])
+                a, b = Tws[:3, 3], (Tws @ np.r_[s.tip_in_base, 1])[:3]
+                u = (b - a) / np.linalg.norm(b - a)
+                for p, q in ((p1, a), (p2, b)):          # error split: image-sideways (what a line fixes) vs depth
+                    e = p - q
+                    view = q - T_wc[:3, 3]
+                    view /= np.linalg.norm(view)
+                    side = np.cross(u, view)
+                    side /= np.linalg.norm(side)
+                    lat.append(abs(e @ side) * 1000)
+                    dep.append(abs(e @ view) * 1000)
+        res[lines] = (valid, lat, dep)
+    os.remove(wp)
+    v_on, lat_on, dep_on = res[True]
+    v_off, lat_off, dep_off = res[False]
+    print(f'tags gone for 30 frames: shaft lines {v_on}/30 tracked, sideways error median {np.median(lat_on):.1f} mm '
+          f'(max {np.max(lat_on):.1f}), depth error median {np.median(dep_on):.1f} mm; without lines {v_off}/30 tracked'
+          + (f', sideways {np.median(lat_off):.1f} mm' if lat_off else ''))
+    assert v_on >= 20 and v_on > v_off
+    # lines pin the sideways position (median ~11 mm here, about the tag-based bias just before); depth is not
+    # observable from a line, and the rigid-length constraint stops the two ends drifting along the blade
+    assert np.median(lat_on) < 15 and np.max(lat_on) < 80

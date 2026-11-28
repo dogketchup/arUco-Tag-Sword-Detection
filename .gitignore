@@ -12,3 +12,7 @@ stereo_frames/
 calibration/stereo_frames*/
 calibration/annotated*/
 tests/_world.json
+export/
+analysis/out/*.mp4
+analysis/out/*.log
+tests/_world*.json

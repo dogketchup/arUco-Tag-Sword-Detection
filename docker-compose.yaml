@@ -1,6 +1,7 @@
 # docker compose up tracker                     Python tracker + web UI on http://localhost:8080 (UDP -> host:5005)
 # docker compose --profile cpp up tracker-cpp   C++ tracker instead (UDP only)
 # docker compose --profile tunnel up            + Cloudflare tunnel (set CLOUDFLARE_TUNNEL_TOKEN in .env first)
+# docker compose --profile ros2 up ros2-bridge  ROS 2 Jazzy bridge (UDP 5006 -> /shinai/* topics, TF)
 #
 # Host networking: the UDP stream reaches the MuJoCo viewer on the host at 127.0.0.1:5005 and the
 # web UI is on the host's port 8080. The stereo camera is /dev/video2 (change CAMERA_DEVICE in .env).
@@ -28,6 +29,21 @@ services:
     group_add: [video]
     volumes:
       - ./calibration:/app/calibration
+    restart: unless-stopped
+
+  # ROS 2 Jazzy bridge: UDP sword stream (port 5006) -> TF, /shinai/markers, /shinai/<sword|my_sword|their_sword>/*,
+  # /shinai/tag_points. Start the tracker with --udp 127.0.0.1:5005,127.0.0.1:5006 (viewer + bridge).
+  # RViz on the host:  rviz2 -d ros2/shinai.rviz   (same ROS_DOMAIN_ID, host networking)
+  ros2-bridge:
+    profiles: [ros2]
+    build: { context: ., dockerfile: docker/Dockerfile.ros2 }
+    network_mode: host
+    ipc: host
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+    volumes:
+      - ./shinai/config:/app/shinai/config:ro
+    command: ["python3", "-m", "shinai.ros2_bridge", "--port", "5006"]
     restart: unless-stopped
 
   # Placeholder Cloudflare Tunnel exposing the web UI. Create a tunnel in the Cloudflare Zero Trust

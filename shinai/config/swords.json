@@ -1,655 +1,686 @@
 {
-  "format": "shinai-swords/1",
-  "dictionary": "DICT_ARUCO_ORIGINAL",
-  "units": "mm",
-  "sword_frame": "origin = centre of the base (forte) cube on the shaft axis; +z along the shaft toward the tip; +y = outward normal of face 0 (the plate with the SMALLEST tag ids) = false edge (messer) / spine (katana); +x = y cross z. Faces 1,2,3 follow counter-clockwise when looking down the shaft from the tip (+y -> -x -> -y -> +x).",
-  "plate_frame": "Tag geometry WITHIN each plate comes from the plate's MeshCalibrate files (rig*.json preferred, calibration_rig_config*.csv fallback): plate frame origin = corner of the marker face, +x right, +y up as printed, z=0 face. This file only says how the plates are ASSEMBLED on each cube: which face, axis offset, roll. On a side face printed-up points toward the tip (+z) unless roll_deg says otherwise; on the tip cap printed-up points along +y (spine).",
-  "swords": [
-    {
-      "name": "sword_1",
-      "side": "left",
-      "length_mm": 880,
-      "handle_mm": 250,
-      "point1": "base cube centre",
-      "point2": "tip cube centre",
-      "base": {
-        "measured_from": "recordings/sword1_basecube_20261127_142120 (capture/solve_cube.py with calibration/stereo.json v2, 0.74 px median reprojection)",
-        "face_offset_mm": 43.9,
-        "plate_face_mm": 64.8,
-        "faces": [
-          {
-            "plate": "../../ArucoPrintModels/sword_1/Plane_1_base",
-            "tags": [
-              40,
-              41,
-              42,
-              43
-            ],
-            "angle_around_axis_deg": -0.0,
-            "offset_mm": 44.72,
-            "roll_deg": -0.13,
-            "T_cube_plate_mm": [
-              [
-                -1.0,
-                -0.00218,
-                0.0,
-                32.38552
-              ],
-              [
-                0.0,
-                -0.00211,
-                1.0,
-                44.79266
-              ],
-              [
-                -0.00218,
-                1.0,
-                0.00211,
-                -32.30819
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_1/Plane_2_base",
-            "tags": [
-              44,
-              45,
-              46,
-              47
-            ],
-            "angle_around_axis_deg": 90.56,
-            "offset_mm": 42.57,
-            "roll_deg": -0.57,
-            "T_cube_plate_mm": [
-              [
-                0.00967,
-                0.00235,
-                -0.99995,
-                -42.9429
-              ],
-              [
-                -0.9999,
-                -0.00989,
-                -0.00969,
-                30.66413
-              ],
-              [
-                -0.00991,
-                0.99995,
-                0.00226,
-                -32.08944
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_1/Plane_3_base",
-            "tags": [
-              48,
-              49,
-              50,
-              51
-            ],
-            "angle_around_axis_deg": -178.94,
-            "offset_mm": 45.18,
-            "roll_deg": -0.6,
-            "T_cube_plate_mm": [
-              [
-                0.99978,
-                0.01038,
-                0.01848,
-                -31.1158
-              ],
-              [
-                0.01845,
-                0.00227,
-                -0.99983,
-                -45.8263
-              ],
-              [
-                -0.01042,
-                0.99994,
-                0.00207,
-                -31.90594
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_1/Plane_4_base",
-            "tags": [
-              52,
-              53,
-              54,
-              55
-            ],
-            "angle_around_axis_deg": -90.27,
-            "offset_mm": 43.11,
-            "roll_deg": -0.05,
-            "T_cube_plate_mm": [
-              [
-                0.00479,
-                -0.00222,
-                0.99999,
-                43.03245
-              ],
-              [
-                0.99999,
-                0.00093,
-                -0.00479,
-                -31.75452
-              ],
-              [
-                -0.00092,
-                1.0,
-                0.00222,
-                -32.53358
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          }
-        ]
-      },
-      "tip": {
-        "measured_from": "recordings/sword1_tipcube_redo_20261127_144913 (capture/solve_cube.py with calibration/stereo.json v2, 0.69 px median reprojection)",
-        "face_offset_mm": 20.8,
-        "plate_face_mm": 24,
-        "faces": [
-          {
-            "plate": "../../ArucoPrintModels/sword_1/plane_1_top",
-            "tags": [
-              1
-            ],
-            "angle_around_axis_deg": 0.0,
-            "offset_mm": 21.04,
-            "roll_deg": 0.33,
-            "T_cube_plate_mm": [
-              [
-                -0.99998,
-                0.00576,
-                -0.0,
-                12.32115
-              ],
-              [
-                2e-05,
-                0.00414,
-                0.99999,
-                20.99485
-              ],
-              [
-                0.00576,
-                0.99997,
-                -0.00414,
-                -11.90092
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_1/plane_2_top",
-            "tags": [
-              2
-            ],
-            "angle_around_axis_deg": -90.22,
-            "offset_mm": 20.51,
-            "roll_deg": -0.26,
-            "T_cube_plate_mm": [
-              [
-                0.00388,
-                -0.00439,
-                0.99998,
-                20.51596
-              ],
-              [
-                0.99998,
-                0.0046,
-                -0.00386,
-                -12.13311
-              ],
-              [
-                -0.00459,
-                0.99998,
-                0.00441,
-                -12.03878
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_1/plane_3_top",
-            "tags": [
-              3
-            ],
-            "angle_around_axis_deg": -179.93,
-            "offset_mm": 21.04,
-            "roll_deg": 0.68,
-            "T_cube_plate_mm": [
-              [
-                0.99993,
-                -0.01189,
-                0.00116,
-                -11.67492
-              ],
-              [
-                0.00111,
-                -0.00414,
-                -0.99999,
-                -21.00662
-              ],
-              [
-                0.0119,
-                0.99992,
-                -0.00412,
-                -12.12891
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_1/plane_4_top",
-            "tags": [
-              4
-            ],
-            "angle_around_axis_deg": 89.56,
-            "offset_mm": 20.51,
-            "roll_deg": 0.62,
-            "T_cube_plate_mm": [
-              [
-                -0.00758,
-                0.00448,
-                -0.99996,
-                -20.47292
-              ],
-              [
-                -0.99991,
-                0.01072,
-                0.00763,
-                11.96612
-              ],
-              [
-                0.01076,
-                0.99993,
-                0.0044,
-                -12.215
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "name": "sword_2",
-      "side": "right",
-      "length_mm": 812,
-      "handle_mm": 250,
-      "point1": "base cube centre",
-      "point2": "tip cube centre",
-      "base": {
-        "measured_from": "recordings/sword2_basecube_20261127_140432 (capture/solve_cube.py with calibration/stereo.json v2, 0.81 px median reprojection)",
-        "face_offset_mm": 43.4,
-        "plate_face_mm": 64.8,
-        "faces": [
-          {
-            "plate": "../../ArucoPrintModels/sword_2/plane_1_base",
-            "tags": [
-              56,
-              57,
-              58,
-              59
-            ],
-            "angle_around_axis_deg": -0.0,
-            "offset_mm": 43.86,
-            "roll_deg": -0.69,
-            "T_cube_plate_mm": [
-              [
-                -0.99993,
-                -0.01196,
-                0.0,
-                34.0549
-              ],
-              [
-                -3e-05,
-                0.00257,
-                1.0,
-                43.78238
-              ],
-              [
-                -0.01196,
-                0.99993,
-                -0.00257,
-                -31.82688
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_2/plane_2_base",
-            "tags": [
-              60,
-              61,
-              62,
-              63
-            ],
-            "angle_around_axis_deg": 87.15,
-            "offset_mm": 42.86,
-            "roll_deg": -0.19,
-            "T_cube_plate_mm": [
-              [
-                -0.04969,
-                0.0009,
-                -0.99876,
-                -41.30091
-              ],
-              [
-                -0.99876,
-                -0.00335,
-                0.04968,
-                33.15828
-              ],
-              [
-                -0.00331,
-                0.99999,
-                0.00107,
-                -32.28773
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_2/plane_3_base",
-            "tags": [
-              64,
-              65,
-              66,
-              67
-            ],
-            "angle_around_axis_deg": 178.28,
-            "offset_mm": 43.85,
-            "roll_deg": -0.58,
-            "T_cube_plate_mm": [
-              [
-                0.9995,
-                0.01009,
-                -0.02994,
-                -33.74418
-              ],
-              [
-                -0.02991,
-                -0.00283,
-                -0.99955,
-                -42.78083
-              ],
-              [
-                -0.01017,
-                0.99995,
-                -0.00253,
-                -32.16384
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_2/plane_4_base",
-            "tags": [
-              68,
-              69,
-              70,
-              71
-            ],
-            "angle_around_axis_deg": -90.71,
-            "offset_mm": 42.88,
-            "roll_deg": -0.06,
-            "T_cube_plate_mm": [
-              [
-                0.01244,
-                -0.00097,
-                0.99992,
-                42.49728
-              ],
-              [
-                0.99992,
-                0.00115,
-                -0.01244,
-                -33.93329
-              ],
-              [
-                -0.00113,
-                1.0,
-                0.00099,
-                -32.45631
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          }
-        ]
-      },
-      "tip": {
-        "measured_from": "recordings/sword2_tipcube_20261127_135624 (capture/solve_cube.py with calibration/stereo.json v2, 0.67 px median reprojection)",
-        "face_offset_mm": 21.3,
-        "plate_face_mm": 24,
-        "faces": [
-          {
-            "plate": "../../ArucoPrintModels/sword_2/plane_1_top",
-            "tags": [
-              6
-            ],
-            "angle_around_axis_deg": -0.0,
-            "offset_mm": 21.11,
-            "roll_deg": -0.27,
-            "T_cube_plate_mm": [
-              [
-                -0.99999,
-                -0.00471,
-                0.0,
-                12.053
-              ],
-              [
-                4e-05,
-                -0.00774,
-                0.99997,
-                21.20564
-              ],
-              [
-                -0.00471,
-                0.99996,
-                0.00774,
-                -12.06386
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_2/plane_2_top",
-            "tags": [
-              7
-            ],
-            "angle_around_axis_deg": 90.63,
-            "offset_mm": 21.47,
-            "roll_deg": 0.28,
-            "T_cube_plate_mm": [
-              [
-                0.01104,
-                0.00423,
-                -0.99993,
-                -21.65969
-              ],
-              [
-                -0.99993,
-                0.00488,
-                -0.01102,
-                12.12445
-              ],
-              [
-                0.00483,
-                0.99998,
-                0.00428,
-                -12.29666
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_2/plane_4_top",
-            "tags": [
-              9
-            ],
-            "angle_around_axis_deg": -179.31,
-            "offset_mm": 21.11,
-            "roll_deg": 0.74,
-            "T_cube_plate_mm": [
-              [
-                0.99984,
-                -0.013,
-                0.01199,
-                -11.90907
-              ],
-              [
-                0.01209,
-                0.0076,
-                -0.9999,
-                -21.35049
-              ],
-              [
-                0.01291,
-                0.99989,
-                0.00775,
-                -12.21677
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          },
-          {
-            "plate": "../../ArucoPrintModels/sword_1/plane_5_top",
-            "tags": [
-              5
-            ],
-            "angle_around_axis_deg": -89.26,
-            "offset_mm": 21.48,
-            "roll_deg": 0.16,
-            "T_cube_plate_mm": [
-              [
-                -0.013,
-                -0.00415,
-                0.99991,
-                21.68479
-              ],
-              [
-                0.99991,
-                -0.00289,
-                0.01299,
-                -11.74982
-              ],
-              [
-                0.00283,
-                0.99999,
-                0.00419,
-                -11.61085
-              ],
-              [
-                0.0,
-                0.0,
-                0.0,
-                1.0
-              ]
-            ]
-          }
-        ]
-      },
-      "length_note": "PROVISIONAL: 811.9 mm = median axial offset of the tip-cube centre in the base-cube frame, 116 frames (stereo where both eyes see tags) of recordings/sword2_turnaround_full_20261127_135125 with calibration v2 (MAD 13.3 mm). Confirm with a tape measure between cube centres."
-    }
-  ],
-  "world_rigs": [
-    {
-      "name": "target_1",
-      "rig_json": "../../ArucoPrintModels/Camera Calibration and Target 1/rig(2).json"
-    },
-    {
-      "name": "target_2",
-      "rig_json": "../../ArucoPrintModels/Camera Calibration and Target 2/rig(2).json"
-    }
-  ],
-  "assembly_status": {
-    "sword_1/base": "MEASURED 2026-11-27 (stereo calibration v2)",
-    "sword_1/tip": "MEASURED 2026-11-27 (stereo calibration v2)",
-    "sword_2/base": "MEASURED 2026-11-27 (stereo calibration v2)",
-    "sword_2/tip": "MEASURED 2026-11-27 (stereo calibration v2)",
-    "sword_2/length": "PROVISIONAL (video, +-16 mm)"
+ "format": "shinai-swords/1",
+ "dictionary": "DICT_ARUCO_ORIGINAL",
+ "units": "mm",
+ "sword_frame": "origin = centre of the base (forte) cube on the shaft axis; +z along the shaft toward the tip; +y = outward normal of face 0 (the plate with the SMALLEST tag ids) = false edge (messer) / spine (katana); +x = y cross z. Faces 1,2,3 follow counter-clockwise when looking down the shaft from the tip (+y -> -x -> -y -> +x).",
+ "plate_frame": "Tag geometry WITHIN each plate comes from the plate's MeshCalibrate files (rig*.json preferred, calibration_rig_config*.csv fallback): plate frame origin = corner of the marker face, +x right, +y up as printed, z=0 face. This file only says how the plates are ASSEMBLED on each cube: which face, axis offset, roll. On a side face printed-up points toward the tip (+z) unless roll_deg says otherwise; on the tip cap printed-up points along +y (spine).",
+ "swords": [
+  {
+   "name": "sword_1",
+   "side": "left",
+   "length_mm": 880,
+   "handle_mm": 250,
+   "point1": "base cube centre",
+   "point2": "tip cube centre",
+   "base": {
+    "measured_from": "recordings/sword1_basecube_20261127_142120 (capture/solve_cube.py with calibration/stereo.json v2, 0.74 px median reprojection)",
+    "face_offset_mm": 43.9,
+    "plate_face_mm": 64.8,
+    "faces": [
+     {
+      "plate": "../../ArucoPrintModels/sword_1/Plane_1_base",
+      "tags": [
+       40,
+       41,
+       42,
+       43
+      ],
+      "angle_around_axis_deg": -0.0,
+      "offset_mm": 44.72,
+      "roll_deg": -0.13,
+      "T_cube_plate_mm": [
+       [
+        -1.0,
+        -0.00218,
+        0.0,
+        32.38552
+       ],
+       [
+        0.0,
+        -0.00211,
+        1.0,
+        44.79266
+       ],
+       [
+        -0.00218,
+        1.0,
+        0.00211,
+        -32.30819
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_1/Plane_2_base",
+      "tags": [
+       44,
+       45,
+       46,
+       47
+      ],
+      "angle_around_axis_deg": 90.56,
+      "offset_mm": 42.57,
+      "roll_deg": -0.57,
+      "T_cube_plate_mm": [
+       [
+        0.00967,
+        0.00235,
+        -0.99995,
+        -42.9429
+       ],
+       [
+        -0.9999,
+        -0.00989,
+        -0.00969,
+        30.66413
+       ],
+       [
+        -0.00991,
+        0.99995,
+        0.00226,
+        -32.08944
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_1/Plane_3_base",
+      "tags": [
+       48,
+       49,
+       50,
+       51
+      ],
+      "angle_around_axis_deg": -178.94,
+      "offset_mm": 45.18,
+      "roll_deg": -0.6,
+      "T_cube_plate_mm": [
+       [
+        0.99978,
+        0.01038,
+        0.01848,
+        -31.1158
+       ],
+       [
+        0.01845,
+        0.00227,
+        -0.99983,
+        -45.8263
+       ],
+       [
+        -0.01042,
+        0.99994,
+        0.00207,
+        -31.90594
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_1/Plane_4_base",
+      "tags": [
+       52,
+       53,
+       54,
+       55
+      ],
+      "angle_around_axis_deg": -90.27,
+      "offset_mm": 43.11,
+      "roll_deg": -0.05,
+      "T_cube_plate_mm": [
+       [
+        0.00479,
+        -0.00222,
+        0.99999,
+        43.03245
+       ],
+       [
+        0.99999,
+        0.00093,
+        -0.00479,
+        -31.75452
+       ],
+       [
+        -0.00092,
+        1.0,
+        0.00222,
+        -32.53358
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     }
+    ]
+   },
+   "tip": {
+    "measured_from": "recordings/sword1_tipcube_redo_20261127_144913 (capture/solve_cube.py with calibration/stereo.json v2, 0.69 px median reprojection)",
+    "face_offset_mm": 20.8,
+    "plate_face_mm": 24,
+    "faces": [
+     {
+      "plate": "../../ArucoPrintModels/sword_1/plane_1_top",
+      "tags": [
+       1
+      ],
+      "angle_around_axis_deg": 0.0,
+      "offset_mm": 21.04,
+      "roll_deg": 0.33,
+      "T_cube_plate_mm": [
+       [
+        -0.99998,
+        0.00576,
+        -0.0,
+        12.32115
+       ],
+       [
+        2e-05,
+        0.00414,
+        0.99999,
+        20.99485
+       ],
+       [
+        0.00576,
+        0.99997,
+        -0.00414,
+        -11.90092
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_1/plane_2_top",
+      "tags": [
+       2
+      ],
+      "angle_around_axis_deg": -90.22,
+      "offset_mm": 20.51,
+      "roll_deg": -0.26,
+      "T_cube_plate_mm": [
+       [
+        0.00388,
+        -0.00439,
+        0.99998,
+        20.51596
+       ],
+       [
+        0.99998,
+        0.0046,
+        -0.00386,
+        -12.13311
+       ],
+       [
+        -0.00459,
+        0.99998,
+        0.00441,
+        -12.03878
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_1/plane_3_top",
+      "tags": [
+       3
+      ],
+      "angle_around_axis_deg": -179.93,
+      "offset_mm": 21.04,
+      "roll_deg": 0.68,
+      "T_cube_plate_mm": [
+       [
+        0.99993,
+        -0.01189,
+        0.00116,
+        -11.67492
+       ],
+       [
+        0.00111,
+        -0.00414,
+        -0.99999,
+        -21.00662
+       ],
+       [
+        0.0119,
+        0.99992,
+        -0.00412,
+        -12.12891
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_1/plane_4_top",
+      "tags": [
+       4
+      ],
+      "angle_around_axis_deg": 89.56,
+      "offset_mm": 20.51,
+      "roll_deg": 0.62,
+      "T_cube_plate_mm": [
+       [
+        -0.00758,
+        0.00448,
+        -0.99996,
+        -20.47292
+       ],
+       [
+        -0.99991,
+        0.01072,
+        0.00763,
+        11.96612
+       ],
+       [
+        0.01076,
+        0.99993,
+        0.0044,
+        -12.215
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "sword_2",
+   "side": "right",
+   "length_mm": 810.3,
+   "handle_mm": 250,
+   "point1": "base cube centre",
+   "point2": "tip cube centre",
+   "base": {
+    "measured_from": "recordings/sword2_basecube_20261127_140432 (capture/solve_cube.py with calibration/stereo.json v2, 0.81 px median reprojection)",
+    "face_offset_mm": 43.4,
+    "plate_face_mm": 64.8,
+    "faces": [
+     {
+      "plate": "../../ArucoPrintModels/sword_2/plane_1_base",
+      "tags": [
+       56,
+       57,
+       58,
+       59
+      ],
+      "angle_around_axis_deg": -0.0,
+      "offset_mm": 43.86,
+      "roll_deg": -0.69,
+      "T_cube_plate_mm": [
+       [
+        -0.99993,
+        -0.01196,
+        0.0,
+        34.0549
+       ],
+       [
+        -3e-05,
+        0.00257,
+        1.0,
+        43.78238
+       ],
+       [
+        -0.01196,
+        0.99993,
+        -0.00257,
+        -31.82688
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_2/plane_2_base",
+      "tags": [
+       60,
+       61,
+       62,
+       63
+      ],
+      "angle_around_axis_deg": 87.15,
+      "offset_mm": 42.86,
+      "roll_deg": -0.19,
+      "T_cube_plate_mm": [
+       [
+        -0.04969,
+        0.0009,
+        -0.99876,
+        -41.30091
+       ],
+       [
+        -0.99876,
+        -0.00335,
+        0.04968,
+        33.15828
+       ],
+       [
+        -0.00331,
+        0.99999,
+        0.00107,
+        -32.28773
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_2/plane_3_base",
+      "tags": [
+       64,
+       65,
+       66,
+       67
+      ],
+      "angle_around_axis_deg": 178.28,
+      "offset_mm": 43.85,
+      "roll_deg": -0.58,
+      "T_cube_plate_mm": [
+       [
+        0.9995,
+        0.01009,
+        -0.02994,
+        -33.74418
+       ],
+       [
+        -0.02991,
+        -0.00283,
+        -0.99955,
+        -42.78083
+       ],
+       [
+        -0.01017,
+        0.99995,
+        -0.00253,
+        -32.16384
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_2/plane_4_base",
+      "tags": [
+       68,
+       69,
+       70,
+       71
+      ],
+      "angle_around_axis_deg": -90.71,
+      "offset_mm": 42.88,
+      "roll_deg": -0.06,
+      "T_cube_plate_mm": [
+       [
+        0.01244,
+        -0.00097,
+        0.99992,
+        42.49728
+       ],
+       [
+        0.99992,
+        0.00115,
+        -0.01244,
+        -33.93329
+       ],
+       [
+        -0.00113,
+        1.0,
+        0.00099,
+        -32.45631
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     }
+    ]
+   },
+   "tip": {
+    "measured_from": "recordings/sword2_tipcube_20261127_135624 (capture/solve_cube.py with calibration/stereo.json v2, 0.67 px median reprojection)",
+    "face_offset_mm": 21.3,
+    "plate_face_mm": 24,
+    "faces": [
+     {
+      "plate": "../../ArucoPrintModels/sword_2/plane_1_top",
+      "tags": [
+       6
+      ],
+      "angle_around_axis_deg": -0.0,
+      "offset_mm": 21.11,
+      "roll_deg": -0.27,
+      "T_cube_plate_mm": [
+       [
+        -0.99999,
+        -0.00471,
+        0.0,
+        12.053
+       ],
+       [
+        4e-05,
+        -0.00774,
+        0.99997,
+        21.20564
+       ],
+       [
+        -0.00471,
+        0.99996,
+        0.00774,
+        -12.06386
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_2/plane_2_top",
+      "tags": [
+       7
+      ],
+      "angle_around_axis_deg": 90.63,
+      "offset_mm": 21.47,
+      "roll_deg": 0.28,
+      "T_cube_plate_mm": [
+       [
+        0.01104,
+        0.00423,
+        -0.99993,
+        -21.65969
+       ],
+       [
+        -0.99993,
+        0.00488,
+        -0.01102,
+        12.12445
+       ],
+       [
+        0.00483,
+        0.99998,
+        0.00428,
+        -12.29666
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_2/plane_4_top",
+      "tags": [
+       9
+      ],
+      "angle_around_axis_deg": -179.31,
+      "offset_mm": 21.11,
+      "roll_deg": 0.74,
+      "T_cube_plate_mm": [
+       [
+        0.99984,
+        -0.013,
+        0.01199,
+        -11.90907
+       ],
+       [
+        0.01209,
+        0.0076,
+        -0.9999,
+        -21.35049
+       ],
+       [
+        0.01291,
+        0.99989,
+        0.00775,
+        -12.21677
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     },
+     {
+      "plate": "../../ArucoPrintModels/sword_1/plane_5_top",
+      "tags": [
+       5
+      ],
+      "angle_around_axis_deg": -89.26,
+      "offset_mm": 21.48,
+      "roll_deg": 0.16,
+      "T_cube_plate_mm": [
+       [
+        -0.013,
+        -0.00415,
+        0.99991,
+        21.68479
+       ],
+       [
+        0.99991,
+        -0.00289,
+        0.01299,
+        -11.74982
+       ],
+       [
+        0.00283,
+        0.99999,
+        0.00419,
+        -11.61085
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     }
+    ]
+   },
+   "length_note": "MEASURED 2026-11-28 10:04:32 by calibration/measure_sword.py on recordings/sword2_turnaround_full_20261127_135125 (stereo_v2.json): 180 frames with both cubes, BA 118 frames, rms 2.216 px. Length 810.3 +/- 2.43 mm (halves 806.6/807.0); tip cube twisted -97.7 deg, tilted 1.3 deg (both stored in T_base_tip_mm). The BA's sideways offset (3.2, 48.1) mm is NOT stored (per-frame scatter +/-55 mm, stereo-only frames say ~12 mm): tip centre kept on the axis until a supported re-take / ruler check.",
+   "T_base_tip_mm": [
+    [
+     -0.13363,
+     0.99077,
+     0.02258,
+     0.0
+    ],
+    [
+     -0.991,
+     -0.13376,
+     0.00462,
+     0.0
+    ],
+    [
+     0.0076,
+     -0.02176,
+     0.99973,
+     810.27
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ]
   }
+ ],
+ "world_rigs": [
+  {
+   "name": "target_1",
+   "rig_json": "../../ArucoPrintModels/Camera Calibration and Target 1/rig(2).json"
+  },
+  {
+   "name": "target_2",
+   "rig_json": "../../ArucoPrintModels/Camera Calibration and Target 2/rig(2).json"
+  }
+ ],
+ "assembly_status": {
+  "sword_1/base": "MEASURED 2026-11-27 (stereo calibration v2)",
+  "sword_1/tip": "MEASURED 2026-11-27 (stereo calibration v2)",
+  "sword_2/base": "MEASURED 2026-11-27 (stereo calibration v2)",
+  "sword_2/tip": "MEASURED 2026-11-27 (stereo calibration v2)",
+  "sword_2/length": "PROVISIONAL (video, +-16 mm)"
+ },
+ "roles": {
+  "my_sword": "sword_1",
+  "their_sword": "sword_2",
+  "_note": "ROS 2 publishes every sword under /shinai/<name>/* AND under these role names (/shinai/my_sword/*, /shinai/their_sword/*). Swap with --my-sword sword_2."
+ }
 }

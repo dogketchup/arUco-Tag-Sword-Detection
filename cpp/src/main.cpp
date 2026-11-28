@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
         else if (a == "--frames") maxFrames = std::stol(next());
         else {
             std::cerr << "usage: shinai_track [--source sbs:2|dual:A,B|mono:N|video:PATH[,sbs]] [--size WxH] [--calib stereo.yaml]\n"
-                         "                    [--model model.yaml] [--world auto|camera|world.json] [--udp host:port|''] [--q 200] [--fps 60]\n"
+                         "                    [--model model.yaml] [--world auto|camera|camera_raw|world.json] [--udp host:port|''] [--q 200] [--fps 60]\n"
                          "                    [--show] [--print] [--frames N]\n";
             return a == "--help" || a == "-h" ? 0 : 2;
         }

@@ -13,6 +13,22 @@ The math behind each step (homography, PnP, stereo, Kabsch, Kalman) is on the we
 
 ---
 
+## 0. Quick start (Makefile + tmux)
+
+```bash
+make setup                 # once: .venv + requirements
+make up                    # live: MuJoCo viewer + tracker (+ web UI :8080) + status, in tmux session "shinai"
+make up ROS=1              # ... plus the ROS 2 bridge (/shinai/my_sword/*, /shinai/their_sword/*)
+make up REPLAY=recordings/<take>/video.avi     # same pipeline on a recorded take
+make record-all            # make up + record every feed (raw, combined camera+MuJoCo video, stream) to recordings/session_<time>/
+make calibrate             # automatic stereo calibration after changing/moving the camera: just move the rig around
+make down                  # stop everything        (make help: all targets)
+```
+Keep the calibration rig in view for about 2 s when the tracker starts. In tmux: Ctrl-b + arrow keys move between
+panes (or click), Ctrl-b d detaches and leaves it running, `make attach` comes back.
+
+---
+
 ## 1. Hardware and the sword model
 
 | item | tags | where in the repo |
@@ -84,6 +100,11 @@ The calibration is tied to its resolution: track at the same `--size` you calibr
 
 ---
 
+**Automatic version:** `make calibrate` (`calibration/auto_calibrate.py`) keeps a pair by itself whenever both eyes
+see the rig, it is held still, and it is somewhere new: a new 3×3 image cell, near/mid/far distance, or turned.
+It shows the coverage grid (red = still needed). After 25 pairs it runs `stereo_refine.py`, checks the result
+(baseline 40–80 mm, epipolar < 1 px) and installs it. The previous calibration and `world.json` are kept as `*_before_<time>`.
+
 ## 3b. Record video (and the sword turnaround)
 
 ```bash
@@ -133,6 +154,14 @@ Replay a take through the tracker (it uses the real frame times from `frames.csv
 python -m shinai track --source "video:recordings/<take>/video.avi,sbs" --show --relocate
 ```
 
+**Recording a whole tracking session:** `make record-all`, or `python -m shinai track ... --record`, writes
+`recordings/session_<time>/`:
+- `raw.avi`: re-track later with `--source "video:raw.avi,sbs"`;
+- `combined.avi`: one video with the annotated stereo view on top, and below it MuJoCo rendered from the camera's own pose and field of view (it should line up with the image, so any axis flip is obvious) plus an orbit view, both with world and sword axes;
+- `stream.jsonl`, `frames.csv`, `meta.json`.
+
+Stop it with `make down`, which waits for the files to be finished.
+
 `--raw` records with ffmpeg alone (`video.mkv`, no preview). The recorder needs `ffmpeg` for the
 no-re-encode path. Without it, it falls back to OpenCV re-encoding at about 30–40 fps.
 
@@ -178,12 +207,77 @@ In Python, `Tracker.run(source, callback=fn)` calls `fn(msgs)` every frame.
 
 ---
 
+### Lens distortion: the "destretcher"
+
+This camera has strong barrel distortion (k1 ≈ −0.35). The tracker always corrects for it in the maths, in every
+pose fit and every triangulation. Ways to also straighten the images:
+
+- **View:** `--undistort` (or `make up UNDISTORT=1`) shows and records the straightened camera view, with the poses
+  drawn on it. Detection stays on the raw images. `--undistort 1` keeps the whole field of view (black corners);
+  the default 0 crops to valid pixels.
+- **Videos:** `python -m shinai undistort IN.avi OUT.avi [--compare] [--rectify] [--alpha A]` writes the straightened
+  video. `--rectify` aligns the rows of the two eyes and draws guide lines (good matches lie on the same line).
+- **Why not detect on the straightened image?** On a real session, raw images decoded 1093 sword tags against 846–906
+  straightened (edge tags 129 against 26–36). Resampling blurs small tags and squeezes the edges. `--undistort-detect`
+  is there for experiments.
+- **Model:** the k1, k2 model fits to 0.76 px at the image edge. `stereo_refine.py --k3` / `auto_calibrate.py --k3`
+  adds a third term (0.66 px at the edge, but less stable). It's off by default.
+
+### Pose-source toggles
+
+| source | default | flag | Makefile | web UI |
+|---|---|---|---|---|
+| ArUco + Kalman fusion | on | `--no-kalman` (raw per-frame poses, velocity by differencing) | `KALMAN=0` | checkbox |
+| box contours (undecoded tag outlines) | on | `--no-contours` | `CONTOURS=0` | checkbox |
+| shaft/blade lines (RANSAC) | off | `--shaft-lines` | `LINES=1` | checkbox |
+
+The web checkboxes switch these live, while tracking.
+
+**Shaft lines** (`shinai/lines.py`): around each sword's Kalman-predicted shaft, Canny edges are undistorted and a
+RANSAC line fit finds the shaft edge (within 12° of the prediction, which rejects pipes and door frames), plus its
+parallel twin, giving the centreline. That image line is the plane through the camera that contains the shaft. It
+updates both point filters as a partial "on this plane" measurement (`PointKF.update_plane`), which fixes the blade
+**sideways** but not in depth or along the blade. With no cube seen, a rigid-length constraint stops the base and tip
+drifting along it. Lines only continue a track for 0.6 s after the last cube pose, and need the Kalman filter.
+
+- **Synthetic test:** tags gone for 1 s while sliding gives 25/30 frames tracked at 11 mm sideways median, against 7/30 without.
+- **Real iPhone clip IMG_7602:** used in 207 frames to refine the tip while the base is seen. It didn't extend coverage,
+  because during fast blurred swings the shaft is a smear too.
+
+### Contour tracking (on by default, `--no-contours` to turn off)
+
+Far away, a tag's black square outline is still found after its bits are too small to decode. The tracker keeps
+those undecoded outlines and matches them to the tags predicted from each cube's previous pose. The match uses
+position, size and the best of the 4 corner rotations, then sub-pixel corners. The matched outlines go into the
+pose fit with half weight, and a pose from outlines alone has mode `contour` with 20 mm Kalman noise.
+
+- **It continues a track but cannot start one:** it only runs within 0.25 s of the cube last being posed.
+- **Synthetic test:** all tags unreadable for 30 frames gives 30/30 tracked at 4.7 mm median error, against 7/30 without contours.
+- **Real far take** (sword_2 at ~1.3 m): tracked frames were unchanged (71%), but coasting-only frames fell from 289 to 81, because they were measured from outlines instead.
+
+It doesn't fix motion blur or a lost track. For real range, print bigger tags.
+The C++ tracker doesn't do contour tracking yet.
+
 ## 5. MuJoCo sword viewer, CSV and judge recording
 
 ```bash
 python viz/mujoco_viewer.py                 # listens on UDP 5005
 python viz/mujoco_viewer.py --demo          # try the UI without a camera (two synthetic swords)
 ```
+
+**Ghost swords (always on).** When a sword's data disappears, the viewer doesn't hide it. This happens when the
+tags are lost or blurred, or when the stream stops because the camera or tracker went offline. Instead, a
+translucent pale-blue **ghost** carries on from the last filtered pose and velocity, and the panel shows
+`GHOST 1.2s`.
+
+The ghost continues the Kalman filter's predict step, but as one rigid body (`shinai/ghost.py`):
+- the hands keep their velocity and the blade keeps its spin, both braked with τ ≈ 0.12 s;
+- the length stays fixed;
+- one ghost swings at most 90° and moves the hands at most 0.5 m;
+- in FPV mode it stays above the floor.
+
+The predicted path is drawn as fading dots. The ghost fades out over 8 s, and the real sword snaps back the moment
+data returns. Ghosts are never written to the CSV or judge recordings and never count as blade contacts.
 
 The right-hand panel has clickable buttons, each with a key:
 
@@ -207,6 +301,115 @@ For an SVM: load the CSVs with pandas, compute features per window (speeds, spin
 train `sklearn.svm.SVC` on the `label` column. For imitation learning: each episode is one trajectory with a terminal label.
 
 ---
+
+## 5b. Raw points and ROS 2 / RViz
+
+**Points:** besides the sword messages, the Python tracker sends one `points` datagram per frame (turn it off
+with `--no-points`). It holds every tag corner triangulated from both eyes, every tracked body's tag corners
+where its fitted pose puts them, and the camera pose. The MuJoCo viewer draws them as **cyan** (measured)
+and **magenta** (fitted) dots plus a white camera frustum. Toggle with the **Points** button or `P`.
+
+**ROS 2 (Jazzy)**: two ways.
+
+```bash
+# A) bridge: works with the Python or the C++ tracker. Send the stream to the viewer AND the bridge:
+python -m shinai track --source sbs:2 --udp 127.0.0.1:5005,127.0.0.1:5006
+docker compose --profile ros2 up --build ros2-bridge        # or, with ROS installed: python3 -m shinai.ros2_bridge --port 5006
+# B) in-process, with a dense stereo point cloud every 3rd frame (needs rclpy in the same Python):
+source /opt/ros/jazzy/setup.bash && python3 -m shinai track --source sbs:2 --ros2 --ros2-cloud 3
+rviz2 -d ros2/shinai.rviz
+```
+
+| topic | type | content |
+|---|---|---|
+| TF | | `world → camera1`, `world → <sword>` (base cube: z = blade, y = spine), `<sword> → <sword>_tip` |
+| `/shinai/markers` | MarkerArray | swords (cubes, shaft, handle, spine stripe), velocity arrows, labels, camera frustum |
+| `/shinai/<sword>/pose`, `/shinai/my_sword/pose`, `/shinai/their_sword/pose` | PoseStamped | point 1 + blade orientation |
+| `…/tip` | PointStamped | point 2 |
+| `…/velocity`, `…/tip_velocity` | TwistStamped, Vector3Stamped | v1, v2 |
+| `…/state` | String | the full stream message as JSON, plus its `role` |
+| `/shinai/tag_points` | PointCloud2 | tag corners: cyan = triangulated, magenta = fitted |
+| `/shinai/cloud` | PointCloud2 | dense stereo cloud (mode B, `--ros2-cloud N`) |
+
+**`my_sword` / `their_sword`**: every sword is published under its name *and* its role. The default is
+`my_sword = sword_1` and `their_sword = sword_2`, from `"roles"` in `swords.json`. Swap with `--my-sword sword_2`
+(on the bridge, or with `--ros2`). The C++ tracker sends no `points` datagrams yet, so with it the bridge publishes
+everything except `/shinai/tag_points`.
+
+## 5b2. Rigid-body filter and measuring the sword (`RIGID=1`, `make measure-sword`)
+
+- **`--rigid`** (`make up RIGID=1`, `make fpv RIGID=1`, `sword_analysis.py --rigid`) swaps the two point Kalman
+  filters for **one** filter of the whole sword: position, orientation, velocity and angular velocity.
+  - The length is exact, and either cube's full pose (including orientation) updates the whole sword.
+  - Gaps are predicted along the arc of a cut rather than a straight line.
+  - Messages carry `head.filter` (`rigid`, `points` or `raw`).
+- **`make measure-sword`** measures the base-to-tip transform (length, sideways offset, tilt and twist of the tip
+  cube) from any take that shows both cubes. It averages the per-frame closures `T_base⁻¹ T_tip` robustly, then
+  bundle-adjusts over all tag corners. `WRITE=1` stores the result in `swords.json`.
+- sword_2 measured: **810.3 ± 2.4 mm**, with the tip cube **twisted −98°** relative to the base. sword_1 still needs a
+  whole-sword take.
+- The full math and the results are in [`docs/RIGID_BODY_FILTER.md`](docs/RIGID_BODY_FILTER.md).
+
+## 5c. FPV mode: a mono camera on each fencer (`make fpv`)
+
+The best tracking so far comes from first-person footage. Your own sword is 0.3–1 m from the lens, so the tags are
+large, and a moving camera keeps the sword in the picture. In FPV mode each fencer wears a mono camera on the head,
+chest or men, and runs a tracker that sends only their own sword to the shared MuJoCo viewer.
+
+```bash
+make calibrate-fpv CAM=0 OUT=calibration/fpv1.json        # once per camera: film the BASE cube ~25 s
+make fpv FPV1=mono:0                                        # one fencer, tracks every sword it sees
+make fpv FPV1=mono:0 FPV2=mono:4 CALIB2=calibration/fpv2.json        # two fencers, one sword each
+make fpv FPV1=video:recordings/iphone_20261128/IMG_7608.MOV \
+         CALIB1=calibration/iphone15pro_landscape.json SWORD1=sword_2  # replay a phone clip
+make down
+```
+
+- **Frames:** the camera moves, so each tracker uses its own upright camera frame (`--world camera`).
+  `--place x,y,z,yaw` then puts that frame where the fencer's head is:
+  - fencer 1 sits at `(0, 0, FPV_HEIGHT)`, facing +y;
+  - fencer 2 sits `FPV_GAP` m away, facing back (yaw 180°).
+
+  This is an approximation. Turning your head moves your sword in the viewer, and nothing measures the real
+  distance between the two fencers yet; that would need fixed floor tags in view.
+- **One sword per camera:** with two cameras, `--only SWORD` keeps each tracker on its own sword, so the viewer
+  doesn't get two conflicting poses. With one camera, every sword it sees is sent.
+- **Defaults:**
+  - shaft lines are on (`FPV_LINES=1`); they raised coverage on the iPhone first-person clips;
+  - web UIs on `WEB` (8080) and `WEB2` (8090);
+  - `FPV_SIZE=1920x1080`;
+  - `RECORD=1` records each camera's feed.
+- **Calibration:** `calibrate-fpv` records `CAL_SECS` seconds from `/dev/video$CAM` and runs
+  `calibration/calibrate_from_sword.py`. Hold the base cube 20–60 cm away with 2–3 faces showing, and move it
+  into every corner of the picture.
+
+## 5d. Analysing single-camera footage (e.g. iPhone): cuts and guards
+
+```bash
+# 1. calibrate the phone with the sword's base cube (see docs/CALIBRATE_WITH_SHINAI.md)
+.venv/bin/python calibration/calibrate_from_sword.py clip1.mov clip2.mov --out calibration/myphone.json --sword sword_2
+# 2. analyse: track + cuts/guards + plots + overlay video (+ slow-motion footage|MuJoCo side-by-side)
+.venv/bin/python analysis/sword_analysis.py clip1.mov --calib calibration/myphone.json --shaft-lines --slowmo 0.25
+```
+
+Outputs go to `analysis/out/`:
+
+| file | contents |
+|---|---|
+| `<clip>_overlay.mp4` | the footage with the sword line, tip trail and a live CUT / GUARD label |
+| `<clip>_slowmo_mujoco.mp4` | at ¼× speed: footage, then MuJoCo from the camera's pose (mirrors the footage), then a MuJoCo orbit view |
+| `<clip>_timeline.png` | tip speed with cut spans, and blade elevation with guard spans |
+| `<clip>_trajectory.png` | the tip path, front and side views: lines are cuts, dots are guards |
+| `<clip>_events.json`, `<clip>_frames.csv` | every event and every frame |
+
+**Cuts** are tip-speed bursts above 1.5 m/s that are mostly tracked (≥ 75%, gaps ≤ 3 frames). They're classified by the
+tip's path: vertical (men), diagonal (kesa) L/R, horizontal (dō) L/R, rising (kiriage), thrust (tsuki), withdraw (hiki).
+
+**Guards** are still periods of 0.4 s or more, classified by blade elevation: jōdan, hassō, high chūdan (seigan),
+chūdan, gedan, side (waki).
+
+All angles are relative to the phone, assumed held upright. At 30 fps, fast cuts motion-blur the tags. Film at
+120/240 fps in good light for cuts.
 
 ## 6. C++ tracker
 

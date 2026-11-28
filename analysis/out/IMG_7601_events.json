@@ -1,0 +1,177 @@
+{
+ "video": "recordings/iphone_20261128/IMG_7601.MOV",
+ "calibration": "calibration/iphone15pro_portrait.json",
+ "sword": "sword_2",
+ "frames": 470,
+ "tracked_fraction": 0.766,
+ "events": [
+  {
+   "kind": "guard",
+   "type": "hasso",
+   "start_frame": 0,
+   "end_frame": 43,
+   "start_s": 0.0,
+   "end_s": 1.434,
+   "duration_s": 1.434,
+   "elevation_deg": 70.9,
+   "heading_deg": 147.8,
+   "base_height_vs_camera_m": -0.025
+  },
+  {
+   "kind": "cut",
+   "type": "vertical (men)",
+   "start_frame": 44,
+   "end_frame": 53,
+   "start_s": 1.467,
+   "end_s": 1.768,
+   "duration_s": 0.3,
+   "peak_tip_speed_mps": 4.44,
+   "tip_path_m": [
+    -0.0,
+    0.49,
+    -1.239
+   ],
+   "elevation_start_deg": 1.8,
+   "elevation_end_deg": null,
+   "tracked_fraction": 0.8
+  },
+  {
+   "kind": "guard",
+   "type": "chudan",
+   "start_frame": 57,
+   "end_frame": 71,
+   "start_s": 1.901,
+   "end_s": 2.368,
+   "duration_s": 0.467,
+   "elevation_deg": -6.7,
+   "heading_deg": -19.3,
+   "base_height_vs_camera_m": -0.408
+  },
+  {
+   "kind": "cut",
+   "type": "withdraw (hiki)",
+   "start_frame": 72,
+   "end_frame": 89,
+   "start_s": 2.401,
+   "end_s": 2.968,
+   "duration_s": 0.567,
+   "peak_tip_speed_mps": 3.54,
+   "tip_path_m": [
+    -0.794,
+    -1.116,
+    0.866
+   ],
+   "elevation_start_deg": -9.7,
+   "elevation_end_deg": null,
+   "tracked_fraction": 0.89
+  },
+  {
+   "kind": "guard",
+   "type": "chudan",
+   "start_frame": 135,
+   "end_frame": 168,
+   "start_s": 4.502,
+   "end_s": 5.603,
+   "duration_s": 1.101,
+   "elevation_deg": -10.7,
+   "heading_deg": 10.6,
+   "base_height_vs_camera_m": -0.493
+  },
+  {
+   "kind": "cut",
+   "type": "thrust (tsuki)",
+   "start_frame": 169,
+   "end_frame": 179,
+   "start_s": 5.636,
+   "end_s": 5.97,
+   "duration_s": 0.334,
+   "peak_tip_speed_mps": 4.31,
+   "tip_path_m": [
+    0.195,
+    1.379,
+    0.379
+   ],
+   "elevation_start_deg": -11.6,
+   "elevation_end_deg": null,
+   "tracked_fraction": 0.82
+  },
+  {
+   "kind": "guard",
+   "type": "jodan",
+   "start_frame": 249,
+   "end_frame": 265,
+   "start_s": 8.304,
+   "end_s": 8.838,
+   "duration_s": 0.534,
+   "elevation_deg": 76.1,
+   "heading_deg": -16.7,
+   "base_height_vs_camera_m": 0.111
+  },
+  {
+   "kind": "guard",
+   "type": "chudan",
+   "start_frame": 312,
+   "end_frame": 332,
+   "start_s": 10.406,
+   "end_s": 11.073,
+   "duration_s": 0.667,
+   "elevation_deg": 9.2,
+   "heading_deg": -17.2,
+   "base_height_vs_camera_m": 0.183
+  },
+  {
+   "kind": "cut",
+   "type": "withdraw (hiki)",
+   "start_frame": 333,
+   "end_frame": 367,
+   "start_s": 11.106,
+   "end_s": 12.24,
+   "duration_s": 1.134,
+   "peak_tip_speed_mps": 2.85,
+   "tip_path_m": [
+    0.355,
+    -0.521,
+    0.162
+   ],
+   "elevation_start_deg": 11.8,
+   "elevation_end_deg": 49.0,
+   "tracked_fraction": 1.0
+  },
+  {
+   "kind": "guard",
+   "type": "high chudan (seigan)",
+   "start_frame": 371,
+   "end_frame": 382,
+   "start_s": 12.373,
+   "end_s": 12.74,
+   "duration_s": 0.367,
+   "elevation_deg": 25.1,
+   "heading_deg": 24.2,
+   "base_height_vs_camera_m": -0.162
+  },
+  {
+   "kind": "guard",
+   "type": "gedan",
+   "start_frame": 394,
+   "end_frame": 423,
+   "start_s": 13.14,
+   "end_s": 14.107,
+   "duration_s": 0.967,
+   "elevation_deg": -21.1,
+   "heading_deg": 12.9,
+   "base_height_vs_camera_m": 0.115
+  },
+  {
+   "kind": "guard",
+   "type": "chudan",
+   "start_frame": 455,
+   "end_frame": 469,
+   "start_s": 15.175,
+   "end_s": 15.642,
+   "duration_s": 0.467,
+   "elevation_deg": 2.2,
+   "heading_deg": -18.4,
+   "base_height_vs_camera_m": 0.179
+  }
+ ]
+}

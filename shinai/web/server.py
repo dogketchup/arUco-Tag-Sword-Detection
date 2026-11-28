@@ -67,6 +67,8 @@ class WebApp:
         return {'judge': self.judge.status(),
                 'csv': {'active': self.csv.active, 'path': self.csv.path, 'rows': self.csv.rows, 'label': self.csv.label},
                 'fps': round(self.tracker.fps, 1), 'world': self.tracker.world.name,
+                'options': {'kalman': self.tracker.use_kalman, 'contours': self.tracker.contours,
+                            'shaft_lines': self.tracker.shaft_lines},
                 'world_locked': self.tracker.world.locked}
 
     # server --------------------------------------------------------------
@@ -139,6 +141,14 @@ class WebApp:
                             j.discard()
                         else:
                             return self._send(400, {'error': 'action?'})
+                    elif self.path == '/api/options':      # live pose-source toggles
+                        tr = app.tracker
+                        if 'kalman' in body:
+                            tr.use_kalman = bool(body['kalman'])
+                        if 'contours' in body:
+                            tr.contours = bool(body['contours'])
+                        if 'shaft_lines' in body:
+                            tr.shaft_lines = bool(body['shaft_lines'])
                     elif self.path == '/api/csv':
                         if act == 'start':
                             app.csv.start(body.get('label', ''))

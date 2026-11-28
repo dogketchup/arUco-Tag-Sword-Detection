@@ -53,6 +53,35 @@ class Calibration:
             self.T21 = None
             self.baseline = 0.0
 
+    def undistorted(self, alpha=0.0):
+        """The 'destretcher': (calibration of the straightened images, [map per eye]).
+
+        Each eye is remapped to an ideal pinhole camera (no lens distortion) with the SAME axes, so poses, the
+        world frame and the stereo extrinsics are unchanged; only K changes (cv2.getOptimalNewCameraMatrix) and
+        the distortion becomes zero. alpha = 0 crops to valid pixels (slightly magnifies the centre), 1 keeps the
+        whole field of view (black corners). Use: und = cv2.remap(img, *maps[eye], cv2.INTER_LINEAR)."""
+        import copy
+        new = copy.copy(self)
+        new.K, new.D, maps = [], [], []
+        for e in range(len(self.K)):
+            size = tuple(self.size[e])
+            K2, _ = cv2.getOptimalNewCameraMatrix(self.K[e], self.D[e], size, alpha, size)
+            maps.append(cv2.initUndistortRectifyMap(self.K[e], self.D[e], None, K2, size, cv2.CV_16SC2))
+            new.K.append(K2)
+            new.D.append(np.zeros(5))
+        if self.stereo:
+            new.R1, new.R2, new.P1, new.P2, *_ = cv2.stereoRectify(new.K[0], new.D[0], new.K[1], new.D[1], tuple(self.size[0]),
+                                                                  self.R, self.T.reshape(3, 1), alpha=0)
+        new.path = f'{self.path} (undistorted, alpha={alpha})'
+        new.undistort_alpha = alpha
+        return new, maps
+
+    def rectify_maps(self):
+        """Maps that undistort AND rectify the stereo pair: a scene point lands on the same row in both eyes."""
+        size = tuple(self.size[0])
+        return [cv2.initUndistortRectifyMap(self.K[0], self.D[0], self.R1, self.P1, size, cv2.CV_16SC2),
+                cv2.initUndistortRectifyMap(self.K[1], self.D[1], self.R2, self.P2, size, cv2.CV_16SC2)]
+
     def summary(self):
         if self.stereo:
             return f'stereo, {self.size[0][0]}x{self.size[0][1]} per eye, baseline {self.baseline * 1000:.1f} mm'
@@ -160,7 +189,9 @@ class Source:
             fcsv = os.path.join(os.path.dirname(path), 'frames.csv')
             if os.path.exists(fcsv):
                 with open(fcsv, newline='') as fh:
-                    stamps = [float(r['t_unix']) for r in csv.DictReader(fh)]
+                    rows = list(csv.DictReader(fh))
+                    key = 't_unix' if rows and 't_unix' in rows[0] else ('t' if rows and 't' in rows[0] else None)
+                    stamps = [float(r[key]) for r in rows] if key else None   # capture/record.py: t_unix, --record: t
 
             def rd():
                 ok, f = cap.read()

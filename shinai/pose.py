@@ -9,6 +9,8 @@ Stereo path (both eyes see >= 1 tag of the body):
 Mono path: PnP (IPPE for one square tag, SQPnP for several), then the same LM with one camera.
 Tags that do not fit the refined pose (> max_err_px) are dropped and the pose re-solved.
 """
+import math
+
 import cv2
 import numpy as np
 
@@ -25,17 +27,32 @@ def make_detector(dictionary='DICT_ARUCO_ORIGINAL'):
         p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         fn = lambda g: cv2.aruco.detectMarkers(g, d, parameters=p)[:2]   # noqa: E731
 
+    if hasattr(cv2.aruco, 'ArucoDetector'):
+        fn3 = lambda g: det.detectMarkers(g)   # noqa: E731
+    else:
+        fn3 = lambda g: cv2.aruco.detectMarkers(g, d, parameters=p)   # noqa: E731
+
     def detect(img):
+        """{id: 4x2 corners}. The result also carries .rejected (square outlines whose bits did not decode:
+        unrefined 4x2 quads) and .gray, for contour tracking (match_contours)."""
+        out = Detections()
         if img is None:
-            return {}
+            return out
         g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-        corners, ids = fn(g)
-        out = {}
+        corners, ids, rejected = fn3(g)[:3]
         if ids is not None:
             for c, i in zip(corners, ids.flatten()):
                 out.setdefault(int(i), c.reshape(4, 2).astype(np.float64))   # duplicate id in one image: keep first
+        out.rejected = [q.reshape(4, 2).astype(np.float64) for q in (rejected or [])]
+        out.gray = g
         return out
     return detect
+
+
+class Detections(dict):
+    """Decoded tags {id: corners} plus .rejected undecoded square outlines and the .gray image."""
+    rejected = ()
+    gray = None
 
 
 def to_T(R, t):
@@ -73,22 +90,25 @@ def triangulate(cal, p1, p2):
 
 
 class PoseResult:
-    __slots__ = ('T', 'mode', 'n_tags', 'ids', 'rms_px', 'stereo_ids')
+    __slots__ = ('T', 'mode', 'n_tags', 'ids', 'rms_px', 'stereo_ids', 'contour_ids')
 
     def __init__(self, T, mode, ids, rms, stereo_ids=()):
         self.T, self.mode, self.ids, self.rms_px = T, mode, list(ids), rms
         self.n_tags = len(self.ids)
         self.stereo_ids = list(stereo_ids)
+        self.contour_ids = []
 
 
 def _residuals(r, t, views, cal):
     out = []
     T = T_from_rt(r, t)
-    for cam, X, x in views:
+    for v in views:
+        cam, X, x = v[:3]
+        w = v[3] if len(v) > 3 else 1.0          # optional weight (contour-only tags count less)
         Tc = T if cam == 0 else cal.T21 @ T
         rv, tv = rt_from_T(Tc)
         proj = cv2.projectPoints(X, rv, tv, cal.K[cam], cal.D[cam])[0].reshape(-1, 2)
-        out.append((proj - x).reshape(-1))
+        out.append((proj - x).reshape(-1) * w)
     return np.concatenate(out)
 
 
@@ -192,6 +212,8 @@ def estimate(body, det1, det2, cal, prev_T=None, max_err_px=4.0, min_tag_px=8.0)
         # per-tag error; drop the worst tag if it does not fit and retry
         worst, wid, wcam = 0.0, None, None
         for cam, o in ((0, o1), (1, o2)):
+            if not o:                           # mono calibrations have no camera 2 (T21 is None)
+                continue
             Tc = T if cam == 0 else cal.T21 @ T
             rv, tv = rt_from_T(Tc)
             for i, c in o.items():
@@ -236,3 +258,113 @@ def estimate(body, det1, det2, cal, prev_T=None, max_err_px=4.0, min_tag_px=8.0)
     elif o2 and not o1:
         mode = 'mono2'
     return PoseResult(T, mode, sorted(set(o1) | set(o2)), rms, sorted(set(o1) & set(o2)))
+
+
+# ---------------------------------------------------------------------------------------------
+# contour tracking: undecoded square outlines, matched to tags predicted from the previous pose
+# ---------------------------------------------------------------------------------------------
+def match_contours(body, T_pred, dets, cal, cam, exclude=(), min_side_px=6.0):
+    """Assign undecoded square outlines (dets.rejected) to this body's tags, using the pose predicted from
+    the previous frame (camera-1 frame). Returns {tag id: 4x2 sub-pixel corners in the TL,TR,BR,BL order}.
+
+    For every tag of the body that was not decoded and faces the camera, its 4 corners are projected; an
+    outline is accepted if its centre is within 0.6 of a tag side of the prediction, its size within 0.6-1.6x,
+    and - over the 4 possible corner rotations (an unlabeled square has no "top-left") - the best rotation's
+    mean corner distance is under 0.35 of a side. Each outline goes to at most one tag (closest first)."""
+    rej = getattr(dets, 'rejected', ()) or ()
+    if not len(rej) or T_pred is None:
+        return {}
+    Tc = T_pred if cam == 0 else cal.T21 @ T_pred
+    rv, tv = rt_from_T(Tc)
+    R = Tc[:3, :3]
+    cands = []
+    rej_c = np.array([q.mean(0) for q in rej])
+    rej_s = np.array([np.mean(np.linalg.norm(q - np.roll(q, 1, 0), axis=1)) for q in rej])
+    for tid in body.ids:
+        if tid in exclude:
+            continue
+        C = body.corners[tid]
+        Xc = (R @ C.T).T + Tc[:3, 3]
+        if np.any(Xc[:, 2] < 0.05):
+            continue
+        n = np.cross(Xc[1] - Xc[0], Xc[3] - Xc[0])           # points into the face for a tag seen front-on
+        if n @ Xc.mean(0) <= 0:
+            continue
+        pr = cv2.projectPoints(C, rv, tv, cal.K[cam], cal.D[cam])[0].reshape(4, 2)
+        side = float(np.mean(np.linalg.norm(pr - np.roll(pr, 1, 0), axis=1)))
+        if side < min_side_px:
+            continue
+        near = np.where((np.linalg.norm(rej_c - pr.mean(0), axis=1) < 0.6 * side) &
+                        (rej_s > 0.6 * side) & (rej_s < 1.6 * side))[0]
+        for k in near:
+            q = rej[k]
+            errs = [float(np.mean(np.linalg.norm(np.roll(q, -r, 0) - pr, axis=1))) for r in range(4)]
+            r = int(np.argmin(errs))
+            if errs[r] < 0.35 * side:
+                cands.append((errs[r] / side, tid, k, np.roll(q, -r, 0), side))
+    out, used = {}, set()
+    for _, tid, k, q, side in sorted(cands, key=lambda c: c[0]):
+        if tid in out or k in used:
+            continue
+        q = q.astype(np.float32).reshape(-1, 1, 2)
+        if getattr(dets, 'gray', None) is not None:
+            win = int(max(1, min(5, round(side / 7 * 0.5))))
+            cv2.cornerSubPix(dets.gray, q, (win, win), (-1, -1),
+                             (cv2.TERM_CRITERIA_MAX_ITER | cv2.TERM_CRITERIA_EPS, 30, 0.01))
+        out[tid] = q.reshape(4, 2).astype(np.float64)
+        used.add(k)
+    return out
+
+
+def estimate_with_contours(body, det1, det2, cal, prev_T=None, max_err_px=4.0, contour_weight=0.5,
+                           use_contours=True):
+    """estimate() on the decoded tags, then add the undecoded outlines matched from the previous pose.
+    With no decoded tag at all the pose comes from the outlines alone (needs a recent prev_T): mode 'contour'.
+    Contour corners count with `contour_weight` in the fit; a contour tag that does not fit is dropped."""
+    pr = estimate(body, det1, det2, cal, prev_T, max_err_px)
+    if not use_contours or prev_T is None:
+        return pr
+    T0 = pr.T if pr is not None else prev_T
+    c1 = match_contours(body, T0, det1, cal, 0, exclude=set(det1))
+    c2 = match_contours(body, T0, det2, cal, 1, exclude=set(det2 or {})) if cal.stereo and det2 is not None else {}
+    if not c1 and not c2:
+        return pr
+    o1 = {i: c for i, c in det1.items() if i in body.ids and pr is not None and i in pr.ids}
+    o2 = {i: c for i, c in (det2 or {}).items() if i in body.ids and pr is not None and i in pr.ids} if cal.stereo else {}
+    if pr is None and sum(len(c) for c in (c1, c2)) < 2:
+        return None                                     # one undecoded square alone is too ambiguous
+    for _ in range(3):
+        views = []
+        for cam, o, w in ((0, o1, 1.0), (1, o2, 1.0), (0, c1, contour_weight), (1, c2, contour_weight)):
+            if o:
+                views.append((cam, body.points(list(o)), np.concatenate(list(o.values())), w))
+        T, rms = refine(T0, views, cal)
+        if T[2, 3] <= 0:
+            return pr
+        worst, wid, wset = 0.0, None, None
+        for cam, cset in ((0, c1), (1, c2)):
+            if not cset:
+                continue
+            Tc = T if cam == 0 else cal.T21 @ T
+            rv, tv = rt_from_T(Tc)
+            for i, c in cset.items():
+                e = float(np.mean(np.linalg.norm(
+                    cv2.projectPoints(body.corners[i], rv, tv, cal.K[cam], cal.D[cam])[0].reshape(-1, 2) - c, axis=1)))
+                if e > worst:
+                    worst, wid, wset = e, i, cset
+        if worst <= 1.5 * max_err_px:
+            break
+        wset.pop(wid)
+        if not c1 and not c2:
+            return pr
+    if pr is None and (not (c1 or c2) or rms > 2 * max_err_px or
+                       math.degrees(math.acos(np.clip((np.trace(prev_T[:3, :3].T @ T[:3, :3]) - 1) / 2, -1, 1))) > 45):
+        return None                                     # contour-only solution jumped too far from the track
+    ids = sorted(set(o1) | set(o2) | set(c1) | set(c2))
+    if pr is None:
+        mode = 'contour'
+    else:
+        mode = pr.mode + '+contour'
+    res = PoseResult(T, mode, ids, rms, sorted(set(o1) & set(o2)))
+    res.contour_ids = sorted(set(c1) | set(c2))
+    return res

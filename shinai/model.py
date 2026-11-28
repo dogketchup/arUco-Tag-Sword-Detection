@@ -120,7 +120,16 @@ class Sword:
         self.base_cube = (cfg['base']['face_offset_mm'] * 2) / 1000.0
         self.tip_cube = (cfg['tip']['face_offset_mm'] * 2) / 1000.0
         # point 2 in the base (sword) frame, used when the tip cube is not seen
-        self.tip_in_base = np.array([0, 0, self.length])
+        # pose of the tip cube in the sword (= base cube) frame. Default: straight along +z by length_mm, same
+        # orientation. calibration/measure_sword.py measures the real one (length, sideways offset, twist).
+        self.T_base_tip = np.eye(4)
+        self.T_base_tip[2, 3] = self.length
+        if 'T_base_tip_mm' in cfg:
+            T = np.asarray(cfg['T_base_tip_mm'], float)
+            self.T_base_tip = T.copy()
+            self.T_base_tip[:3, 3] /= 1000.0
+            self.length = float(np.linalg.norm(self.T_base_tip[:3, 3]))
+        self.tip_in_base = self.T_base_tip[:3, 3].copy()
         self.spine_id = min(self.base.ids)
 
     def to_dict(self):
@@ -145,6 +154,11 @@ class Model:
         self.path = path
         self.dictionary = cfg.get('dictionary', 'DICT_ARUCO_ORIGINAL')
         self.swords = [Sword(s, os.path.dirname(os.path.abspath(path))) for s in cfg['swords']]
+        names = [s.name for s in self.swords]
+        roles = {k: v for k, v in cfg.get('roles', {}).items() if not k.startswith('_')}
+        if not roles and len(names) >= 2:
+            roles = {'my_sword': names[0], 'their_sword': names[1]}
+        self.roles = roles                     # role name -> sword name (e.g. my_sword -> sword_1)
         self.rigs = []
         for r in cfg.get('world_rigs', []):
             p = r['rig_json'] if os.path.isabs(r['rig_json']) else os.path.join(os.path.dirname(path), r['rig_json'])

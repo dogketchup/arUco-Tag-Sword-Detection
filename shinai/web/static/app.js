@@ -147,6 +147,11 @@ function onEvent(d) {
     $('world').textContent = `world: ${d.world}${d.world_locked ? '' : ' (searching rig)'}`;
   }
   if (d.judge) renderJudge(d.judge);
+  if (d.options) {
+    $('optKalman').checked = d.options.kalman;
+    $('optContours').checked = d.options.contours;
+    $('optLines').checked = d.options.shaft_lines;
+  }
   if (d.csv) renderCsv(d.csv);
 }
 
@@ -184,6 +189,9 @@ function renderCsv(c) {
   $('csvBtn').dataset.active = c.active ? '1' : '';
 }
 
+for (const [id, key] of [['optKalman', 'kalman'], ['optContours', 'contours'], ['optLines', 'shaft_lines']]) {
+  $(id).onchange = () => post('/api/options', { [key]: $(id).checked });
+}
 $('jStart').onclick = () => post('/api/judge', { action: 'start', judge: $('judgeName').value });
 $('jStop').onclick = () => post('/api/judge', { action: 'stop' });
 $('jDiscard').onclick = () => post('/api/judge', { action: 'discard' });

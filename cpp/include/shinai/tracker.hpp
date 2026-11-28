@@ -76,7 +76,7 @@ struct SwordPose {
     double t = 0;
     long frame = 0;
     std::string sword, side, source = "lost", frame_id = "camera1";
-    bool valid = false, tip_seen = false;
+    bool valid = false, base_seen = false, tip_seen = false;
     int n_tags = 0;
     double rms_px = 0;
     cv::Vec3d spine{0, 1, 0};
@@ -130,7 +130,8 @@ std::optional<PoseResult> estimatePose(const Body& body, const Detections& d1, c
 class Tracker {
 public:
     Tracker(Model model, Calibration cal, double q = 200.0);
-    // "camera" (identity), "auto" (lock onto a calibration rig, save to savePath), or a world.json path.
+    // "camera" (upright camera frame, z up), "camera_raw" (OpenCV camera axes), "auto" (upright camera frame
+    // until a calibration rig is seen, then lock onto it and save to savePath), or a world.json path.
     void setWorld(const std::string& spec, const std::string& savePath = "");
     std::vector<SwordPose> process(const cv::Mat& left, const cv::Mat& right, double t);
     cv::Mat draw(const cv::Mat& left, const cv::Mat& right) const;
@@ -156,8 +157,9 @@ private:
     Model model_;
     Calibration cal_;
     std::vector<Track> tracks_;
-    cv::Matx44d Tw_ = cv::Matx44d::eye();
-    std::string worldName_ = "camera1", worldSave_;
+    // until a rig is found: upright camera frame (x right, y forward, z up), like the Python tracker
+    cv::Matx44d Tw_ = cv::Matx44d(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
+    std::string worldName_ = "camera_upright", worldSave_;
     bool worldLocked_ = true;
     std::vector<cv::Matx44d> worldAcc_;
     long frame_ = 0;

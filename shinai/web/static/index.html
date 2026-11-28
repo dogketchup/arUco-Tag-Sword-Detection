@@ -60,6 +60,15 @@
     <p id="jLast" class="muted"></p>
   </section>
 
+  <section class="panel options">
+    <h2>Pose sources <small>(live toggles)</small></h2>
+    <div class="row">
+      <label><input type="checkbox" id="optKalman"> ArUco + Kalman fusion</label>
+      <label><input type="checkbox" id="optContours"> box contours (undecoded tag outlines)</label>
+      <label><input type="checkbox" id="optLines"> shaft / blade lines (RANSAC)</label>
+    </div>
+  </section>
+
   <section class="panel csv">
     <h2>CSV for SVM</h2>
     <div class="row">

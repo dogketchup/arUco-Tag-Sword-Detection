@@ -546,3 +546,625 @@ Answered; no files changed. Where the calibration data lives:
   - Sword poses render in the custom MuJoCo viewer (`viz/mujoco_viewer.py`) and the web UI (three.js). There is no RViz/ROS integration.
   - The MuJoCo viewer draws p1/p2 as the sword body, velocity arrows and the blade-gap line. It does not yet draw raw points (tag corners, triangulated points, a stereo depth cloud).
   - Offered: (a) point rendering in the MuJoCo viewer (scene spheres from extra stream fields), or (b) an optional ROS 2 publisher (TF, Marker, PointCloud2) for RViz.
+
+---
+
+## 2026-11-27 — Prompt 17
+
+> yea do both include ros2 support
+
+### Summary of what was done
+- Mid-turn the user added: "make sure to include a topic for the my_sword and their sword (sword 1 and 2)".
+- A second mid-turn question, "are we at a state where we can start a live feed and two people with the shinai can have their shinai mapped to mujoco?", is answered in the reply.
+
+**Points (Python tracker → UDP)**
+- `Tracker.points_message()` sends one `type: points` datagram per frame:
+  - `stereo`: tag corners triangulated from both eyes;
+  - `fitted`: tag corners from each body's fitted pose;
+  - `T_world_cam1`.
+- `--udp` now takes several destinations (`127.0.0.1:5005,127.0.0.1:5006`) so the MuJoCo viewer and the ROS bridge can both listen. `--no-points` turns the datagrams off.
+- The stream doc in `stream.py` is updated.
+
+**MuJoCo viewer**
+- Draws stereo corners (cyan spheres), fitted corners (magenta) and a camera frustum, with a Points button and `P` key.
+- Demo mode synthesises points.
+- Verified on a real replay: the camera frustum sits 0.3 m from the rig and the triangulated rig corners land on the rig faces.
+
+**`shinai/cloud.py`:** dense SGBM cloud on rectified ¼-scale images with a scaled Q. 44k points in 23 ms.
+
+**`shinai/ros2_bridge.py`** (rclpy, ROS 2 Jazzy)
+- `Ros2Publisher` publishes:
+  - TF `world → camera1 / <sword> / <sword>_tip`;
+  - `/shinai/markers` (MarkerArray: cubes, shaft, handle, spine stripe, velocity arrows, labels, camera frustum);
+  - per sword `pose` (PoseStamped), `tip` (PointStamped), `velocity` (TwistStamped), `tip_velocity` (Vector3Stamped) and `state` (String JSON with `role`);
+  - `/shinai/tag_points` and `/shinai/cloud` (PointCloud2 xyz+rgb, packed with numpy, no `sensor_msgs_py`).
+- **Role topics** as requested: `/shinai/my_sword/*` and `/shinai/their_sword/*` mirror the per-sword topics. The default mapping is sword_1 / sword_2, from the new `"roles"` in `swords.json` (`Model.roles`); swap with `--my-sword`.
+- Two modes:
+  - UDP bridge (`python3 -m shinai.ros2_bridge --port 5006`), which works with the C++ tracker too;
+  - in-process `python -m shinai track --ros2 [--ros2-cloud N] [--my-sword …]`, which adds the dense cloud.
+- `docker/Dockerfile.ros2` (ros:jazzy-ros-base + numpy + opencv), compose service `ros2-bridge` (profile `ros2`), RViz config `ros2/shinai.rviz`.
+- `Tracker.run` gained `raw_hook` for raw frames.
+
+**Tested in Docker (ROS 2 Jazzy)**, replaying recordings:
+- All 23 `/shinai/*` topics exist, including my_sword/their_sword.
+- About 18–19 Hz on state and tag_points.
+- `their_sword/pose` is sword_2. TF `world → camera1` = (0.223, 0.226, 0.055) m, and `world → sword_2` is live.
+- tag_points has 52 points.
+- Markers: the camera frustum plus 8 per sword, label "sword_2 = their_sword".
+- In-process: the dense cloud has 40,860 points at about 3 Hz, and `--my-sword sword_2` swaps the roles.
+- RViz 2 (throwaway container, Xvfb) loads `ros2/shinai.rviz` and renders the sword, cubes, cyan tag points and TF.
+  - The MarkerArray display shows a red status icon that a headless run can't expand. Not yet investigated.
+- All 7 tests pass. `TUTORIAL.md` has a new section 5b.
+
+**Live check (answer to the mid-turn question).** The live tracker ran at 22–24 fps and locked the world frame from the rig. sword_1 was briefly posed and then lost: the user stood about 1.5 m back holding both shinai behind the rig, with the base cubes hidden and the tip tags about 15 px. Verdict: the pipeline works end to end, but two people sparring at kendo distance are beyond tag range (~1.4 m base, ~1.0 m tip with this camera). It needs larger printed tags (range scales with tag size; 2–3× plates for 3–4 m), the camera placed so both fighters are near and unobstructed, or close-range drills. sword_1's length is still assumed (880 mm; sword_2 measured 812).
+
+Not committed yet.
+
+---
+
+## 2026-11-27 — Prompt 18
+
+> how to open the full pipeline
+
+### Summary of what was done
+Answered with the run order; no code changed.
+1. MuJoCo viewer.
+2. Tracker (live stereo camera, re-locating the world frame from the rig, streaming to the viewer and the ROS bridge, web UI on :8080, OpenCV window).
+3. Optional ROS 2 bridge + RViz.
+
+Also covered stopping, checks, and the range caveat (stay within ~1.2 m of the camera).
+
+---
+
+## 2026-11-27 — Prompt 19
+
+> generate a makefile with tmux do launch all of this from one session
+
+### Summary of what was done
+**New `Makefile`**
+- `make up`: one tmux session "shinai" with 4 panes, which are the MuJoCo viewer, the tracker (live camera or `REPLAY=`, UDP to 5005 + 5006, web UI :8080, `--relocate`, `--show`), the ROS 2 bridge (Docker, `ROS=1`, `MY_SWORD=`) or a shell, and a status pane (world frame, latest SVM CSVs, judge episodes).
+- `make down`: Ctrl-C to every pane, then kills the session and the bridge container.
+- Other targets: `attach`, `status` (tail of each pane), `demo`, `tracker`, `viewer`, `bridge`, `rviz`, `web`, `record`, `calibrate`, `test`, `setup`, `cpp`, `docker`, `help`.
+- Variables: `SOURCE`, `SIZE`, `WEB`, `UDP`, `ROS`, `MY_SWORD`, `REPLAY`, `RELOCATE`, `SHOW`, `ATTACH`, `TRACK_ARGS`.
+
+**Bug fixed during testing.** The first version typed commands into the panes with `send-keys` and addressed them by number. tmux renumbers panes on every split, so commands landed in the wrong panes (the bridge never started), and typing into a just-started shell clashed with the user's login banner. Now each pane gets its command at creation (`bash -c '<cmd>; exec bash'`, so the pane stays open after an exit) and is addressed by its `%pane_id`.
+
+**Tested:** `make up ATTACH=0 ROS=1 SHOW=0 REPLAY=<sword2_basecube>`.
+- Each pane ran the right program. The MuJoCo window opened from tmux and showed sword_2 (stereo) with the camera frustum and the rig. The bridge published `/shinai/their_sword/state`. `make status` and `make down` worked.
+
+README and `TUTORIAL.md` (new section 0) have a Quick start.
+
+---
+
+## 2026-11-27 — Prompt 20
+
+> was video recorded, we think axis may have been flipped, add a record all make file command to get all the feeds, combine as one video with opencv
+
+### Summary of what was done
+- Mid-turn the user added: "also switched camera, run calibration again after writing automation script".
+
+**Was video recorded?** No. `make up` did not record, and nothing new was in `recordings/` or `data/`. Also, `calibration/world.json` did not exist, so the world frame never locked in the user's session.
+
+**Likely cause of the "flipped axis":** with no rig lock, the tracker reported in the raw OpenCV camera frame (y down, z forward), while MuJoCo is z-up, so vertical swords appeared to point away from the camera.
+- **Fix:** until a rig locks, `WorldFrame` now uses an upright camera frame `camera_upright` (x right, y forward, z up). `--world camera` means upright and `--world camera_raw` the old OpenCV axes.
+- Mirrored in C++ (`Tw_` default and `camera_raw`). The parity test now uses `camera_raw`.
+- The MuJoCo viewer panel shows the world frame, with "camera (rig not locked: show the rig)" when not locked.
+
+**Record-all:** new `shinai/record_all.py` (`SessionRecorder`), used by `python -m shinai track --record [DIR]` and `make record-all` (= `make up RECORD=1`). Writes `recordings/session_<time>/`:
+- `raw.avi` (raw SBS, re-trackable);
+- `combined.avi`, one OpenCV video: header (time, frame, world, each sword's source), the annotated stereo view (tags, body axes, sword lines), and an offscreen MuJoCo render;
+  - left: from the real camera's pose and vertical FOV (69° from K), which should overlay the image;
+  - right: an orbit view;
+  - both with world axes and sword axes (sword z = toward tip, y = spine), tag points and the camera;
+- `stream.jsonl`, `frames.csv`, `meta.json`.
+
+Writing runs in a background thread (videos drop frames rather than tracking). `make down` now waits up to 30 s for the tracker to finish writing.
+- Tested on a replay: 260 frames, 0 dropped. The camera-pose MuJoCo render lines up with the camera image (rig in place; sword held across with the base at the hands and the blade to the upper right). **With the rig locked, the axes are correct.**
+
+**Automatic calibration:** new `calibration/auto_calibrate.py` (`make calibrate`; the old manual flow is now `make calibrate-manual`).
+- Keeps a pair automatically when both eyes see 5+ rig tags (4+ shared), the rig is held still (< 1.5 px motion), and it is in a new 3×3 image cell or near/mid/far band, or turned. At most 3 per cell and band.
+- Live coverage grid. Then runs `stereo_refine.py` and checks sanity (baseline 40–80 mm, epipolar < 1 px).
+- Installs as `calibration/stereo.json/.yaml`, keeping the previous one as `stereo_before_<time>.*` and moving `world.json` aside.
+- Headless smoke test on the new camera works (needs ≥ 8 pairs to solve).
+
+**New camera:** same model on `/dev/video2` (3D USB Camera, same modes), with a visibly different view and disparity, so recalibration is required. `make calibrate` was started in the background for the user to move the rig in front of the camera. Its outcome is recorded in the next log entry.
+
+README and `TUTORIAL.md` updated (record-all, calibrate). All 7 tests pass.
+
+---
+
+## 2026-11-27 — (result of the background calibration started in Prompt 20; no new user prompt)
+
+`make calibrate` on the new camera stopped after 68 s with **3 pairs** kept, all from near/mid and the centre/right cells. The window was closed or Q was pressed before 8 pairs, so nothing was solved or installed.
+- `calibration/stereo.json` is still the previous camera's v2 calibration, which is not valid for the new camera.
+- Frames kept in `calibration/stereo_frames_20261127_163216/`.
+
+---
+
+## 2026-11-27 — Prompt 21
+
+> need to rerun
+
+### Summary of what was done
+- `calibration/auto_calibrate.py`: the stillness threshold is relaxed from 1.5 px to 3 px (hand-held), and a new `--resume DIR` reloads already-captured pairs (re-detecting them to rebuild the coverage grid) so earlier pairs count.
+- Re-ran `make calibrate`-equivalent in the background with `--resume calibration/stereo_frames_20261127_163216` (3 pairs) for the user to continue moving the rig. Outcome logged in the next entry.
+
+---
+
+## 2026-11-27 — (result of the background calibration rerun in Prompt 21; no new user prompt)
+
+The rerun finished: 25 pairs (3 resumed + 22 new) in 242 s. The grid has every cell covered (2–4 each). Distance bands near/mid/far = 5/18/2. Solved and **installed** as `calibration/stereo.json/.yaml`; the previous camera's calibration is kept as `stereo_before_20261127_163356.*` and the world frame is reset.
+
+---
+
+## 2026-11-27 — Prompt 22
+
+> finished asses abd explain what this cakoibration does
+
+### Summary of what was done
+Assessed the new calibration and explained it (no code changes; C++ `model.yaml` re-exported and the 7 tests pass with the new camera model).
+
+**New camera (v3) vs the previous camera (v2)**
+
+| | v3 (new camera) | v2 (previous camera) |
+|---|---|---|
+| focal length | f ≈ 1093 / 1102 px | 871 |
+| field of view | HFOV 72.4°, VFOV 57.5° | ~85° |
+| distortion | strong barrel, k1 ≈ −0.37, k2 ≈ +0.10 | small |
+| baseline | 60.3 mm | 59.6 mm |
+| rotation between eyes | 1.0° | 1.1° |
+| epipolar error | 0.69 px mean | 0.30 px |
+| rectified row error | 0.86 px | 0.44 px |
+| BA reprojection | 1.21 px median | – |
+
+- Rig size from stereo alone: scale 1.003 median, 0.97–1.02 over 0.30–0.76 m. The fit residual grows from 2 to 10 mm with distance (triangulation noise).
+- Verdict: good and usable. A weaker point is that only 2 far pairs were taken (> 0.76 m is untested). The longer focal length increases tag range to about 1.75 m (base) and 1.27 m (tip), from 1.4 / 1.0 m.
+
+---
+
+## 2026-11-27 — Prompt 23
+
+> how are results with this calibration
+
+### Summary of what was done
+- Mid-turn the user also asked "is kalman filter set up?" (answered: yes; see below).
+
+**Live check with the new calibration:** a 25 s `--record` session (`recordings/session_calcheck_*`, deleted afterwards because it was empty). The camera saw only a person standing right in front of it: no rig, no swords. So the world never locked, all 600 frames were `lost` for both swords, and there were no tag sightings. **The calibration's real-world tracking results can't be judged yet**; it needs the rig and swords in view. The calibration's own checks (Prompt 22) stand.
+
+**Recorder fixes found by this check**
+- **World axes:** the MuJoCo camera-pose view showed a giant green sphere because, before the rig locks, the world origin is the camera itself, so the world-axes arrowheads sat on the virtual lens. World axes are now drawn only once the frame is locked to a rig.
+- **Dropped frames** (247 of 600 from the videos): one thread was encoding both full-size raw and combined. `raw.avi` now has its own writer thread and queue. Re-test: 450 frames, combined 432 (18 dropped), raw 0 dropped. `meta.json` now reports `dropped_from_combined` / `dropped_from_raw`.
+- All 7 tests pass.
+
+**Kalman filter (answer):** yes, it is set up and runs on every frame, in both Python (`shinai/kalman.py`) and C++ (`PointKF`).
+- One constant-velocity filter per sword point (p1 base, p2 tip), driven by white-noise acceleration q = 200 m²/s³ (`--q`).
+- Measurement noise 3 mm (stereo), 12 mm (mono), 30 mm (extrapolated through the shaft).
+- Mahalanobis gate 25, with a reset after 4 rejections; coasts up to 0.25 s, then `valid = false`.
+- The spine direction is smoothed separately (τ = 30 ms).
+- v1/v2 in the stream are the filter's velocities.
+- Tested on the synthetic swing: 45/45 frames, tip velocity error ~0.2–0.27 relative, and the filter's error matches its own covariance.
+
+---
+
+## 2026-11-27 — Prompt 24
+
+> lets run makerecord all
+
+### Summary of what was done
+- Started `make record-all ATTACH=0` (detached tmux session `shinai`: MuJoCo viewer, tracker on the live camera with `--relocate --show --record`, web UI :8080, status pane). Detached because attaching would block the assistant's shell; the user can `make attach` in their own terminal.
+- Checked that each pane started; results are summarised in the reply. The user stops it with `make down`, which finalises the recording files.
+
+---
+
+## 2026-11-27 — Prompt 25
+
+> if tip not in view use base, and if base not in view use tip
+
+### Summary of what was done
+- Already implemented in Python (`tracker.py`) and C++ (`tracker.cpp`):
+  - tip cube not seen → point 2 = base pose + length along the blade;
+  - base not seen → point 1 = tip pose − length, and the spine comes from the tip cube;
+  - extrapolated points get 30 mm Kalman noise.
+- Verified on the user's live `make record-all` session (`recordings/session_20261127_165235`, still running at the time):
+  - sword_2 valid in 842 frames, 812 of them with the tip extrapolated from the base;
+  - sword_1 valid in 443 (300 extrapolated).
+- Added a `base_seen` flag next to `tip_seen` in the stream head (Python + C++), so each frame shows which end was measured. 7 tests pass.
+
+---
+
+## 2026-11-27 — Prompt 26
+
+> can it also solve this pose with just contour planes?
+
+### Summary of what was done
+- Mid-turn the user also asked "will this help with far distances?" (answered below).
+
+**Contour tracking (implements the earlier btw idea)**
+- **Detector:** `make_detector` now returns a `Detections` dict carrying `.rejected` (the undecoded square outlines OpenCV finds anyway) and `.gray`.
+- **`pose.match_contours()`:**
+  - projects each undecoded, camera-facing tag of a body from the previous pose;
+  - accepts an outline within 0.6 of a tag side, 0.6–1.6× the size, best of the 4 corner rotations under 0.35 side;
+  - one-to-one, closest first, then `cornerSubPix`.
+- **`pose.estimate_with_contours()`:**
+  - the decoded pose plus matched outlines at weight 0.5 in the LM;
+  - outline-only pose (mode `contour`) needs at least 2 outline tags, a recent previous pose and a jump under 45°;
+  - a non-fitting outline (more than 1.5 × max_err) is dropped.
+- **Tracker:** uses it when the cube was posed within 0.25 s. New Kalman sigmas: `contour` 20 mm, `stereo+contour` 4 mm, `mono+contour` 12 mm. `--no-contours` turns it off. Not ported to C++ yet.
+- **Synthetic test** (`test_contour_tracking_continues_when_tags_stop_decoding`): tags blanked to outlines for 30 frames, with contours 30/30 tracked (mode `contour`, p1 4.7 mm median, 20 mm max) against 7/30 without. 8 tests pass.
+
+**Far-distance answer (real data):** `recordings/sword2_turnaround_full` (~1.3 m, previous camera, its calibration):
+- sword_2 valid frames 1621 → 1630 (71% both ways), so coverage is unchanged, since outlines can't restart a lost track;
+- coasting-only `predicted` frames 289 → 81, with 506 frames measured from outlines only and 877 decoded frames augmented with outline corners.
+
+So it improves measurement continuity at range but does not extend where tracking can start. Real range gains need bigger tags (range scales with tag size) or the new camera's longer focal length (~1.75 m base). `TUTORIAL.md` documents it.
+
+---
+
+## 2026-11-27 — Prompt 27
+
+> (pasted terminal: the user's own `make calibrate` run finished with "baseline 59.92 mm, rotation 1.01 deg, epipolar 0.623 px -> OK", installed (previous kept as stereo_before_20261127_164024.*); then `make record-all` failed with "session 'shinai' already running")
+> kill
+
+### Summary of what was done
+- Ran `make down`.
+  - It stopped the `shinai` tmux session (left open after the tracker exited at about 16:54, probably from `q` in the camera window), which is why `make record-all` refused to start.
+  - It finalised `recordings/session_20261127_165235/`: 923 frames, combined.avi 923 (0 dropped), raw.avi 0 dropped.
+  - The world was never locked (`camera_upright`): the rig was not shown.
+- Noted the user's own calibration (16:46) is now installed: baseline 59.92 mm, rotation 1.01°, epipolar 0.62 px. It agrees with the 16:33 run (60.32 mm, 0.69 px) to 0.4 mm. Older runs are kept as `stereo_before_*`.
+- Advised: show the rig for about 2 s at the start, and end with `make down` rather than `q`. Offered to analyse the session.
+
+---
+
+## 2026-11-27 — Prompt 28
+
+> swords are in floor can we make this transparent
+
+### Summary of what was done
+**Cause:** the MuJoCo floor is at z = 0. That is the table top in the rig frame, and the camera's own height before the rig locks (`camera_upright`). With the camera on the table, swords held lower appear under the floor.
+
+**`viz/mujoco_viewer.py`**
+- The floor material is now transparent (alpha 0.3, no reflection) by default.
+- New **Floor** button / `F` key cycles transparent → hidden → solid.
+- The calibration-rig model is hidden while the world isn't locked (before the lock it would be drawn at the camera origin).
+- `combined.avi` recordings use the same scene, so they get the transparent floor too.
+
+**Bug fixed:** replaying a `--record` session crashed (`KeyError: 't_unix'`). `Source` read the `frames.csv` beside the video expecting `capture/record.py`'s `t_unix` column, but session recordings write `t`. It now accepts either.
+
+**Verified** by replaying `recordings/session_20261127_165235/raw.avi` into the viewer:
+- sword_2 tracked as `stereo+contour`, with the blade below z = 0 visible through the floor;
+- the panel shows "world: camera (rig not locked: show the rig)".
+
+All 8 tests pass.
+
+---
+
+## 2026-11-27 — Prompt 29
+
+> camera has radial distortion, can we implemnt a destretcher with calibration
+
+### Summary of what was done
+**Distortion model check** (`stereo_frames_20261127_164024`): per-corner fit error, centre / mid / edge.
+- k1, k2 (current): 0.65 / 0.74 / 0.76 px.
+- + k3: edge 0.66 px.
+- Rational 6-term: edge 0.59 px, but with wild coefficients (overfitting).
+- The 2-term model is adequate. Pose fitting and triangulation already apply it.
+
+**Destretcher (undistortion) implemented**
+- `Calibration.undistorted(alpha)` returns straightening maps per eye plus a zero-distortion calibration with the same axes (only K changes; the world frame and extrinsics are unchanged).
+- `Calibration.rectify_maps()` returns undistort + rectify maps (rows aligned).
+- Tracker `--undistort [ALPHA]`: detects tags on straightened images, and `--show` / `--web` / `--record` show the straightened view.
+- New CLI `python -m shinai undistort IN.avi OUT.avi [--alpha A] [--rectify] [--compare]`.
+- Verified visually on `session_20261127_165235/raw.avi`: lines are straighter. All 8 tests pass.
+
+**Not done (usage limit reached)**
+- Measuring whether `--undistort` improves tag detection/decoding near the edges on real footage.
+- An optional `--k3` in `stereo_refine.py`.
+- Porting to C++.
+- Docs and the Makefile hook (`TRACK_ARGS=--undistort` works meanwhile).
+
+
+---
+
+## 2026-11-27 — (continuation of Prompt 29 after the usage-limit reset; no new user prompt)
+
+**Measured `--undistort` on real footage** (`session_20261127_165235/raw.avi`, every 3rd frame, both eyes): detecting on straightened images decodes FEWER sword tags.
+
+| detector input | sword tags | edge tags |
+|---|---|---|
+| raw | 1093 | 129 |
+| straightened, alpha 0 | 906 | 36 |
+| straightened, alpha 0.5 | 880 | 26 |
+| straightened, alpha 1 | 846 | 28 |
+
+Resampling blurs small tags, and straightening squeezes the edges.
+
+**`--undistort` is now VIEW-ONLY**
+- `Tracker(undistort=ALPHA)` straightens only what `draw()` shows/records (`--show`, `--web`, `--record`), drawing with the zero-distortion K.
+- Detection stays raw.
+- `--undistort-detect` keeps the old behaviour (experimental).
+- Verified on a replay: the straightened view with both swords' lines along their real shafts (sword_1 and sword_2 both tracked).
+
+**`--k3` option** in `calibration/stereo_refine.py` (and passed through by `auto_calibrate.py --k3`) fits the 3rd radial term. On the user's frames:
+
+| | without k3 | with k3 |
+|---|---|---|
+| BA median | 1.134 px | 1.069 px |
+| epipolar | 0.623 px | 0.608 px |
+| rectified rows | 0.78 px | 1.10 px |
+| initial guess | stable | 14.8° outlier |
+
+Off by default; the installed calibration is unchanged.
+
+**Other:** Makefile `UNDISTORT=1` variable; `TUTORIAL.md` "Lens distortion: the destretcher" section. C++ not ported: since the view-only straightening only affects display, it isn't needed for the C++ stream. All tests pass.
+---
+
+## 2026-11-28 — Prompt 30
+
+> recorded some Iphone 15 pro footage, want to run analysis of pose detecion and see if it can visualize my cuts and guards
+
+### Summary of what was done
+- Mid-turn user messages, all handled in this turn:
+  - "need to pull video from attached iphone";
+  - "create a human 4 dummies tutorial on how to use the shinai as calibrating, is it like classical vision hand eye calibration? md file";
+  - "add toggle controls for adding aruco kalman fuse, box contour for posedection, and then shaft or blad ransac(matching lines)";
+  - "save a video of an opencv side by side video of an FPS slow view and its mujocu representation";
+  - two btw answers, logged as their own "(btw side question)" entries above.
+
+**Footage**
+- The iPhone (UDID 00008130-…) was trusted and GVFS-mounted. The camera roll was mounted with `ifuse` into the scratchpad and **IMG_7598–7609 copied** to `recordings/iphone_20261128/` (≈ 490 MB).
+- HEVC 1080×1920 portrait (two clips landscape), ~30 fps, rotation applied by OpenCV.
+- 7598–7600 are unrelated 2 s photo clips.
+- Third-person clips 7603/7604/7605/7609 (phone on the floor, ~2 m): **0 tags decoded** (cubes a few px), so they can't be analysed with tags.
+- First-person clips 7601/7602/7606/7607/7608 (phone at chest): base cube seen 44–58%, tags ~40–50 px, sword_2.
+
+**iPhone self-calibration from the measured sword_2 base cube**
+- New `calibration/calibrate_from_sword.py`: a non-planar `calibrateCamera` over cube views with 2+ plates.
+- `calibration/iphone15pro_portrait.json`: f 926, 1.35 px rms, 175 views. `iphone15pro_landscape.json`: f 887, 1.43 px rms, 183 views.
+- FOV ≈ 93° × 62°, tiny distortion.
+- **Bug fixed:** `pose.estimate` / `estimate_with_contours` crashed on mono calibrations (`T21` None).
+
+**New `analysis/sword_analysis.py`:** tracking, then cuts/guards, then `_overlay.mp4`, `_timeline.png`, `_trajectory.png`, `_events.json`, `_frames.csv`, and `--slowmo` `_slowmo_mujoco.mp4`.
+- Cuts: tip-speed bursts that are mostly tracked, with glitch rejection. Guards: still ≥ 0.4 s, classified by blade elevation.
+- Results:
+
+| clip | tracked | cuts | guards |
+|---|---|---|---|
+| 7601 | 72% | 3 | 7 |
+| 7602 | 56% | 5–6 | 6 |
+| 7606 | 69% | 7 | 17 |
+| 7607 | 71% | 6 | 15 |
+| 7608 | 67% | 6 | 14 |
+
+- Guards are plausible (jōdan +60–73°, gedan −17 to −27°, chūdan ~0°). Cuts are limited by 30 fps motion blur (tracking drops mid-swing).
+- The overlay sword line lands on the real shaft.
+
+**Slow-motion side-by-side** (`--slowmo 0.25`): footage | MuJoCo from the camera pose (fovy from K) | MuJoCo orbit, at 7.5 fps playback. IMG_7602 verified (the MuJoCo camera view mirrors the footage mid-kesa). The others were rendered in the background. The rig model is now hidden offscreen until a rig is locked.
+
+**Toggles:** `Tracker(use_kalman, contours, shaft_lines)`; CLI `--no-kalman`, `--no-contours`, `--shaft-lines`; Makefile `KALMAN`, `CONTOURS`, `LINES`; web UI live checkboxes via `POST /api/options` (verified flipping while running).
+- **Shaft-line RANSAC** (`shinai/lines.py`) + `PointKF.update_plane` + a rigid-length constraint (added after the first test showed base and tip drifting together along the blade, +370/−300 mm).
+  - Synthetic, tags gone 1 s: 25/30 tracked, sideways 11 mm median, against 7/30 without.
+  - Real 7602: used in 207 frames, coverage unchanged (56%).
+- New test `test_shaft_lines_keep_tracking_sideways_without_tags`. **9 tests pass.**
+
+**Docs:** `docs/CALIBRATE_WITH_SHINAI.md` (for-dummies guide: intrinsics, calibrating any camera with the measured cube, the hand-eye comparison table, troubleshooting, pulling iPhone videos on Linux). `TUTORIAL.md` sections on the toggles, shaft lines and iPhone analysis.
+
+**Open:**
+- Third-person clips need bigger tags, higher resolution or the shaft-only start.
+- Cut accuracy needs 120/240 fps footage.
+- Toggles and lines are not ported to C++.
+
+---
+
+## 2026-11-28 — (btw side question)
+
+> _(verbatim question not available in the main conversation; reconstructed from the side answer, which the user pasted and labelled "contour based btw question")_ Can the shinai's straight shaft (a long thin line or rectangle in the image) be tracked when the tags can't be read?
+
+### Summary of the answer
+**Yes, with the same limit as contour tracking:** the line can continue a track but can't reliably start one.
+
+**How it would work**
+1. Find candidate lines (a line-segment detector or Hough) on undistorted points, optionally filtered by the bamboo's colour.
+2. Classify candidates using each sword's Kalman-predicted shaft: nearly parallel, close to it, and spanning the right part. This is needed because pipes, door frames and table edges look the same (the basement in the iPhone footage has many pipes).
+3. Feed the result to the Kalman filter as a partial measurement, using a point-to-line error on p1/p2 with low weight and a tight gate.
+   - Stereo: the two image lines intersect as planes into a 3D line.
+   - Mono: one line gives only a plane, so it's weaker.
+   - Either way it gives the blade direction and sideways position, but not the position along the blade or the roll (spine).
+
+**Helps** at distance and during motion blur, since a blurred shaft is still a straight smear. **Doesn't help** with position along the blade, roll, or starting a track. Hands and cubes break up the line, and crossing blades make the matching ambiguous.
+
+**Status:** idea only, not implemented. To be built next to contour tracking (a prediction-driven matcher plus a line-constraint update in `kalman.py`), tested first on synthetic renders.
+- (Prompt 30, in progress) Mid-turn the user also asked: "create a human 4 dummies tutorial on how to use the shinai as calibrating, is it like classical vision hand eye calibration? md file"; handled after the analysis run (see below).
+
+---
+
+## 2026-11-28 — (btw side question)
+
+> _(verbatim question not available in the main conversation; reconstructed from the side answer)_ Could hand-eye calibration (AX = XB) be done with the existing stereo footage?
+
+### Summary of the answer
+**Mostly no.** Hand-eye calibration finds a fixed transform X between two frames that are never observed together, from paired motions (A·X = X·B; OpenCV `cv2.calibrateHandEye`).
+
+In the existing stereo footage, the related parts (plates of one cube, base and tip cube) are seen **in the same frame**. There X is computed directly (X = A⁻¹B, averaged / bundle adjustment), which is what `solve_cube.py` and the ~812 mm sword_2 length measurement do: the same family, but the easier, directly observed case.
+
+**Where hand-eye would apply, and what's missing**
+- **sword_1 base ↔ tip:** never seen together. A new take is needed, and then the direct method works anyway.
+- **iPhone ↔ stereo camera:** needs both recording the sword simultaneously and time-synced. The Nov 28 iPhone clips and the Nov 27 stereo sessions weren't recorded together.
+- **A phone/IMU strapped to the sword** (eye-in-hand): no such recording exists.
+
+**Catch:** the turnaround takes are mostly rotation about the shaft, and single-axis rotation makes hand-eye degenerate (translation along that axis is unobservable). It needs rotations of about 30° or more about at least two different axes.
+
+**Recommendation:** record the iPhone and the stereo camera together with a sync event (a clap or fast strike), then put both cameras in one world frame (hand-eye, or both seeing the rig at once) so the iPhone can fill stereo gaps. Not built. (The main conversation's `docs/CALIBRATE_WITH_SHINAI.md` §5 covers the same distinction.)
+
+---
+
+## 2026-11-28 — (result of the background slow-mo renders started in Prompt 30; no new user prompt)
+
+All slow-motion footage | MuJoCo videos are done: `analysis/out/IMG_7601/7602/7606/7607/7608_slowmo_mujoco.mp4`. They were re-analysed with `--shaft-lines`, which **raised tracking coverage on 4 of 5 clips**:
+
+| clip | tracked, lines off → on | cuts / guards |
+|---|---|---|
+| 7601 | 72% → 77% | 4 / 8 |
+| 7606 | 69% → 73% | 9 / 17 |
+| 7607 | 71% → 76% | 7 / 16 |
+| 7608 | 67% → 72% | 6 / 14 |
+| 7602 | 56% → 56% | – |
+
+IMG_7608 has 89 frames tracked from shaft lines alone. This corrects the Prompt 30 summary, which said, based on IMG_7602 only, that lines did not extend coverage.
+
+## Prompt 31 — 2026-11-28
+> is there a folder I can find video demos with annotations mujoco sim
+
+**Summary of what was done:** Pointed to the demo videos (no new files):
+- `analysis/out/IMG_760{1,2,6,7,8}_slowmo_mujoco.mp4` — iPhone footage at 0.25x, annotated, side by side with the MuJoCo render.
+- `analysis/out/IMG_760*_overlay.mp4` — annotated iPhone footage only (tags, axes, cut/guard labels).
+- `recordings/session_20261127_{165235,170748,171339}/combined.avi` — live stereo `make record-all` sessions (annotated camera + MuJoCo views in one video).
+
+## Prompt 32 — 2026-11-28
+> want to send progress compress best videos with longest stable pose tracking most stable to and mp4 into an export for preview folder
+
+Mid-turn:
+> add a scoring script and makefile find4export
+
+**Summary of what was done:**
+- New `analysis/find4export.py` scores every annotated demo video: iPhone slow-mo renders from `analysis/out/*_frames.csv`, and live sessions from `recordings/session_*/stream.jsonl`.
+  - A stable frame is a valid pose whose base-to-tip length is within 5 cm of the clip's median.
+  - Each clip gets: coverage, stable fraction, longest unbroken stable run, and tip jitter.
+- It then exports H.264 MP4s (CRF 26, faststart) to `export/preview_<date>/`, with a `README.md` holding the score table:
+  - the 2 best live sessions in full, at their real capture rate of 8–10 fps (the AVIs are tagged 30 fps and play about 2.5× too fast),
+  - highlights of the 3 best iPhone clips, the longest stable run ±1.5 s at 4× slow-mo,
+  - the full slow-mo of the best iPhone clip.
+  - Very wide 3-panel renders keep at least 720 px of height.
+- `make find4export` target added (`ARGS=--dry-run` only scores). `export/` added to `.gitignore`.
+- Ranking:
+  - Live: session_171339 sword_1 stable for 20.7 s (92%); session_165235 sword_2 for 14.7 s (89%).
+  - iPhone: 7608 5.7 s, 7606 4.3 s, 7607 4.0 s, 7601 2.2 s, 7602 1.9 s.
+- Result: `export/preview_20261128/` holds 6 MP4s, 63 MB in total.
+
+## Prompt 33 — 2026-11-28
+> seems like best videos are fpv from a mono camera
+
+**Summary of what was done:** Explanation only, no code changed.
+- First-person mono footage looks best for four reasons:
+  - The own sword is 0.3–1 m from the lens, so the tags are large.
+  - The iPhone gives 1920x1080 per view against 1600x1200 shared by two eyes on the SBS cam (800 px wide each).
+  - The iPhone has a better sensor and exposure, so less blur.
+  - The sword stays in frame.
+- Mono depth error grows with distance squared, but at FPV range the cube's multiple faces make it small.
+- Live stereo scored the longest stable runs only because those sessions are longer and steadier, not because the poses are better.
+- Suggested an egocentric setup: one camera per fencer tracks its own sword (`SOURCE=mono:N`, `MY_SWORD`), with optional fusion of the two.
+
+## Prompt 34 — 2026-11-28
+> yea add a fpv mode in make file
+
+**Summary of what was done:**
+- `shinai track` has two new options:
+  - `--place x,y,z,yaw_deg` puts a moving camera's upright frame into a shared world;
+  - `--only SWORD[,..]` sends only those swords.
+- `Makefile` changes:
+  - New `make fpv`, a tmux session with the MuJoCo viewer and one mono tracker per fencer.
+  - Variables: `FPV1` / `FPV2` (`mono:N` or `video:PATH`), `CALIB1` / `CALIB2`, `SWORD1` / `SWORD2`, `FPV_SIZE`, `FPV_GAP` 2.5 m, `FPV_HEIGHT` 1.5 m, `FPV_LINES` 1, `WEB2` 8090 (8081 is taken on this machine).
+  - It uses `--world camera`; fencer 2 is placed at yaw 180°, and with two cameras each tracker sends only its own sword.
+  - It checks that the calibration files exist and prints a hint if one is missing.
+  - New `make calibrate-fpv CAM=N OUT=...`: records `CAL_SECS` s with ffmpeg, then runs `calibrate_from_sword.py`.
+  - `make help` lists the new targets and variables.
+- `TUTORIAL.md` has a new section, 5c (the iPhone analysis section is now 5d).
+- Tested:
+  - Headless replay of IMG_7608 with the iPhone landscape calibration: 369 of 500 frames valid.
+    - Fencer 1 placement: median p1 (-0.08, 0.55, 1.31), p2 (-0.19, 1.35, 1.22).
+    - Fencer 2 placement mirrors it from y = 2.5 (p1 y 1.95, p2 y 1.15).
+  - Full `make fpv` with two replayed clips: viewer and both trackers ran, and the viewer received the stream.
+    Both phone clips show sword_2, so the sword_1 tracker had nothing to find.
+  - `make down` OK; 9 tests pass.
+- Open: no fixed floor reference yet, so the distance between fencers is assumed (`FPV_GAP`) and head turns move the sword in the viewer. `/dev/video0` has no FPV calibration yet (run `make calibrate-fpv`).
+
+## Prompt 35 — 2026-11-28
+> also make a ghost mode where if tracking data disapears the filters's perdict step updats a translucent phyics based trajectory until the camera comes back online
+
+Mid-turn:
+> dont do it as a mode have it defaulted in mujoco viewer
+
+**Summary of what was done:**
+- New `shinai/ghost.py`, `GhostSword`: a closed-form rigid-body continuation of the Kalman predict step.
+  - The hands keep the last filtered v1; the blade spins at w = u x (v2 - v1)/L.
+  - Both are exponentially damped (tau 0.12 s), and the length stays fixed.
+  - Caps: 90° of swing, 0.5 m of hand travel, |v| ≤ 15 m/s.
+  - Optional floor; `trajectory()` gives the future path.
+  - A first version with tau 0.25/0.3 swept a fast cut 172° behind the fencer, which is why the damping is stronger and the caps exist.
+- `viz/mujoco_viewer.py`: the ghost is always on, with no toggle.
+  - Per-sword freshness (0.3 s), so both lost tracking and a stopped stream (camera or tracker offline) start a ghost from the last valid message.
+  - Display: pale-blue translucent sword (body geom rgba tinted and faded from 0.35 to 0.08 over 8 s), translucent shaft, fading dots on the predicted base and tip path, and `GHOST n.ns (no data)` in the panel.
+  - The real sword snaps back when data returns. Ghosts are excluded from contacts; CSV and judge recordings only ever get real messages.
+  - The floor constraint applies only in FPV `@place` frames.
+  - The rig-alpha check also handles `@place` frame names.
+- New `tests/test_ghost.py` (3 tests); 12 tests pass. Viewer screenshot tested with a synthetic cut whose stream stops partway through the swing. Demo self-test OK.
+- `TUTORIAL.md` section 5 updated.
+- Not done: the web three.js view has no ghost yet.
+
+## Prompt 36 — 2026-11-28 (btw side question)
+> also is for kalman filter perdict model what physics does the model represent, manipulator or rigidbody?
+
+**Summary of the answer:** neither, strictly.
+- The tracker's Kalman filter (`shinai/kalman.py`, `PointKF`) is two independent point-mass, constant-velocity models (white-noise acceleration, q = 200 m²/s³), one for each cube centre.
+- The rigid body is added on top:
+  - Pose measurements come from rigid cube fits (Kabsch / PnP).
+  - `_rigid_length` projects the two points back to the measured length after shaft-line updates only.
+  - The spine is smoothed separately (`DirectionFilter`).
+- The ghost (`shinai/ghost.py`) is rigid-body kinematics (damped linear plus angular velocity, fixed length), but not dynamics: no mass, inertia or torques.
+- A manipulator model (arm joints, sword fixed to the hands) is not implemented.
+- Suggested upgrades:
+  - A 6-DOF rigid-body filter (pose plus twist on SE(3), error-state EKF), the natural next step.
+  - A manipulator / arm-chain model later, for workspace limits and better long predictions; it needs arm-length priors or body tracking.
+
+## Prompt 37 — 2026-11-28
+> build rigidbody filter, can cvalibration get us distance between cubes need write up for that math to understand
+
+**Summary of what was done:**
+
+**Rigid-body filter**
+- New `shinai/rigid_kf.py`, `RigidBodyKF`: an error-state Kalman filter on the sword pose.
+  - State: p, R (SO(3), left perturbation), v, w; 12-dim error.
+  - Predict: constant twist, with white-noise linear and angular acceleration (q_a 200, q_al 500).
+  - Cube-pose update with a lever-arm Jacobian -[R t_c]x, so the tip cube constrains the blade direction directly.
+  - Shaft-line plane update applied to both ends.
+  - Joseph-form covariance and chi-square gates.
+  - The orientation is gated separately (> 35° or chi2(3) failure means position only). This was added after IMG_7608 showed mono single-face pose flips of 100–145° driving the tip speed to 50 m/s.
+  - |w| is capped at 30 rad/s.
+- `tracker.py`: `rigid=` option. Messages now carry `head.filter` (`rigid` / `points` / `raw`).
+  - The point path now extrapolates through the full `T_base_tip` (spine included).
+- `model.py`: `Sword.T_base_tip` (default straight along +z), read from `T_base_tip_mm`.
+- Switches: `--rigid` CLI flag, `RIGID=1` for `make up` / `make fpv`, `sword_analysis.py --rigid`.
+
+**Measuring the cubes**
+- New `calibration/measure_sword.py` and `make measure-sword`. Method: per-frame closure T_base^-1 T_tip, then a robust median / chordal mean, then a bundle adjustment (per-frame base poses plus a shared T_base_tip, soft-L1, sparse Jacobian). Uncertainty comes from the BA covariance and split halves. `--write` updates `swords.json` and the C++ YAML.
+- sword_2, from `recordings/sword2_turnaround_full_20261127_135125` with `stereo_v2.json`:
+  - 180 frames had both cubes; 118 went into the BA; rms 22.1 → 2.2 px.
+  - Length **810.3 ± 2.4 mm** (halves 806.6 / 807.0; provisional was 812).
+  - Tip cube **twisted −97.7°** (per frame −101 ± 10°) and tilted 1.3°.
+  - Sideways offset 48 mm, but per-frame scatter is ±55 mm and stereo-only frames say ~12 mm: possible bamboo flex.
+- Stored in `swords.json` for sword_2: `length_mm` 810.3 and `T_base_tip_mm` with the measured rotation; the tip centre is kept on the axis (sideways offset not stored). `export-model` re-run.
+- The iPhone first-person clips (7608, 7606) have 0 frames with both cubes. sword_1 has no usable take; it needs a whole-sword turnaround.
+
+**Write-up**
+- New `docs/RIGID_BODY_FILTER.md`, covering SO(3) Exp/Log, error-state predict, Jacobians, the update and gates, shaft planes, closure and BA, uncertainty, filming advice, and results.
+- `TUTORIAL.md` section 5b2.
+
+**Results**
+- IMG_7608, points vs rigid: tracked 72 / 71%, length p5–p95 810–826 vs 810–810 mm, tip jitter 5.4 / 5.6 mm, tip-speed p95 2.7 / 2.0 m/s.
+- Synthetic:
+  - Normal swing: equal accuracy, length exact.
+  - Base hidden: points length error 573 mm, rigid 0.01 mm.
+  - 0.2 s gap at 6 rad/s: rigid 184 mm vs straight-line 553 mm.
+- At 30 fps w is noisy (0.5–1.8 rad/s depending on q_al).
+- New `tests/test_rigid_kf.py` (5 tests); 17 pass.
+
+**Notes and open items**
+- IMG_7606 and IMG_7601 are portrait clips, so they need the portrait calibration (skipped).
+- A `pkill -f` pattern matched its own shell again and killed it (exit 144); no harm, just the waiters.
+- Open: rigid filter and `T_base_tip` in C++; sword_1 measurement; check sword_2's sideways offset with a ruler; `--rigid` is opt-in (not the default).
+
+## Prompt 38 — 2026-11-28
+> commit and push changes
+
+**Summary of what was done:** Committed all work since `f1c12cf` on `shinai-pipeline` and pushed it.
+- Excluded from git (added to `.gitignore`): `analysis/out/*.mp4`, about 690 MB with files over GitHub's 100 MB limit; `analysis/out/*.log`; and temporary test world files.
+- The analysis plots, CSVs and events JSONs are committed.

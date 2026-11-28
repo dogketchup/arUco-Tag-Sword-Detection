@@ -1,0 +1,237 @@
+# Shinai tracker: one-command launch with tmux.
+#
+#   make up                 live camera: tracker + MuJoCo viewer + status pane in tmux session "shinai"
+#   make up ROS=1           ... plus the ROS 2 bridge (Docker) -> /shinai/* topics, my_sword / their_sword
+#   make up REPLAY=recordings/<take>/video.avi      same pipeline on a recorded take instead of the camera
+#   make fpv                first-person mode: head/chest-mounted MONO camera(s), one tracker per fencer -> one viewer
+#                           (FPV1=mono:0 alone, or FPV2=mono:4 too; FPV1=video:clip.mov replays; see `make help`)
+#   make calibrate-fpv      self-calibrate an FPV camera from the sword's base cube (CAM=0 OUT=calibration/fpv1.json)
+#   make demo               MuJoCo viewer with two synthetic swords (no camera)
+#   make record-all         same as `make up`, but records every feed: raw.avi + combined.avi (annotated camera +
+#                           MuJoCo from the camera's own viewpoint + orbit view, with axes) + stream.jsonl
+#   make calibrate          automatic stereo calibration: move the rig around, pairs are captured on their own
+#   make down               stop everything (tmux session + ROS bridge container)
+#   make attach             re-attach to the running session
+#   make help               all targets and variables
+#
+# Inside the session: Ctrl-b + arrow keys = move between panes, Ctrl-b d = detach (keeps running),
+# `make down` (from any shell) = stop. Keep the calibration rig in view for ~2 s when the tracker starts.
+
+SHELL      := /bin/bash
+PY         ?= .venv/bin/python
+SESSION    ?= shinai
+SOURCE     ?= sbs:2
+SIZE       ?= 3200x1200
+WEB        ?= 8080
+UDP        ?= 127.0.0.1:5005,127.0.0.1:5006
+MY_SWORD   ?= sword_1
+ROS        ?= 0
+REPLAY     ?=
+RELOCATE   ?= 1
+SHOW       ?= 1
+ATTACH     ?= 1
+TRACK_ARGS ?=
+ARGS       ?=
+RECORD     ?= 0
+UNDISTORT  ?= 0
+KALMAN     ?= 1
+CONTOURS   ?= 1
+LINES      ?= 0
+RIGID      ?= 0
+CAL_PAIRS  ?= 25
+# FPV mode (make fpv): one mono camera per fencer, worn on the head/chest, each tracking its own sword
+FPV1       ?= mono:0
+FPV2       ?=
+CALIB1     ?= calibration/fpv1.json
+CALIB2     ?= calibration/fpv2.json
+SWORD1     ?= sword_1
+SWORD2     ?= sword_2
+FPV_SIZE   ?= 1920x1080
+FPV_GAP    ?= 2.5
+FPV_HEIGHT ?= 1.5
+FPV_LINES  ?= 1
+WEB2       ?= 8090
+CAM        ?= 0
+OUT        ?= calibration/fpv1.json
+CAL_SECS   ?= 25
+SWORD      ?= sword_1
+VIDEO      ?=
+CAL        ?= calibration/stereo.json
+WRITE      ?= 0
+
+ifneq ($(REPLAY),)
+  SRC_ARG := --source "video:$(REPLAY),sbs"
+else
+  SRC_ARG := --source $(SOURCE) --size $(SIZE)
+endif
+TRACK_CMD := $(PY) -m shinai track $(SRC_ARG) --udp $(UDP) --web $(WEB) --print \
+             $(if $(filter 1,$(RELOCATE)),--relocate,) $(if $(filter 1,$(SHOW)),--show,) \
+             $(if $(filter 1,$(RECORD)),--record,) $(if $(filter 1,$(UNDISTORT)),--undistort,) \
+             $(if $(filter 0,$(KALMAN)),--no-kalman,) $(if $(filter 0,$(CONTOURS)),--no-contours,) \
+             $(if $(filter 1,$(LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(TRACK_ARGS)
+VIEW_CMD  := $(PY) viz/mujoco_viewer.py --port 5005
+BRIDGE_CMD := docker compose --profile ros2 run --rm --name shinai-ros2-bridge ros2-bridge \
+              python3 -m shinai.ros2_bridge --port 5006 --my-sword $(MY_SWORD)
+# FPV: the camera moves with the fencer, so each tracker works in its own upright camera frame (--world camera)
+# and --place puts that frame where the fencer's head is: fencer 1 at the origin facing +y, fencer 2 FPV_GAP m
+# away facing back (yaw 180). Shaft lines are on by default (they raised coverage on the iPhone FPV clips).
+FPV_COMMON = --udp $(UDP) --world camera --print --size $(FPV_SIZE) \
+             $(if $(filter 1,$(SHOW)),--show,) $(if $(filter 1,$(RECORD)),--record,) \
+             $(if $(filter 0,$(KALMAN)),--no-kalman,) $(if $(filter 0,$(CONTOURS)),--no-contours,) \
+             $(if $(filter 1,$(FPV_LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(TRACK_ARGS)
+FPV1_CMD := $(PY) -m shinai track --source $(FPV1) --calib $(CALIB1) --web $(WEB) --place 0,0,$(FPV_HEIGHT),0 \
+            $(if $(FPV2),--only $(SWORD1),) $(FPV_COMMON)
+FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB2) \
+            --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON)
+
+.PHONY: measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+
+help:            ## show this help
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+	@echo ""
+	@echo "  variables: SOURCE=$(SOURCE) SIZE=$(SIZE) WEB=$(WEB) UDP=$(UDP) ROS=$(ROS) MY_SWORD=$(MY_SWORD)"
+	@echo "             REPLAY=<video.avi> RELOCATE=$(RELOCATE) SHOW=$(SHOW) ATTACH=$(ATTACH) RECORD=$(RECORD) UNDISTORT=$(UNDISTORT) TRACK_ARGS='...'"
+	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) (rigid-body filter)"
+	@echo "  fpv:       FPV1=$(FPV1) CALIB1=$(CALIB1) SWORD1=$(SWORD1)   FPV2=$(FPV2) CALIB2=$(CALIB2) SWORD2=$(SWORD2)"
+	@echo "             FPV_SIZE=$(FPV_SIZE) FPV_GAP=$(FPV_GAP) m FPV_HEIGHT=$(FPV_HEIGHT) m FPV_LINES=$(FPV_LINES) WEB2=$(WEB2)"
+	@echo "             calibrate-fpv: CAM=$(CAM) OUT=$(OUT) SWORD1=$(SWORD1) CAL_SECS=$(CAL_SECS)"
+
+up:              ## start the full pipeline in tmux (ROS=1 adds the ROS 2 bridge, REPLAY=... uses a recording)
+	@command -v tmux >/dev/null || { echo "tmux not installed: sudo apt install tmux"; exit 1; }
+	@test -x $(PY) || { echo "$(PY) missing: run 'make setup' first"; exit 1; }
+	@if tmux has-session -t $(SESSION) 2>/dev/null; then echo "session '$(SESSION)' already running: 'make attach' or 'make down'"; exit 1; fi
+	@# every pane gets its command at creation (no typing into a starting shell) and is addressed by its
+	@# unique pane id (pane numbers shift when panes are split); `exec bash` keeps a pane open after its
+	@# program exits, so errors stay readable and the command can be re-run with the up arrow
+	@set -e; \
+	VIEW=$$(tmux new-session -d -P -F '#{pane_id}' -s $(SESSION) -n pipeline -x 220 -y 55 \
+	        bash -c '$(VIEW_CMD); echo "[viewer exited]"; exec bash'); \
+	TRACK=$$(tmux split-window -h -P -F '#{pane_id}' -t $$VIEW \
+	        bash -c 'sleep 2; $(TRACK_CMD); echo "[tracker exited]"; exec bash'); \
+	if [ "$(ROS)" = "1" ]; then \
+	  BRIDGE=$$(tmux split-window -v -P -F '#{pane_id}' -t $$VIEW \
+	        bash -c '$(BRIDGE_CMD); echo "[bridge exited]"; exec bash'); \
+	  tmux select-pane -t $$BRIDGE -T 'ROS 2 bridge: UDP 5006 -> /shinai/*  (my_sword=$(MY_SWORD))'; \
+	else \
+	  BRIDGE=$$(tmux split-window -v -P -F '#{pane_id}' -t $$VIEW \
+	        bash -c 'echo "ROS 2 bridge off (make up ROS=1)."; echo "web UI: http://localhost:$(WEB)   math: http://localhost:$(WEB)/tutorial"; exec bash'); \
+	  tmux select-pane -t $$BRIDGE -T 'shell'; \
+	fi; \
+	STATUS=$$(tmux split-window -v -P -F '#{pane_id}' -t $$TRACK \
+	        bash -c 'watch -t -n 2 "echo web: http://localhost:$(WEB)   detach: Ctrl-b d   stop: make down; echo; echo world frame:; head -3 calibration/world.json 2>/dev/null || echo \"  not locked yet (show the rig)\"; echo; echo latest SVM CSVs:; ls -t data/svm 2>/dev/null | head -3; echo; echo judge episodes:; tail -n 4 data/imitation/index.csv 2>/dev/null"; exec bash'); \
+	tmux select-pane -t $$VIEW -T 'MuJoCo viewer (UDP 5005)'; \
+	tmux select-pane -t $$TRACK -T 'tracker: $(if $(REPLAY),replay $(notdir $(REPLAY)),$(SOURCE)) -> UDP $(UDP), web :$(WEB)'; \
+	tmux select-pane -t $$STATUS -T 'status'; \
+	tmux set-option -t $(SESSION) mouse on >/dev/null; \
+	tmux set-option -t $(SESSION) pane-border-status top >/dev/null; \
+	tmux set-option -t $(SESSION) pane-border-format ' #{pane_title} ' >/dev/null; \
+	tmux select-pane -t $$TRACK; \
+	echo "started tmux session '$(SESSION)': viewer $$VIEW, tracker $$TRACK, $$( [ "$(ROS)" = 1 ] && echo "ROS bridge" || echo shell) $$BRIDGE, status $$STATUS"; \
+	echo "Keep the calibration rig in view ~2 s so the world frame locks."
+	@if [ "$(ATTACH)" = "1" ]; then \
+	  if [ -n "$$TMUX" ]; then tmux switch-client -t $(SESSION); else tmux attach -t $(SESSION); fi; \
+	fi
+
+fpv:             ## FPV mode: mono head/chest camera per fencer -> MuJoCo (FPV1=mono:0 [FPV2=mono:4], or video:clip.mov)
+	@command -v tmux >/dev/null || { echo "tmux not installed: sudo apt install tmux"; exit 1; }
+	@test -x $(PY) || { echo "$(PY) missing: run 'make setup' first"; exit 1; }
+	@if tmux has-session -t $(SESSION) 2>/dev/null; then echo "session '$(SESSION)' already running: 'make attach' or 'make down'"; exit 1; fi
+	@for c in $(CALIB1) $(if $(FPV2),$(CALIB2),); do test -f $$c || { echo "missing camera calibration $$c"; \
+	  echo "  make calibrate-fpv CAM=<N> OUT=$$c   (film the sword's base cube ~25 s), or e.g. CALIB1=calibration/iphone15pro_landscape.json"; exit 1; }; done
+	@set -e; \
+	VIEW=$$(tmux new-session -d -P -F '#{pane_id}' -s $(SESSION) -n fpv -x 220 -y 55 \
+	        bash -c '$(VIEW_CMD); echo "[viewer exited]"; exec bash'); \
+	T1=$$(tmux split-window -h -P -F '#{pane_id}' -t $$VIEW \
+	        bash -c 'sleep 2; $(FPV1_CMD); echo "[tracker exited]"; exec bash'); \
+	tmux select-pane -t $$VIEW -T 'MuJoCo viewer (UDP 5005)'; \
+	tmux select-pane -t $$T1 -T 'FPV 1: $(FPV1) -> $(if $(FPV2),$(SWORD1),all swords), web :$(WEB)'; \
+	if [ -n "$(FPV2)" ]; then \
+	  T2=$$(tmux split-window -v -P -F '#{pane_id}' -t $$T1 \
+	        bash -c 'sleep 3; $(FPV2_CMD); echo "[tracker exited]"; exec bash'); \
+	  tmux select-pane -t $$T2 -T 'FPV 2: $(FPV2) -> $(SWORD2), web :$(WEB2)'; \
+	fi; \
+	tmux set-option -t $(SESSION) mouse on >/dev/null; \
+	tmux set-option -t $(SESSION) pane-border-status top >/dev/null; \
+	tmux set-option -t $(SESSION) pane-border-format ' #{pane_title} ' >/dev/null; \
+	tmux select-pane -t $$T1; \
+	echo "started FPV session '$(SESSION)': $(FPV1)$(if $(FPV2), + $(FPV2),) -> MuJoCo (stop: make down)"
+	@if [ "$(ATTACH)" = "1" ]; then \
+	  if [ -n "$$TMUX" ]; then tmux switch-client -t $(SESSION); else tmux attach -t $(SESSION); fi; \
+	fi
+
+calibrate-fpv:   ## self-calibrate an FPV camera from the sword's base cube (CAM=0 OUT=calibration/fpv1.json)
+	@mkdir -p recordings
+	@V=recordings/fpvcal_video$(CAM)_$$(date +%Y%m%d_%H%M%S).mkv; \
+	echo "Recording $(CAL_SECS) s from /dev/video$(CAM) at $(FPV_SIZE): hold the $(SWORD1) BASE cube 20-60 cm away,"; \
+	echo "turn it so 2-3 faces show, and move it into every corner of the picture."; \
+	ffmpeg -v error -f v4l2 -input_format mjpeg -video_size $(FPV_SIZE) -i /dev/video$(CAM) -t $(CAL_SECS) -c copy -y $$V && \
+	$(PY) calibration/calibrate_from_sword.py $$V --sword $(SWORD1) --out $(OUT)
+
+measure-sword:   ## base->tip cube distance + twist from video with BOTH cubes in view (SWORD=sword_1 VIDEO=... CAL=...; WRITE=1 saves)
+	$(PY) calibration/measure_sword.py $(VIDEO) --sword $(SWORD) --calib $(CAL) $(if $(filter 1,$(WRITE)),--write,)
+
+record-all:      ## make up + record every feed to recordings/session_<time>/ (stop with make down to finalise the files)
+	$(MAKE) up RECORD=1
+
+down:            ## stop the session and the ROS bridge container
+	-@for p in $$(tmux list-panes -s -t $(SESSION) -F '#{pane_id}' 2>/dev/null); do tmux send-keys -t $$p C-c 2>/dev/null; done
+	-@# give the tracker time to finish writing a recording (it prints [tracker exited] when done)
+	-@for i in $$(seq 1 60); do \
+	  tmux has-session -t $(SESSION) 2>/dev/null || break; \
+	  for p in $$(tmux list-panes -s -t $(SESSION) -F '#{pane_id}'); do tmux capture-pane -p -t $$p -S -200; done | grep -q 'tracker exited' && break; \
+	  sleep 0.5; done
+	-@for p in $$(tmux list-panes -s -t $(SESSION) -F '#{pane_id}' 2>/dev/null); do tmux capture-pane -p -t $$p -S -200; done | grep -m1 'recorded .* frames' || true
+	-@tmux kill-session -t $(SESSION) 2>/dev/null && echo "stopped tmux session '$(SESSION)'" || echo "no session '$(SESSION)'"
+	-@docker rm -f shinai-ros2-bridge >/dev/null 2>&1 && echo "stopped ROS 2 bridge" || true
+
+attach:          ## attach to the running session
+	@if [ -n "$$TMUX" ]; then tmux switch-client -t $(SESSION); else tmux attach -t $(SESSION); fi
+
+status:          ## show what each pane is printing
+	@for p in $$(tmux list-panes -t $(SESSION):pipeline -F '#{pane_id}' 2>/dev/null); do \
+	  echo "== $$(tmux display -p -t $$p '#{pane_title}')"; tmux capture-pane -p -t $$p | grep -v '^$$' | tail -4; done
+
+demo:            ## MuJoCo viewer with synthetic sparring swords (no camera)
+	$(PY) viz/mujoco_viewer.py --demo
+
+tracker:         ## tracker only, in this terminal
+	$(TRACK_CMD)
+
+viewer:          ## MuJoCo viewer only
+	$(VIEW_CMD)
+
+bridge:          ## ROS 2 bridge only (Docker)
+	$(BRIDGE_CMD)
+
+rviz:            ## RViz with the shinai config (needs ROS 2 Jazzy on the host)
+	source /opt/ros/jazzy/setup.bash && rviz2 -d ros2/shinai.rviz
+
+web:             ## open the web UI in the browser
+	xdg-open http://localhost:$(WEB) >/dev/null 2>&1 || echo "open http://localhost:$(WEB)"
+
+record:          ## record a stereo take (NAME=sword1_tipcube)
+	$(PY) capture/record.py $(if $(NAME),--name $(NAME),)
+
+calibrate:       ## AUTOMATIC stereo calibration: move the rig around; pairs are captured on their own, then solved
+	$(PY) calibration/auto_calibrate.py --device $(patsubst sbs:%,%,$(SOURCE)) --size $(SIZE) --pairs $(CAL_PAIRS)
+
+calibrate-manual: ## manual: SPACE keeps a pair, then the robust stereo calibration
+	$(PY) calibration/capture_sbs_pairs.py --device $(patsubst sbs:%,%,$(SOURCE)) --size $(SIZE) --out calibration/stereo_frames
+	$(PY) calibration/stereo_refine.py --left 'calibration/stereo_frames/left_*.png' --right 'calibration/stereo_frames/right_*.png' \
+	    --out calibration/stereo.json --yaml calibration/stereo.yaml
+
+find4export:     ## score demo videos by pose stability, export the best as small MP4s to export/preview_<date>/ (ARGS=--dry-run)
+	$(PY) analysis/find4export.py $(ARGS)
+
+test:            ## run the test suite
+	$(PY) -m pytest tests -q
+
+setup:           ## create .venv and install requirements
+	uv venv .venv && uv pip install --python $(PY) -r requirements.txt
+
+cpp:             ## build the C++ tracker
+	$(PY) -m shinai export-model
+	cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build -j
+
+docker:          ## build the Docker images (tracker, C++, ROS 2 bridge)
+	docker compose --profile cpp --profile ros2 build

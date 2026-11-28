@@ -1,0 +1,360 @@
+# The rigid-body filter, and measuring the distance between the cubes
+
+This is a step-by-step guide to the math, for anyone who knows what a matrix and a derivative are.
+
+- Code for part 1: `shinai/rigid_kf.py` (filter) and `shinai/tracker.py` (`--rigid`).
+- Code for part 2: `calibration/measure_sword.py` (`make measure-sword`).
+- Tests: `tests/test_rigid_kf.py`.
+
+---
+
+## Part 0: why change the filter at all?
+
+The default tracker runs **two separate Kalman filters**: one for the base-cube centre `p1` and one for the
+tip-cube centre `p2`. Each filter thinks its point is a lone particle flying at constant velocity. Nothing tells them
+that they are 0.8 m apart on the same stick. That causes three problems.
+
+| problem | what you see |
+|---|---|
+| The length isn't enforced | In the synthetic tests the two ends drifted up to **573 mm** away from the true length when one cube went missing. |
+| Rotation isn't modelled | A cut is mostly the blade **turning** about the hands. A point filter predicts that the tip flies off in a straight line along the tangent. Over a 0.2 s gap at 6 rad/s that line misses by **553 mm**. |
+| Spin of the cube is thrown away | A cube's measured *orientation* (which face points where) is only used for the spine direction, and is smoothed separately. |
+
+The rigid-body filter is **one** filter for the **whole sword**:
+
+```
+state = ( p  : where the sword origin (base-cube centre) is            3 numbers
+          R  : which way the sword points (a 3x3 rotation matrix)      3 degrees of freedom
+          v  : how fast the origin moves                               3 numbers
+          ω  : how fast the sword turns (angular velocity)             3 numbers )
+```
+
+Both ends come from this one state, so the sword can never stretch. A turning sword is predicted to keep
+turning, so the tip follows the arc. In the gap test above that's a median error of **184 mm instead of 553 mm**.
+
+---
+
+## Part 1: the rigid-body Kalman filter
+
+### 1.1 Describing a pose: p and R
+
+The sword frame has its origin at the base-cube centre. `z` points along the blade toward the tip, and `y` points
+out of the face with the smallest tag IDs (the spine). A **pose** is "where the origin is" (`p`) plus "which way
+the axes point" (`R`). The columns of `R` are the sword's x, y and z axes written in world coordinates.
+
+Any point fixed on the sword, at position `a` in sword coordinates, is at this world position:
+
+```
+x_world = p + R a
+```
+
+The tip cube is mounted at some fixed pose `T_tip = (R_t, t_t)` in the sword frame. Ideally `t_t = (0, 0, L)` and
+`R_t = I`; part 2 measures the real values. So:
+
+```
+p1 = p                       (base-cube centre)
+p2 = p + R t_t               (tip-cube centre)    -> |p2 - p1| = |t_t| = L, ALWAYS
+```
+
+### 1.2 Small rotations: the "hat", Exp and Log
+
+Rotations are not vectors: you can't add two rotation matrices. The trick is that a **small** rotation can be
+written as a 3-vector `θ`. Its direction is the axis and its length is the angle in radians.
+
+- `[a]×` ("skew" or "hat") is the matrix that does the cross product: `[a]× b = a × b`.
+- `Exp(θ)` turns the vector into a rotation matrix (Rodrigues' formula):
+  `Exp(θ) = I + sin|θ|/|θ| [θ]× + (1 − cos|θ|)/|θ|² [θ]×²`
+- `Log(R)` goes back from a rotation matrix to the vector (angle × axis).
+- For small `θ`: `Exp(θ) ≈ I + [θ]×`, so `Exp(θ) a ≈ a + θ × a`.
+
+The filter keeps a best guess `R̂` and describes its uncertainty as a small extra rotation `δθ` **in front of it**:
+
+```
+R_true = Exp(δθ) R̂
+```
+
+This is the "error-state" or "multiplicative" idea. The Kalman filter's covariance matrix `P` describes the
+small error vector, not the matrix `R`. The error state has 12 numbers:
+
+```
+δx = [ δp (3), δθ (3), δv (3), δω (3) ]          P = 12 x 12 covariance of δx
+```
+
+### 1.3 Predict: constant velocity, constant spin
+
+Between frames, `dt` apart, the sword is assumed to keep its velocity and its spin:
+
+```
+p ← p + v dt
+R ← Exp(ω dt) R          (turn by angle |ω| dt about the axis ω)
+v ← v ,  ω ← ω
+```
+
+How do the errors move? Linearise. A position error grows by the velocity error, `δp' = δp + dt δv`. For the
+rotation, put the true values in: `Exp((ω̂+δω)dt) Exp(δθ) R̂ ≈ Exp(ω̂dt) Exp(δθ) R̂` plus a `dt δω` term. Moving
+`Exp(δθ)` to the front of `Exp(ω̂dt)` rotates it: `Exp(ω̂dt) Exp(δθ) = Exp(Exp(ω̂dt) δθ) Exp(ω̂dt)`. So:
+
+```
+δθ' = Exp(ω dt) δθ + dt δω
+```
+
+As one matrix:
+
+```
+      | I   0         dt·I  0    |
+F  =  | 0   Exp(ω dt) 0     dt·I |        P ← F P Fᵀ + Q
+      | 0   0         I     0    |
+      | 0   0         0     I    |
+```
+
+**Process noise Q.** Real swords accelerate. Treat the unknown acceleration as random ("white noise") with spectral
+density `q`. Over `dt` that spreads position and velocity together as:
+
+```
+Q_pair = q · | dt³/3  dt²/2 |      (times I3), once for (p, v) with q_a, once for (θ, ω) with q_α
+             | dt²/2  dt    |
+```
+
+- `q_a = 200 m²/s³` is the same as the point filters; a cut reaches about 100 m/s².
+- `q_α = 500 rad²/s³` is the angular version.
+
+Bigger values follow sudden starts and stops faster but give noisier velocities. That trade-off can't be avoided.
+At 30 fps with 1° of orientation noise per frame, `q_α = 500` gives about 1–2 rad/s of noise on `ω`, and
+`q_α = 20` gives about 0.5 rad/s. Higher frame rates shrink the noise; it scales roughly with `dt^(1/4)`. (These
+are measured in `tests/test_rigid_kf.py` and the comparison runs.)
+
+### 1.4 Update with a cube pose
+
+Each frame, a cube that was seen gives a measured pose `(R_m, t_m)` in the world, from stereo Kabsch or from mono
+PnP with refinement. The cube's mount on the sword is `(R_c, t_c)`: the identity for the base cube, `T_tip` for
+the tip cube. If the state were perfect:
+
+```
+predicted position   t_m ≈ p + R t_c
+predicted rotation   R_m ≈ R R_c
+```
+
+The **residual** `y` is measurement minus prediction. Rotation residuals use Log:
+
+```
+y = [ t_m − (p̂ + R̂ t_c)              ]   (3, metres)
+    [ Log( R_m (R̂ R_c)ᵀ )            ]   (3, radians: the small rotation that takes the prediction to the measurement)
+```
+
+**Jacobian H.** How much does `y` change for each small error? With `R = Exp(δθ) R̂` and `a = R̂ t_c`:
+
+```
+p + R t_c ≈ p̂ + δp + a + δθ × a  =  p̂ + a + δp − [a]× δθ
+```
+
+So the position rows are `[ I, −[a]×, 0, 0 ]`, and the rotation rows are `[ 0, I, 0, 0 ]`.
+
+The `−[a]×` term is the key point. A **tip-cube** measurement, 0.8 m from the origin, constrains the blade
+**direction** through the lever arm. It does that directly, without first converting the tip pose into a base pose,
+which would blow the tip's 1° of orientation noise up into 14 mm of base position noise.
+
+The rest is the textbook Kalman update:
+
+```
+S = H P Hᵀ + R_noise            R_noise = diag(σ_p² ×3, σ_θ² ×3)   (σ_p 3 mm stereo / 12 mm mono, σ_θ 1° / 2.5°)
+K = P Hᵀ S⁻¹
+δx = K y
+p += δp ;  R ← Exp(δθ) R ;  v += δv ;  ω += δω          (put the correction into the state)
+P ← (I − K H) P (I − K H)ᵀ + K R_noise Kᵀ              (Joseph form: P stays symmetric)
+```
+
+**Orientation gate first.** In mono footage, a cube with only one flat face visible sometimes comes back with its
+orientation **flipped**: the same tag corners fit two mirror-image poses. The position is still fine. On iPhone clip
+IMG_7608 those flips were 100–145°. Fusing one makes the filter believe the sword spun 140° in a frame, so `ω`
+jumps to tens of rad/s; in the first version, the tip-speed p95 was **50 m/s**. So the rotation residual is tested
+**on its own** first. If it is more than 35° away, or fails its own chi-square(3) test against
+`P_θθ + σ_θ² I`, only the **3 position rows** are used for that frame. As a second safety net, `|ω|` is capped at
+30 rad/s. A 0.8 m kendo blade's tip tops out around 20–25 m/s.
+
+**Gate.** If `yᵀ S⁻¹ y` (the Mahalanobis distance) is above 22.5, the measurement is rejected as an outlier; that's
+the chi-square limit for 6 numbers at p = 0.001. If that happens four times in a row, the track itself was wrong,
+so the filter restarts from the measurement. If nothing has been measured for 0.25 s, the next measurement also
+restarts it.
+
+### 1.5 Update with a shaft line (partial measurement)
+
+The shaft-line RANSAC (`shinai/lines.py`) finds the bamboo's centreline in an image. A line in an image is a
+**plane through the camera**, `n · x + d = 0`, and the blade axis lies in it. Each end of the axis,
+`a_s = p + R (0, 0, s)` with `s` equal to 0 or L, must satisfy:
+
+```
+h = n · (p + R s e_z) + d = 0          H = [ nᵀ,  −nᵀ [R s e_z]× , 0, 0 ]      (1 number per end)
+```
+
+This pins the sword **sideways** in that view. It says nothing about where the sword is along the line of sight,
+along the blade, or how much it has rolled. The rigid state keeps everything else consistent while the line holds
+the sideways part.
+
+### 1.6 Outputs
+
+```
+p1 = p,   v1 = v
+p2 = p + R t_t,   v2 = v + ω × (R t_t)         (tip velocity = origin velocity + spin × lever arm)
+spine = R e_y
+```
+
+The message has `head.filter = "rigid"`. To turn it on: `python -m shinai track --rigid ...`, `make up RIGID=1`,
+`make fpv RIGID=1`, or `python analysis/sword_analysis.py --rigid ...`.
+
+---
+
+## Part 2: can calibration measure the distance between the cubes? Yes.
+
+### 2.1 What we want
+
+`T_tip` is the pose of the tip cube in the base-cube frame. It contains:
+
+- the **length** `L = |t_t|`, the centre-to-centre distance that `p2` depends on;
+- the **sideways offset** `(t_x, t_y)`, if the tip cube isn't exactly on the axis;
+- the **tilt and twist** `R_t`: is the tip cube's "spine face" on the same side as the base cube's?
+  - This matters when **only the tip is visible**. The spine direction then comes from the tip cube, through `R_t`.
+  - If the model assumes `R_t = I` but the tip cube is mounted twisted, the reported spine is wrong by that angle.
+
+### 2.2 The direct measurement: one frame
+
+In any frame where **both** cubes are found:
+
+```
+T_cam_base   (pose of the base cube seen by the camera)
+T_cam_tip    (pose of the tip cube seen by the camera)
+
+T_base_tip = T_cam_base⁻¹ · T_cam_tip           <- the camera pose cancels out
+```
+
+That's the "closure" of the loop camera → base → tip → camera. No world frame, rig or hand-eye equation is
+needed, because both cubes are in the **same** image. (Compare hand-eye calibration, `A X = X B`, which is needed
+when the two things are never seen together. See `docs/CALIBRATE_WITH_SHINAI.md`.)
+
+### 2.3 Why one frame isn't enough: the lever arm
+
+One frame's estimate is noisy. The base cube's orientation is only known to about 1–3° (it's 9 cm across). The tip
+is 0.8 m away, so a 2° error moves the inferred tip **sideways** by `0.8 m × tan 2° ≈ 28 mm`. The *length* is much
+better, because along the blade the angle error barely matters (`L·(1 − cos 2°) ≈ 0.5 mm`). Depth errors in mono
+PnP add more.
+
+Measured on the sword_2 turnaround, 180 frames:
+
+| per-frame closure | median | spread (MAD) |
+|---|---|---|
+| along the blade (z) | 814.6 mm | 19 mm |
+| sideways x | 5.6 mm | 25 mm |
+| sideways y | 47.6 mm | 55 mm |
+| twist about the blade | −100.9° | 10° |
+
+So: average many frames, and do it properly.
+
+### 2.4 Robust average, then bundle adjustment
+
+**Step 1, robust start.**
+- Translation: the median of all per-frame translations. Frames more than 4 MADs from it are dropped; that was 62
+  of 180, mostly mono-only poses.
+- Rotation: the **chordal mean**. Add up the rotation matrices, then snap the sum back to the nearest rotation with
+  an SVD: `U Vᵀ` from `ΣR = U S Vᵀ`, with the sign fixed so the determinant is +1.
+
+**Step 2, bundle adjustment (BA).** Don't average the poses; go back to the **pixels**. The unknowns are:
+
+```
+x = [ pose of the base cube in frame 1 (6), ..., in frame N (6),  T_base_tip (6) ]          6N + 6 numbers
+```
+
+The residuals are every tag corner of both cubes, in every eye, in every frame:
+
+```
+r = project( T_cam_base(k) · X_corner ) − pixel                     (base-cube corners)
+r = project( T_cam_base(k) · T_base_tip · X_corner ) − pixel        (tip-cube corners)
+```
+
+`project` is the calibrated pinhole camera with lens distortion. For the right eye the point is first moved by the
+stereo extrinsics `T21`. The solver minimises `Σ ρ(r²)` with a soft-L1 robust loss, so a few bad corners can't pull
+the answer (`scipy.optimize.least_squares`). The Jacobian is **sparse**: frame k's pixels depend only on frame k's
+pose and on the shared `T_base_tip`. That keeps it fast, about 4 s for 118 frames.
+
+Why it beats averaging:
+- It weights each frame by how much it actually constrains `T_base_tip`. A frame where the tip is seen in stereo
+  with 3 faces counts for more than a far, blurry, mono one.
+- It uses all the corners at once, instead of trusting each frame's separately fitted pose.
+
+**Step 3, how sure are we?**
+- **Covariance.** At the solution, `Cov(x) ≈ s² (JᵀJ)⁻¹`, where `s²` is the residual variance per degree of
+  freedom. The 6×6 block for `T_base_tip` gives σ of the length: `σ_L² = gᵀ Cov_t g` with `g = t/|t|`.
+- **Split halves.** Solve again with only the odd frames and only the even frames. If the answers differ much more
+  than σ, something isn't rigid (bamboo flex) or the calibration is off.
+
+### 2.5 Result for sword_2 (turnaround take, old camera, calibration v2)
+
+```
+frames with both cubes  180 (118 after outlier rejection, all used in the BA)
+reprojection rms        22.06 px at the robust start -> 2.22 px after the BA
+length                  810.3 mm  ± 2.4 mm (1σ, BA)    split halves 806.6 / 807.0 mm
+along the blade         808.8 mm
+sideways                48.2 mm (x 3.2, y 48.1)       <- see below
+tip cube                tilted 1.3°, TWISTED −97.7° about the blade
+model before            812 mm, straight, no twist
+```
+
+What this means:
+
+- **Length: confirmed.** 810 ± ~3 mm against the provisional 812 mm.
+- **Twist: real, and it matters.** The tip cube's smallest-ID face points about 98° around the blade from the base
+  cube's. Per frame it's −101° ± 10°, very consistent. Until now, a frame where only the tip was seen reported the
+  spine **about 98° wrong**. Storing `T_base_tip_mm` fixes that, for both filters.
+- **Sideways 48 mm: treat with care.** Per frame it scatters ±55 mm. Only 8 frames had both cubes in stereo, and
+  those say about 12 mm. The 2.2 px BA residual, three times the 0.7 px of the cube calibrations, suggests the
+  bamboo **flexes** during the turnaround, which a rigid model can't capture. Check it with a ruler: is the tip
+  cube's centre on the shaft axis?
+  **What's stored in `swords.json`:** the measured length (810.3 mm) and the measured rotation (twist and tilt). The
+  tip centre is kept **on the axis**; the 48 mm is not stored until a supported re-take or a ruler confirms it.
+- **Not measured: sword_1.** No take shows both of its cubes; live sessions are too far, and the iPhone first-person
+  clips never show both. Film a turnaround of the whole sword at 0.5–1.5 m (`make record NAME=sword1_turnaround_full`),
+  then run:
+
+  ```bash
+  make measure-sword SWORD=sword_1 VIDEO="video:recordings/<take>/video.avi,sbs" CAL=calibration/stereo.json        # look
+  make measure-sword SWORD=sword_1 VIDEO="video:recordings/<take>/video.avi,sbs" CAL=calibration/stereo.json WRITE=1  # save
+  ```
+
+  `WRITE=1` stores `length_mm` and `T_base_tip_mm` in `shinai/config/swords.json` and re-exports the C++ YAML.
+  Use the calibration that was current **when the video was taken**.
+
+### 2.6 How to film for a good measurement
+
+- **Both cubes in view the whole time,** 0.5–1.5 m from the camera; nearer means bigger tags, which means better poses.
+- **Turn the sword slowly** through a full turn about its axis, and tilt it a bit. Different faces give different
+  lever-arm directions, so the sideways errors average out instead of piling up in one direction.
+- **Hold it still-ish and support both ends** if you can, for example resting on two stands. A hand-held,
+  cantilevered shinai sags and flexes by centimetres.
+- **Stereo beats mono.** A mono pose's depth error is the dominant error along the line of sight.
+
+---
+
+## Part 3: rigid vs points on real footage
+
+iPhone 15 Pro, first-person clip IMG_7608 (1586 frames, mono, landscape calibration, shaft lines on, sword_2 with the
+measured length and twist):
+
+| filter | tracked | length (p5–p95) | tip jitter | tip speed p95 |
+|---|---|---|---|---|
+| two point filters | 72% | 810–826 mm | 5.4 mm | 2.7 m/s |
+| rigid body | 71% | **810–810 mm** | 5.6 mm | **2.0 m/s** |
+| rigid body, before the orientation gate | 70% | 812–812 mm | 10.4 mm | 50.9 m/s ✗ |
+
+Synthetic stereo swing (`tests/test_rigid_kf.py`):
+
+| case | points | rigid |
+|---|---|---|
+| normal swing: p1 / p2 error, tip-velocity error | 2.6 / 9.4 mm, 0.15 | 2.6 / 9.5 mm, 0.13 |
+| base cube hidden: worst length error | **573 mm** | 0.01 mm |
+| 0.2 s gap at 6 rad/s: predicted tip error | 553 mm (even with exact velocity) | 184 mm (median of 10 noise seeds) |
+
+To sum up:
+- **The length is exact.**
+- **The sword stays whole** when one cube is hidden.
+- **Gaps follow the arc** of a cut instead of a straight line.
+- **The tip speed is calmer** (it comes from `ω × lever arm`).
+- **The weak spot:** `ω` is noisy at 30 fps (section 1.3), so use the highest frame rate the camera allows.
+- **Not yet in the C++ port.** It still runs the point filters and doesn't read `T_base_tip_mm`.

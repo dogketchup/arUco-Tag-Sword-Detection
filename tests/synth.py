@@ -23,8 +23,18 @@ def marker_img(i, px=140):
     return _cache[i]
 
 
-def render(cal, bodies_T, cam, size=None, bg=170, noise=2.0, rng=None):
-    """bodies_T: [(Body, T_cam1_body)]. Returns BGR image of camera `cam` (0/1)."""
+def blank_marker(px=140):
+    """A tag whose bits cannot be read: black border, white inside (like a tag too far away to decode)."""
+    m = np.zeros((px, px), np.uint8)
+    b = px // 7
+    m[b:-b, b:-b] = 255
+    return m
+
+
+def render(cal, bodies_T, cam, size=None, bg=170, noise=2.0, rng=None, undecodable=False, shaft=None, no_tags=False):
+    """bodies_T: [(Body, T_cam1_body)]. Returns BGR image of camera `cam` (0/1).
+    undecodable=True draws every tag as an outline only (bits blanked); no_tags=True draws none.
+    shaft=(a, b, radius) in camera-1 coordinates (metres) draws the bamboo shaft as a dark band (drawn first)."""
     w, h = size or cal.size[cam]
     img = np.full((h, w), bg, np.uint8)
     K, D = cal.K[cam], cal.D[cam]
@@ -41,8 +51,18 @@ def render(cal, bodies_T, cam, size=None, bg=170, noise=2.0, rng=None):
                 continue
             p = cv2.projectPoints(C, rv, Tc[:3, 3], K, D)[0].reshape(4, 2)
             items.append((float(Xc[:, 2].mean()), tid, p))
+    if shaft is not None:
+        a, b, rad = shaft
+        Tc = np.eye(4) if cam == 0 else cal.T21
+        ab = np.array([Tc[:3, :3] @ a + Tc[:3, 3], Tc[:3, :3] @ b + Tc[:3, 3]])
+        if np.all(ab[:, 2] > 0.05):
+            px = cv2.projectPoints(ab, np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
+            thick = max(2, int(K[0, 0] * 2 * rad / float(ab[:, 2].mean())))
+            cv2.line(img, tuple(px[0].astype(int)), tuple(px[1].astype(int)), 95, thick, cv2.LINE_AA)
+    if no_tags:
+        items = []
     for _, tid, p in sorted(items, reverse=True):            # far to near (painter)
-        m = marker_img(tid)
+        m = blank_marker() if undecodable else marker_img(tid)
         s = m.shape[0]
         # white quiet zone (the printed plate is white around each tag)
         q = 0.25

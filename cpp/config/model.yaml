@@ -136,7 +136,7 @@ swords:
    -
       name: sword_2
       side: right
-      length: 0.81200000000000006
+      length: 0.81026999999999993
       base_ids: !!opencv-matrix
          rows: 16
          cols: 1

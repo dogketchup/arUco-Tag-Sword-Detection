@@ -72,6 +72,25 @@ class PointKF:
         self.misses = 0
         return True
 
+    def update_plane(self, n, d, t, sigma, gate=9.0):
+        """Partial measurement: the point lies on the plane n.p + d = 0 (n unit, world frame), e.g. the plane through
+        the camera that contains the shaft line seen in the image. Fixes only the component along n. Does not
+        start a track; returns True if used."""
+        if self.x is None:
+            return False
+        self.predict(t)
+        H = np.zeros((1, 6))
+        H[0, :3] = n
+        y = -(float(n @ self.x[:3]) + d)
+        S = (H @ self.P @ H.T).item() + sigma * sigma
+        if y * y / S > gate:
+            return False
+        K = (self.P @ H.T) / S
+        self.x = self.x + (K * y).ravel()
+        self.P = (np.eye(6) - K @ H) @ self.P
+        self.t_meas = t
+        return True
+
     def state(self, t=None):
         """(p, v) predicted to time t (no state change)."""
         if self.x is None:

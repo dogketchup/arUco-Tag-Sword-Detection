@@ -302,7 +302,8 @@ std::string SwordPose::toJson() const {
     std::ostringstream s;
     s << std::setprecision(17) << "{\"head\":{\"t\":" << t << std::setprecision(6) << ",\"frame\":" << frame
       << ",\"sword\":\"" << sword << "\",\"side\":\"" << side << "\",\"valid\":" << (valid ? "true" : "false")
-      << ",\"source\":\"" << source << "\",\"tip_seen\":" << (tip_seen ? "true" : "false") << ",\"n_tags\":" << n_tags
+      << ",\"source\":\"" << source << "\",\"base_seen\":" << (base_seen ? "true" : "false")
+      << ",\"tip_seen\":" << (tip_seen ? "true" : "false") << ",\"n_tags\":" << n_tags
       << ",\"rms_px\":" << rms_px << ",\"spine\":" << vec(spine) << ",\"frame_id\":\"" << frame_id << "\"},"
       << "\"p1\":" << vec(p1) << ",\"p2\":" << vec(p2) << ",\"v1\":" << vec(v1, 4) << ",\"v2\":" << vec(v2, 4) << "}";
     return s.str();
@@ -570,7 +571,12 @@ Tracker::Tracker(Model model, Calibration cal, double q) : model_(std::move(mode
 
 void Tracker::setWorld(const std::string& spec, const std::string& savePath) {
     worldSave_ = savePath;
-    if (spec == "camera" || spec.empty()) return;
+    if (spec == "camera" || spec.empty()) return;          // upright camera frame (the default Tw_)
+    if (spec == "camera_raw") {
+        Tw_ = cv::Matx44d::eye();
+        worldName_ = "camera1";
+        return;
+    }
     if (spec == "auto") {
         std::ifstream probe(savePath);
         if (!savePath.empty() && probe.good()) return setWorld(savePath, savePath);
@@ -709,6 +715,7 @@ std::vector<SwordPose> Tracker::process(const cv::Mat& left, const cv::Mat& righ
         bool stale = tr.kf1.stale(t) && tr.kf2.stale(t);
         m.valid = tr.kf1.ok() && tr.kf2.ok() && !stale;
         m.source = !(tr.kf1.ok() && tr.kf2.ok()) ? "lost" : (pb ? pb->mode : pt ? pt->mode : (stale ? "lost" : "predicted"));
+        m.base_seen = pb.has_value();
         m.tip_seen = pt.has_value();
         m.n_tags = (pb ? pb->n_tags : 0) + (pt ? pt->n_tags : 0);
         m.rms_px = std::max(pb ? pb->rms_px : 0.0, pt ? pt->rms_px : 0.0);

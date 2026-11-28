@@ -26,14 +26,14 @@ def test_cpp_matches_python(tmp_path):
     truth = list(csv.DictReader(open(str(tmp_path / 'synth_truth.csv'))))
 
     py = []
-    Tracker(Model(), Calibration(os.path.join(ROOT, 'calibration', 'stereo.json')), world='camera').run(
+    Tracker(Model(), Calibration(os.path.join(ROOT, 'calibration', 'stereo.json')), world='camera_raw').run(
         Source(f'video:{vid},sbs'), callback=lambda m: py.append(m[0]))
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(('127.0.0.1', 0))
     sock.settimeout(5)
     port = sock.getsockname()[1]
-    proc = subprocess.Popen([BIN, '--source', f'video:{vid},sbs', '--world', 'camera', '--udp', f'127.0.0.1:{port}'],
+    proc = subprocess.Popen([BIN, '--source', f'video:{vid},sbs', '--world', 'camera_raw', '--udp', f'127.0.0.1:{port}'],
                             stdout=subprocess.DEVNULL)
     cc = []
     try:

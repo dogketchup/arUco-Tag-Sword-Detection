@@ -61,6 +61,8 @@ def main():
     ap.add_argument('--hfov', type=float, default=85.0, help='initial horizontal FOV guess (deg)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'calibration', 'stereo.json'))
     ap.add_argument('--yaml')
+    ap.add_argument('--k3', action='store_true',
+                    help='also fit the 3rd radial distortion term (strong barrel lenses; measured gain ~0.1 px at the image edge)')
     a = ap.parse_args()
 
     rig = load_rig_body(a.rig, 'rig')
@@ -102,10 +104,11 @@ def main():
                 if len(ids) >= 2:
                     obj.append(np.concatenate([plane_local(i) for i in ids]))
                     img.append(np.concatenate([d[i] for i in ids]).astype(np.float32))
-        flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_K3 | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_ASPECT_RATIO)
+        flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_ASPECT_RATIO
+                 | (0 if a.k3 else cv2.CALIB_FIX_K3))
         rms, K, D, _, _ = cv2.calibrateCamera(obj, img, size, K0.copy(), None, flags=flags)
         print(f'camera {e + 1} alone: {len(obj)} planar views, rms {rms:.3f} px, f {K[0, 0]:.1f}, c ({K[0, 2]:.1f}, {K[1, 2]:.1f}), '
-              f'k1 {D.ravel()[0]:+.4f} k2 {D.ravel()[1]:+.4f}')
+              f'k1 {D.ravel()[0]:+.4f} k2 {D.ravel()[1]:+.4f}' + (f' k3 {D.ravel()[4]:+.4f}' if a.k3 else ''))
         cams.append([K, D.ravel()])
 
     # 2. per-pair camera-2-from-camera-1 pose -> robust median initial guess
@@ -156,11 +159,16 @@ def main():
     views = [(n, d1, d2) for n, d1, d2 in pairs if n in keep_names]
     rig_T = [pnp(d1, 0) for _, d1, _ in views]
 
+    NI = 6 if a.k3 else 5                      # per camera: f, cx, cy, k1, k2 (, k3)
+
     def intr(K, D):
-        return [K[0, 0], K[0, 2], K[1, 2], D[0], D[1]]
+        D = np.asarray(D).ravel()
+        return [K[0, 0], K[0, 2], K[1, 2], D[0], D[1]] + ([D[4] if len(D) > 4 else 0.0] if a.k3 else [])
 
     def KD(v):
-        return np.array([[v[0], 0, v[1]], [0, v[0], v[2]], [0, 0, 1]]), np.array([v[3], v[4], 0, 0, 0])
+        return (np.array([[v[0], 0, v[1]], [0, v[0], v[2]], [0, 0, 1]]),
+                np.array([v[3], v[4], 0, 0, v[5] if a.k3 else 0.0]))
+    I2, X0 = 2 * NI, 2 * NI + 6                # end of both intrinsics, start of the per-pair rig poses
 
     def pack():
         x = intr(*cams[0]) + intr(*cams[1]) + list(cv2.Rodrigues(R0)[0].ravel()) + list(T0)
@@ -169,13 +177,13 @@ def main():
         return np.array(x, float)
 
     def resid(x):
-        K1_, D1_ = KD(x[0:5])
-        K2_, D2_ = KD(x[5:10])
-        R21 = cv2.Rodrigues(x[10:13])[0]
-        t21 = x[13:16]
+        K1_, D1_ = KD(x[0:NI])
+        K2_, D2_ = KD(x[NI:I2])
+        R21 = cv2.Rodrigues(x[I2:I2 + 3])[0]
+        t21 = x[I2 + 3:X0]
         out = []
         for j, (_, d1, d2) in enumerate(views):
-            o = 16 + 6 * j
+            o = X0 + 6 * j
             Rr = cv2.Rodrigues(x[o:o + 3])[0]
             tr = x[o + 3:o + 6]
             for d, K_, D_, R_, t_ in ((d1, K1_, D1_, Rr, tr), (d2, K2_, D2_, R21 @ Rr, R21 @ tr + t21)):
@@ -186,14 +194,14 @@ def main():
         return np.concatenate(out)
 
     n_res = sum(8 * (len(d1) + len(d2)) for _, d1, d2 in views)
-    J = lil_matrix((n_res, 16 + 6 * len(views)), dtype=np.int8)
+    J = lil_matrix((n_res, X0 + 6 * len(views)), dtype=np.int8)
     r0 = 0
     for j, (_, d1, d2) in enumerate(views):
         n1, n2 = 8 * len(d1), 8 * len(d2)
-        J[r0:r0 + n1, 0:5] = 1
-        J[r0:r0 + n1, 16 + 6 * j:22 + 6 * j] = 1
-        J[r0 + n1:r0 + n1 + n2, 5:16] = 1
-        J[r0 + n1:r0 + n1 + n2, 16 + 6 * j:22 + 6 * j] = 1
+        J[r0:r0 + n1, 0:NI] = 1
+        J[r0:r0 + n1, X0 + 6 * j:X0 + 6 * j + 6] = 1
+        J[r0 + n1:r0 + n1 + n2, NI:X0] = 1
+        J[r0 + n1:r0 + n1 + n2, X0 + 6 * j:X0 + 6 * j + 6] = 1
         r0 += n1 + n2
     x0 = pack()
     e0 = np.linalg.norm(resid(x0).reshape(-1, 2), axis=1)
@@ -202,10 +210,10 @@ def main():
     rms = float(np.sqrt(np.mean(e ** 2)))
     print(f'bundle adjustment: {len(views)} pairs, {len(e)} corners: median {np.median(e0):.2f} -> {np.median(e):.3f} px '
           f'(rms {rms:.3f}, 90% {np.percentile(e, 90):.3f})')
-    K1, D1 = KD(sol.x[0:5])
-    K2, D2 = KD(sol.x[5:10])
-    Rs = cv2.Rodrigues(sol.x[10:13])[0]
-    T = sol.x[13:16]
+    K1, D1 = KD(sol.x[0:NI])
+    K2, D2 = KD(sol.x[NI:I2])
+    Rs = cv2.Rodrigues(sol.x[I2:I2 + 3])[0]
+    T = sol.x[I2 + 3:X0]
     print(f'camera 2 from camera 1: baseline {np.linalg.norm(T) * 1000:.2f} mm, T {np.round(T * 1000, 2)} mm, rotation {rot_deg(Rs):.3f} deg')
 
     # 4. checks + rectification
