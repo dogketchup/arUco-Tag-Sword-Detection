@@ -1926,3 +1926,19 @@ Mid-turn:
   - meta.json gets fps_measured, frames and max gap; a note when the size is not the calibrated 3200x1200.
 - `make record-fast` (`RAW_FPS=125`, `NAME`, `DURATION`).
 - The parser was tested on a SAMPLE mode table only: the camera was unplugged, so its real 125 fps modes are unverified.
+
+## Prompt 80 — 2026-11-29
+> make sure there is a read me on how to run this pipeline and its options ,push I will pr branches in github
+
+**Summary of what was done:**
+- README.md rewritten as the how-to-run guide:
+  1. pipeline diagram, setup and hardware (USB-id camera, calibration, rig, swords.json);
+  2. run modes (up, replay, record-all, fpv, tracker/viewer, demo, down/attach), direct CLI, sources and world frames;
+  3. the filter flag table with recommendations, plus the built-in mirror / re-anchor robustness;
+  4. recording (record, record-fast raw 125 fps, record-all);
+  5. the SVM guard workflow (capture-svm / -fpv, options, prompter behaviour, viewpoint-independent features, outputs, retrack, train, dataset packaging and GitHub limits);
+  6. analysis / demo tools;
+  7. layout;
+  8. troubleshooting.
+- `make help` capture-svm text: "guards + cuts" -> "Messer guards".
+- Pushed branch `shinai-pipeline` to origin for the user's PR. The pre-existing `analysis/out/` modifications were left uncommitted.

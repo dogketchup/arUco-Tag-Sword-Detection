@@ -1,33 +1,198 @@
 # arUco-Tag-Sword-Detection
 
-Stereo ArUco tracking of tagged kendo shinai → Kalman-filtered stream of sword poses `(head, p1, p2, v1, v2)`
-→ MuJoCo viewer, web UI (camera + three.js), CSV/judge recording for SVM and imitation learning. Python and C++.
+Tracks swords (kendo shinai, Messer trainers) fitted with ArUco tag cubes and streams their pose, filtered by a
+Kalman filter, as `(head, p1, p2, v1, v2)` per sword per frame:
 
-## Quick start
+- `p1` = the base (hilt) cube, `p2` = the tip cube, `v1` / `v2` = their velocities.
+- Consumers: a MuJoCo viewer, a web UI, ROS 2, and recording / SVM training tools.
+- Python and C++ trackers.
+
+```
+camera (stereo or worn) -> ArUco detection -> cube pose (stereo / single-eye, + contours, + shaft lines, + ROI re-detect)
+   -> rigid-body Kalman filter (pose + twist, ghost prediction when lost) -> UDP JSON stream
+   -> MuJoCo viewer (5005) | web UI (:8080) | ROS 2 bridge (5006) | SVM guard prompter (5007) | recordings
+```
+
+More: [TUTORIAL.md](TUTORIAL.md) (every option in depth) · [docs/](docs/) (filter, ROI and demo write-ups) ·
+the web UI's `/tutorial` page (the math) · [PROMPT_LOG.md](PROMPT_LOG.md) (work log) · [Prompt.txt](Prompt.txt) (spec).
+
+## 1. Setup
 
 ```bash
-make setup                 # once: .venv + requirements
-make up                    # live: MuJoCo viewer + tracker (+ web UI :8080) + status, in tmux session "shinai"
-make up ROS=1              # ... plus the ROS 2 bridge (/shinai/my_sword/*, /shinai/their_sword/*)
-make up REPLAY=recordings/<take>/video.avi     # same pipeline on a recorded take
-make record-all            # make up + record every feed (raw, combined camera+MuJoCo video, stream)
-make calibrate             # automatic stereo calibration (after changing/moving the camera)
-make down                  # stop everything        (make help: all targets)
+make setup          # .venv + requirements.txt (python 3.10+, OpenCV, numpy, scipy, mujoco, scikit-learn ...)
+make test           # the test suite (synthetic stereo scenes; ~3 min)
 ```
-Keep the calibration rig in view for about 2 s when the tracker starts. In tmux: Ctrl-b + arrow keys move between
-panes (or click), Ctrl-b d detaches and leaves it running, `make attach` comes back.
 
-- **How to run:** [TUTORIAL.md](TUTORIAL.md)
-- **The math:** `/tutorial` page of the web UI (`shinai/web/static/tutorial.html`)
-- **Spec:** [Prompt.txt](Prompt.txt) · work log: [PROMPT_LOG.md](PROMPT_LOG.md)
+Needs `tmux` and `ffmpeg` (`sudo apt install tmux ffmpeg v4l-utils`). `spd-say` (speech-dispatcher) is optional:
+the SVM prompter speaks the guards with it.
+
+**Hardware**
+- The default camera is the "3D USB Camera" (USB `32e4:2b10`).
+  - It is ONE device streaming both eyes side by side: 3200x1200 = two 1600x1200 eyes.
+  - It is found by its USB id (`SOURCE=sbs:auto`), whatever `/dev/videoN` it gets.
+  - If it isn't found: check `lsusb | grep 32e4`, try another USB port or cable, or force a device with `SOURCE=sbs:N`.
+- Calibration:
+  - `calibration/stereo.json` (made by `make calibrate`) must match the capture size. A size mismatch stops the
+    tracker with a message saying so.
+  - The calibration rig is "Target 1" (tags 80–91). Hold it in view ~2 s at start-up to lock the world frame (saved
+    as `calibration/world.json`).
+- Swords:
+  - `shinai/config/swords.json` holds the tag ids and corner positions of every cube, plus the base-to-tip geometry.
+  - After editing it, run `python -m shinai export-model`.
+  - `make measure-sword` measures the base-to-tip transform from a take that shows both cubes.
+
+## 2. Run the pipeline
+
+| command | what it does |
+|---|---|
+| `make up` | live: tracker + MuJoCo viewer + web UI (http://localhost:8080) + status pane, in tmux session `shinai` |
+| `make up REPLAY=recordings/<take>/raw.avi` | the same pipeline on a recorded take |
+| `make record-all` | `make up` + records every feed to `recordings/session_<time>/` (raw.avi, combined.avi, stream.jsonl) |
+| `make fpv` | first-person: the camera is WORN by the fencer (default: the same stereo camera) |
+| `make fpv FPV2=... CALIB2=...` | two fencers, one worn camera each, into one viewer |
+| `make tracker` / `make viewer` | just one part, in this terminal |
+| `make demo` | MuJoCo viewer with synthetic sparring swords (no camera) |
+| `make down` | stop everything (also finalises recordings: always stop with this) |
+| `make attach` / `make status` | re-attach to the tmux session / show each pane's last lines |
+
+In tmux, Ctrl-b + arrow keys move between panes, Ctrl-b d detaches (it keeps running), and `make attach` comes back.
+
+**Direct CLI** (all options: `python -m shinai track --help`):
+
+```bash
+python -m shinai track --source sbs:auto --size 3200x1200 --rigid --roi --shaft-lines --show --web 8080 --udp 127.0.0.1:5005
+python -m shinai track --source "video:recordings/<take>/raw.avi,sbs" --world camera --show     # replay
+```
+
+**Sources** (`--source` / `SOURCE=`):
+- `sbs:auto`: the stereo camera by USB id. `sbs:N` picks device N; `sbs:VID:PID` picks a camera by USB id.
+- `mono:N`: a webcam (needs its own `--calib`).
+- `dual:A,B`: two cameras.
+- `video:file[,sbs]`: a recording. Capture times come from the `frames.csv` next to it.
+
+**World frame** (`--world`):
+- `auto` (default): the upright camera frame until the rig is seen, then the rig frame.
+- `camera`: the upright camera frame (x right, y away from the camera, z up).
+- `--place x,y,z,yaw` puts a worn camera into a shared arena (`make fpv` does this).
+
+## 3. Filter options (`make up`, `record-all`, `tracker`, `fpv`; `make help` shows the same table)
+
+| flag | default | what it does | recommendation |
+|---|---|---|---|
+| `KALMAN=1` | on | fuse detections over time (coverage 61 -> 73%, jitter about halved) | keep on |
+| `CONTOURS=1` | on | pose from box outlines when tags don't decode | keep on |
+| `RIGID=1` | on | one rigid-body filter per sword: exact length, arc-shaped gaps, ghost prediction while lost | keep on |
+| `NOISE=adaptive` | on | measurement confidence from distance, reprojection and tag count | keep (`fixed` only for A/B) |
+| `ROI=1` | on | re-detect in an upscaled window aimed by the prediction (small / far tags) | keep on |
+| `LINES=1` | on | shaft-edge lines constrain the blade direction | on; `LINES=0` for less jitter up close |
+| `BLUR=0` | off | blade velocity from motion-blur width | leave off (currently worse) |
+| `ROS=0` | off | ROS 2 bridge (Docker) and the pose stream to UDP 5006 | `ROS=1` when you need ROS |
+
+Turn one off with e.g. `make up ROI=0`. The numbers behind the recommendations: `benchmarks/BENCHMARK_*.md`
+(`make bench` re-runs them on every recording).
+
+**Built-in robustness** (always on):
+- Single-eye poses of one flat face have a mirror ambiguity.
+  - With tags seen by both eyes, stereo decides which way the face tilts.
+  - With only the tip cube seen, the pose whose hilt is physically possible wins: not inside the camera, and near
+    where the hilt cube was last seen.
+- The filter re-anchors when consistent measurements disagree with it. This also works at low frame rates.
+
+## 4. Recording
+
+| command | output |
+|---|---|
+| `make record NAME=take1` | preview + tag coverage panel; R starts/stops; `recordings/take1_<time>/video.avi` |
+| `make record-fast NAME=... DURATION=30` | RAW take for annotating later: no detection, no annotation, the camera's MJPEG frames copied at the largest mode that runs `RAW_FPS` (125) fps; per-frame capture times in `frames.csv` |
+| `make record-all` | the full pipeline plus every feed (see above) |
+
+Annotate / track a raw take later with
+`python -m shinai track --source "video:recordings/<take>/video.mkv,sbs" --record`.
+
+A size other than 3200x1200 needs a calibration at that size (`make calibrate SIZE=WxH`). At 125 fps the exposure
+is ≤ 8 ms, so give it plenty of light.
+
+## 5. SVM guard training data (German Messer guards)
+
+Guards: Langort (long point), Vom Tag right/left (roof), Alber (fool), Pflug right/left (plow), Ochs right/left
+(ox). Left / right = the side of YOUR body the hilt is on.
+
+```bash
+make capture-svm            # opponent view: the camera faces you, 1-1.5 m away
+make capture-svm-fpv        # fpv view: you wear the camera (default: the stereo camera)
+#   options: SVM_REPS=3  SVM_HOLD=3  SVM_GUARDS=langort,alber,pflug_left   (Langort first!)
+make down                   # stop + finalise the recording
+make svm-snapshots          # one picture per hold + contact sheet: check the poses
+make train-svm              # train one SVM on every capture (both views), with honest evaluation
+make dataset                # zip everything for others (below)
+```
+
+**How a capture runs**
+- A big, see-through, always-on-top window (also spoken) leads you through **LANGORT** first, then every guard x
+  `SVM_REPS`: **MOVE INTO THE GUARD -> HOLD STILL -> RECORDING -> GOOD**.
+- After 1 s still, `SVM_HOLD` seconds are labelled automatically.
+- If the sword drops out of view, keep holding: missing frames pause the timer, and only measured movement resets it.
+- Keys in the window: SPACE skip, R redo, B back, F fullscreen, +/- opacity, Q save.
+
+**Features are viewpoint-independent**
+- Every pose is expressed in the fencer's own frame: x = your right, y = toward the opponent, z = up.
+- The origin, "level" and edge roll come from the session's Langort hold.
+- So first-person and facing-camera captures train one model.
+- `make train-svm` reports cross-validation by session (or by rep), and cross-view (train on one view, test on the
+  other). Never evaluate with a random split: frames within one hold are nearly identical.
+
+**Outputs**
+- `data/svm/guards_<time>.csv` and `.json`: labels, phases, fencer-frame features `f_*`, holds, reference.
+- `recordings/svm_guards[_fpv]_<time>/`: the full recording.
+- `data/svm/models/guard_svm.joblib` and `guard_svm_report.json`.
+
+**Re-track after tracker updates:** `python analysis/retrack_svm.py data/svm/guards_<time>.csv` re-runs a
+capture's recording through the current tracker and keeps its labels (writes `data/svm/retracked/`). Train on those.
+
+**Share the data:** `make dataset` -> `export/dataset/shinai_guards_<date>.zip`. It contains, per complete capture:
+- labels and re-tracked labels;
+- stills;
+- the stereo video (re-encoded H.264 with every frame kept, so it can be re-tracked), a preview video and the
+  tracker output;
+- the calibration, the sword model, a README (columns, conventions, training snippet) and a sha256 manifest.
+
+Options: `DATASET_VIDEO=h264|raw|none`, `DATASET_SPLIT_MB=95` (parts under GitHub's 100 MB file limit; a single
+zip up to 2 GB can be a release asset). The videos show the people and rooms filmed, so get consent before publishing.
+
+## 6. Analysis and demos
+
+| command | what it does |
+|---|---|
+| `make bench` | every recording x filter configuration -> `benchmarks/BENCHMARK_<commit>.md` (parallel, `BENCH_JOBS`) |
+| `make find4export` | score recordings by stable tracking and export the best as previews |
+| `python analysis/full_demo.py [--skip-render]` | the full demo video (`export/full_demo/`, write-up in `docs/DEMO_VIDEO.md`) |
+| `python analysis/roi_demo.py session <dir>` | ROI re-detection off vs on, side by side |
+| `python analysis/sword_analysis.py <clip> --calib ...` | single-camera (e.g. phone) footage: cuts, guards, slow-motion MuJoCo |
+| `make measure-sword SWORD=... VIDEO=...` | base-to-tip transform of a sword (`WRITE=1` saves it) |
+| `make calibrate` / `make calibrate-fpv` | stereo calibration / self-calibrate a mono camera from the base cube |
+
+## 7. Layout
 
 ```
-shinai/                 Python tracker (model, camera, pose, kalman, tracker, stream, recording, web UI)
-shinai/config/swords.json   sword/tag geometry  ← edit to match your build
-viz/mujoco_viewer.py    MuJoCo viewer with CSV + judge recording buttons
-cpp/                    C++ tracker (include/shinai/tracker.hpp, src/tracker.cpp, src/main.cpp callback)
-calibration/            stereo calibration, rig pose check, SBS capture tool
-tests/                  synthetic stereo tests + C++/Python parity
-docker/, docker-compose.yaml, cloudflare/   containers and a placeholder Cloudflare tunnel
-ArucoPrintModels/       3D-printable tag plates and MeshCalibrate calibration scripts
+shinai/                 tracker: camera, pose, kalman + rigid_kf, tracker, stream, recording, guard_features, web UI
+shinai/config/swords.json   sword / tag geometry (edit to match your build)
+viz/mujoco_viewer.py    MuJoCo viewer (ghost, uncertainty bubbles, measurements; CSV + judge recording)
+capture/                record.py (takes, raw high-fps), svm_guards.py (guard prompter)
+analysis/               benchmarks, SVM training / re-tracking / snapshots / dataset packaging, demos
+calibration/            stereo calibration, rig pose check, sword measurement
+cpp/                    C++ tracker (keep in sync with shinai/pose.py + kalman.py; tests/test_cpp_parity.py)
+tests/                  synthetic stereo tests, SVM capture simulations, C++/Python parity
+docs/                   RIGID_BODY_FILTER.md, ROI_REDETECTION.md, DEMO_VIDEO.md
+docker/, docker-compose.yaml   containers (tracker, C++, ROS 2 bridge)
 ```
+
+## 8. Troubleshooting
+
+| symptom | fix |
+|---|---|
+| `no camera with USB id 32e4:2b10` | replug (another port or cable); `lsusb` must list it; or `SOURCE=sbs:N` |
+| `camera image is WxH ... calibrated at ...` | capture at the calibrated size (`SIZE=3200x1200`) or recalibrate at that size |
+| sword seen in only ~30% of frames, poses jumpy | cubes too small or too dark: stand 1–1.5 m from the camera, add light |
+| blade drawn pointing back at you / hilt in front of you | the mirror ambiguity: fixed in the tracker; re-track old captures with `analysis/retrack_svm.py` |
+| SVM prompter "MOVE INTO THE GUARD" never advances | the sword must move (>15 deg, 12 cm or 0.8 m/s) after each prompt |
+| worn camera: guard angles drift | it moves with your head: wear it on the chest, or keep your gaze fixed |

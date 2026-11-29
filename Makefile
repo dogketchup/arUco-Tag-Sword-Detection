@@ -257,7 +257,7 @@ svm-intro:
 	@echo "  ============================================================================="
 	@echo ""
 
-capture-svm:     ## SVM TRAINING capture, camera FACING you (opponent view): guards + cuts, prompted big, auto-labelled, recorded
+capture-svm:     ## SVM TRAINING capture, camera FACING you (opponent view): Messer guards, prompted big, auto-labelled, recorded
 	@$(MAKE) --no-print-directory svm-intro VIEW_NAME="opponent view: the stereo camera faces you"
 	$(MAKE) up SVM=1 WORLD=camera RELOCATE=0 RECORD_DIR=recordings/svm_guards_$$(date +%Y%m%d_%H%M%S)
 
