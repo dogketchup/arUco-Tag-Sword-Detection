@@ -1498,3 +1498,37 @@ Mid-turn:
 - Budget sweep on session 170748 (sword_1 / sword_2 measured, fps): off 340/280 16.4; 800² 345/280 15.9; 1100² 359/318 13.6; none 375/304 10.2. Default 1100².
 - Synthetic test still passes (28/40 at 1.7–3 m). 26 tests pass.
 - Doc section 3.2b added. Committed, then benchmarked the new commit.
+
+## Prompt 51 — 2026-11-28
+> want a full demo video with mujocu representation
+
+**Summary of what was done:**
+- New `analysis/full_demo.py` (committed `508bc0b`), using the current best flags `--rigid --roi --shaft-lines` (adaptive confidences by default).
+- It re-renders:
+  - live stereo sessions 171339 and 165235 from raw.avi with `--record` (annotated stereo pair with ROI windows, ellipses and shaft lines, over MuJoCo camera-pose and orbit views with ghost, bubbles, measurement ellipsoids, velocity and spin);
+  - iPhone IMG_7608 slow-mo (footage | MuJoCo camera | orbit);
+  - the ROI off/on clip (session 170748).
+- It joins them with title cards and a legend into `export/full_demo/shinai_full_demo_<sha>.mp4`: 1920x1080, 30 fps, H.264, letterboxed, live sessions at their real capture rate.
+
+## Prompt 52 — 2026-11-28
+> do two swords work
+
+**Summary of the answer** (measured on the re-rendered live sessions, `recordings/session_*/rerender/stream.jsonl`):
+- Yes, both swords are tracked independently in the same frames: distinct tag IDs, one message per sword, both drawn in MuJoCo, with blade gap and contact computed (`recording.interaction`).
+- Both valid at once:
+  - 165235: 49% of 923 frames, blade gap median 37 cm, 37 contact frames (< 3 cm);
+  - 170748: 33%, gap 41 cm, 2 contacts;
+  - 171339: 23%, gap 50 cm, 0 contacts.
+- Each sword alone: 52/93%, 60/52%, 93/25%. The far fencer limits it.
+- Caveats:
+  - sword_1's length (880 mm) and tip twist are not measured (tip orientation is not fused);
+  - sessions are in the camera frame (rig never locked), so the gap is right but positions aren't in a room frame;
+  - contacts have not been checked against ground truth;
+  - in FPV mode each fencer's camera tracks its own sword.
+
+## (result of the adaptive-ROI benchmark started in Prompt 50; no new user prompt)
+`benchmarks/BENCHMARK_837d00db00.md` vs the fixed-zoom ROI at `d40378c` (same 18 videos, 900 frames):
+- rigid+adapt+roi: coverage 72.4 → 72.6%, jitter 9.6/49.0 → 9.6/48.6 mm, jumps 0.54 → 0.76, fps 3.7 → 4.3 (+16%).
+- rigid+lines+roi: 74.7 → 74.9%, 11.9/54.8 → 11.8/59.0 mm, jumps 0.36 → 0.58, fps 2.9 → 3.3 (+14%).
+- Far swords: 171339 sword_2 with lines 26 → 30% (best gain); others within ±2 points.
+- Net: about the same coverage and median jitter, ~15% faster, a few more impossible jumps (worth checking: likely lower zoom on uncertain windows giving noisier corners).
