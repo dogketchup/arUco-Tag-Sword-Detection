@@ -315,7 +315,7 @@ with `--no-points`). It holds every tag corner triangulated from both eyes, ever
 where its fitted pose puts them, and the camera pose. The MuJoCo viewer draws them as **cyan** (measured)
 and **magenta** (fitted) dots plus a white camera frustum. Toggle with the **Points** button or `P`.
 
-**ROS 2 (Jazzy)**: two ways.
+**ROS 2 (Jazzy)**: off by default. `make up ROS=1` starts the bridge and adds its port 5006 to the pose stream (plain `make up` sends only to the MuJoCo viewer on 5005). By hand, two ways.
 
 ```bash
 # A) bridge: works with the Python or the C++ tracker. Send the stream to the viewer AND the bridge:

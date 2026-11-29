@@ -2,6 +2,7 @@
 #
 #   make up                 live camera: tracker + MuJoCo viewer + status pane in tmux session "shinai"
 #   make up ROS=1           ... plus the ROS 2 bridge (Docker) -> /shinai/* topics, my_sword / their_sword
+#                           (ROS is off by default: no bridge, and no pose stream to its UDP port 5006)
 #   make up REPLAY=recordings/<take>/video.avi      same pipeline on a recorded take instead of the camera
 #   make fpv                first-person mode: head/chest-mounted MONO camera(s), one tracker per fencer -> one viewer
 #                           (FPV1=mono:0 alone, or FPV2=mono:4 too; FPV1=video:clip.mov replays; see `make help`)
@@ -20,14 +21,16 @@
 # `make down` (from any shell) = stop. Keep the calibration rig in view for ~2 s when the tracker starts.
 
 SHELL      := /bin/bash
+comma      := ,
 PY         ?= .venv/bin/python
 SESSION    ?= shinai
 SOURCE     ?= sbs:auto
 SIZE       ?= 3200x1200
 WEB        ?= 8080
-UDP        ?= 127.0.0.1:5005,127.0.0.1:5006
 MY_SWORD   ?= sword_1
 ROS        ?= 0
+# pose stream: the MuJoCo viewer (5005), plus the ROS 2 bridge's port (5006) only when ROS=1
+UDP        ?= 127.0.0.1:5005$(if $(filter 1,$(ROS)),$(comma)127.0.0.1:5006,)
 REPLAY     ?=
 RELOCATE   ?= 1
 SHOW       ?= 1
@@ -235,7 +238,7 @@ tracker:         ## tracker only, in this terminal
 viewer:          ## MuJoCo viewer only
 	$(VIEW_CMD)
 
-bridge:          ## ROS 2 bridge only (Docker)
+bridge:          ## ROS 2 bridge only (Docker); the tracker must send to 5006 too: make up ROS=1, or make tracker ROS=1
 	$(BRIDGE_CMD)
 
 rviz:            ## RViz with the shinai config (needs ROS 2 Jazzy on the host)

@@ -1680,3 +1680,12 @@ Mid-turn:
 - Cause, from the frames: the fencer is ~2.5–3 m from the camera in a dim room. The cubes are ~25 px wide and blurred, at the ROI information limit.
 - The world frame did not lock (no rig shown).
 - Suggested: stand ~1–1.5 m from the camera, add light, show the rig at the start.
+
+## Prompt 65 — 2026-11-29
+> ros bridge should be disabled by default
+
+**Summary of what was done:**
+- The bridge container was already off by default (`ROS ?= 0`). But `UDP` still defaulted to `127.0.0.1:5005,127.0.0.1:5006`, so every pose was also sent to the bridge port.
+- `UDP` now defaults to `127.0.0.1:5005` only, and adds `,127.0.0.1:5006` when `ROS=1`.
+  - Checked with `make -n tracker` and `make -n tracker ROS=1`.
+- Help text for `make bridge`, the Makefile header and TUTORIAL.md's ROS 2 section now say how to turn it on.
