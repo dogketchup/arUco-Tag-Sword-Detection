@@ -38,7 +38,7 @@ def cmd_track(a):
     tracker = Tracker(model, cal, world=world, world_save=a.world_file, q=a.q, max_err_px=a.max_err_px, contours=not a.no_contours,
                       undistort=a.undistort, undistort_detect=a.undistort_detect, use_kalman=not a.no_kalman,
                       shaft_lines=a.shaft_lines, rigid=a.rigid, noise='fixed' if a.fixed_noise else 'adaptive',
-                      blur=a.blur, exposure_ms=a.exposure_ms, roi=a.roi)
+                      blur=a.blur, exposure_ms=a.exposure_ms, roi=a.roi, texture=a.texture)
     if a.place:                                 # FPV: put this (moving) camera's upright frame into a shared world
         x, y, z, yaw = (float(v) for v in a.place.split(','))
         c, sn = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
@@ -194,6 +194,8 @@ def main(argv=None):
                    '(position, orientation, velocity, angular velocity; length exact) instead of two point filters')
     t.add_argument('--roi', action='store_true', help='re-detect undecoded cubes in an upscaled crop around their '
                    'predicted position (small / far-away tags)')
+    t.add_argument('--texture', action='store_true', help='undecoded cubes found by their black/white tag texture near '
+                   'the prediction -> weak single-eye bearing updates (needs --rigid; experimental)')
     t.add_argument('--blur', action='store_true', help='motion blur across the shaft -> velocity measurement (needs --rigid)')
     t.add_argument('--exposure-ms', type=float, help='camera exposure time for --blur (default: learnt from tracked frames)')
     t.add_argument('--fixed-noise', action='store_true', help='per-mode fixed measurement noise instead of the '

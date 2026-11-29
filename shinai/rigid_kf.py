@@ -65,6 +65,7 @@ def propagate(p, R, v, w, t0, t1, t_meas):
 
 CHI2_6 = 22.46          # chi-square(6) at p = 0.001
 CHI2_1 = 10.83
+CHI2_2 = 13.82        # chi-square 2 dof, 99.9%
 CHI2_3 = 16.27          # chi-square(3) at p = 0.001
 
 
@@ -319,6 +320,30 @@ class RigidBodyKF:
         if used:
             self.t_meas = t
         return used
+
+    def update_bearing(self, x_n, T_cam_world, t_c, sigma_n, t, fresh=True):
+        """A cube SEEN in one image but not decoded (shinai/texture.py): its centre lies on the ray through the
+        undistorted normalised image point x_n = (X/Z, Y/Z) of a camera at T_cam_world (world -> camera). t_c: the
+        cube centre in sword coordinates (0 = base, T_tip[:3, 3] = tip). Fixes the cube sideways in that view, not
+        in depth. fresh=False: correct the state but do not count it as a measurement (staleness unchanged)."""
+        if self.p is None:
+            return False
+        self.predict(t)
+        Rcw, tcw = T_cam_world[:3, :3], T_cam_world[:3, 3]
+        a = self.R @ np.asarray(t_c, float)
+        Xc = Rcw @ (self.p + a) + tcw
+        if Xc[2] < 0.1:
+            return False
+        X, Y, Z = Xc
+        Jp = np.array([[1 / Z, 0, -X / Z ** 2], [0, 1 / Z, -Y / Z ** 2]]) @ Rcw
+        H = np.zeros((2, 12))
+        H[:, 0:3] = Jp
+        H[:, 3:6] = -Jp @ skew(a)
+        y = np.asarray(x_n, float) - Xc[:2] / Z
+        ok, _ = self._correct(y, H, np.eye(2) * sigma_n ** 2, CHI2_2)
+        if ok and fresh:
+            self.t_meas = t
+        return ok
 
     def update_velocity(self, n, s_m, v_meas, sigma, t):
         """Motion-blur velocity: the blade point s_m metres from the origin moves at v_meas (m/s) along the unit

@@ -63,6 +63,8 @@ CONFIGS = {                             # name -> Tracker switches
                             roi=True),
     'rigid+lines+roi': dict(use_kalman=True, contours=True, shaft_lines=True, rigid=True, noise='adaptive', blur=False,
                             roi=True),
+    'rigid+lines+roi+tex': dict(use_kalman=True, contours=True, shaft_lines=True, rigid=True, noise='adaptive',
+                                blur=False, roi=True, texture=True),
     'rigid+lines+blur-contours': dict(use_kalman=True, contours=False, shaft_lines=True, rigid=True, noise='adaptive',
                                       blur=True),
 }

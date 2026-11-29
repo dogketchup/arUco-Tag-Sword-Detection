@@ -42,6 +42,9 @@ PX_FLOOR = 0.5
 ROI_TARGET_PX = 160.0
 ROI_MAX_SCALE = 4.0
 ROI_MAX_AGE = 0.5                                                   # s: only while the last measurement is this recent
+TEX_MAX_AGE = 2.0       # s since the last decoded cube for texture search (the prediction must still be near)
+TEX_EXTEND = 1.0        # s: texture updates keep the track 'measured' at most this long after the last decode
+TEX_SIGMA_PX = 40.0     # px: texture centroid vs cube centre (median 33 px where decoded) - a weak measurement
 MIN_HILT_DEPTH = 0.40   # m: the hilt (in the fencer's hands) is never closer to the camera than this
 HAND_REACH = 1.20       # m: ... nor further than this from where the base cube was last seen (within HAND_MAX_AGE)
 HAND_MAX_AGE = 20.0     # s
@@ -138,7 +141,7 @@ class SwordTrack:
 class Tracker:
     def __init__(self, model, cal, world='camera', world_save=None, q=200.0, max_err_px=4.0, contours=True,
                  undistort=None, undistort_detect=False, use_kalman=True, shaft_lines=False, rigid=False,
-                 noise='adaptive', blur=False, exposure_ms=None, roi=False):
+                 noise='adaptive', blur=False, exposure_ms=None, roi=False, texture=False):
         """undistort=ALPHA straightens the lens distortion in what is SHOWN/RECORDED (draw()); detection stays on the
         raw images, which decodes more tags (measured on a real session: 1093 raw vs 846-906 straightened, edge tags
         129 vs 26-36) - the distortion is already modelled in the pose maths. undistort_detect=True also detects on
@@ -170,6 +173,7 @@ class Tracker:
         # frames where the tags track and the velocity is known (median of L Z / (f |v|))
         self.blur = blur
         self.roi = roi
+        self.texture = texture          # undecoded cubes found by their black/white texture -> bearing updates
         self.roi_added = 0                          # tags found by ROI re-detection (total)
         self.last_roi = []                          # this frame's ROI windows, for drawing
         self.exposure_ms = exposure_ms
@@ -251,6 +255,9 @@ class Tracker:
                     line_used = self._shaft_line_update(tr, d1, d2, t)
                 if self.blur and rk.ok and t - max(tr.t_base, tr.t_tip) <= LINE_MAX_AGE:
                     self._blur_update(tr, d1, d2, t, measured=bool(pb or pt))
+                tex_used = 0
+                if self.texture and rk.ok and t - max(tr.t_base, tr.t_tip) <= TEX_MAX_AGE:
+                    tex_used = self._texture_update(tr, f1, f2, t, base=not pb, tip=not pt)
                 rk.predict(t)
                 st = rk.state(t)
                 p1 = v1 = p2 = v2 = None
@@ -263,9 +270,10 @@ class Tracker:
                 if p1 is None:
                     source = 'lost'
                 elif pb or pt:
-                    source = (pb or pt).mode + ('+line' if line_used else '')
+                    source = (pb or pt).mode + ('+line' if line_used else '') + ('+tex' if tex_used else '')
                 else:
-                    source = ('line' if line_used else 'predicted') if not stale else ('ghost' if ghost_age is not None else 'lost')
+                    source = (('line' if line_used else 'tex' if tex_used else 'predicted') if not stale else
+                              ('ghost' if ghost_age is not None else 'lost'))
             else:
                 spine = None
                 m1 = m2 = None                                   # this frame's measured points (world), for Kalman-off
@@ -352,7 +360,7 @@ class Tracker:
     def flags(self):
         """Every pose-source / filter switch, as sent in each message (head.flags) - for benchmarking."""
         return {'kalman': self.use_kalman, 'rigid': self.rigid, 'noise': self.noise, 'contours': self.contours,
-                'shaft_lines': self.shaft_lines, 'blur': self.blur, 'roi': self.roi,
+                'shaft_lines': self.shaft_lines, 'blur': self.blur, 'roi': self.roi, 'texture': self.texture,
                 'exposure_ms': self.exposure_ms if self.exposure_ms else
                 (None if self.exposure_est_ms is None else round(self.exposure_est_ms, 2))}
 
@@ -560,6 +568,41 @@ class Tracker:
         sth = float(np.clip(ROT_K[fam] * spx * Z / (f * span), np.radians(0.3), np.radians(20)))
         return {'R': R, 'sig_p': float(np.sqrt(np.trace(R) / 3)), 'sig_th': sth, 'sig_lat': lat, 'sig_depth': dep,
                 'los': los, 'family': fam}
+
+    def _texture_update(self, tr, f1, f2, t, base=True, tip=True):
+        """Undecoded cubes, found by their black-and-white texture near the prediction (shinai/texture.py), as
+        single-eye bearing updates of the rigid filter (each eye separately: stereo triangulation of two texture
+        centroids is useless - 1 px of disagreement is ~4 cm of depth at 1.5 m with this baseline). They keep the
+        track fresh for at most TEX_EXTEND s after the last decoded cube, so texture alone never tracks for long.
+        Returns the number of updates used."""
+        from .texture import find_texture
+        rk = tr.rkf
+        Wi = np.linalg.inv(self.world.T)                     # world -> camera 1
+        cams = [(f1, Wi, 0)]
+        if f2 is not None and self.cal.stereo:
+            cams.append((f2, self.cal.T21 @ Wi, 1))
+        fresh = t - max(tr.t_base, tr.t_tip) <= TEX_EXTEND
+        used = 0
+        for which, want, t_c in (('base', base, np.zeros(3)), ('tip', tip, tr.sword.T_base_tip[:3, 3])):
+            if not want:
+                continue
+            for img, Tcw, eye in cams:
+                rk.predict(t)
+                Xw = rk.p + rk.R @ t_c
+                Xc = Tcw[:3, :3] @ Xw + Tcw[:3, 3]
+                if Xc[2] < 0.15:
+                    continue
+                K, D = self.cal.K[eye], self.cal.D[eye]
+                uv = cv2.projectPoints(Xc.reshape(1, 3), np.zeros(3), np.zeros(3), K, D)[0].reshape(2)
+                size_px = K[0, 0] * (0.060 if which == 'base' else 0.043) / Xc[2]
+                c = find_texture(img, uv, size_px)
+                if c is None:
+                    continue
+                xn = cv2.undistortPoints(c.reshape(1, 1, 2), K, D).reshape(2)
+                if rk.update_bearing(xn, Tcw, t_c, TEX_SIGMA_PX / K[0, 0], t, fresh=fresh):
+                    used += 1
+                    tr.meas.append({'k': 'texture', 'cube': which, 'eye': eye, 'uv': [round(float(v), 1) for v in c]})
+        return used
 
     def _unmirror_tip(self, tr, pt, d1, d2, t):
         """Only the tip cube seen, by one eye, on one face (blade pointing at the camera: Langort, Pflug, Ochs):

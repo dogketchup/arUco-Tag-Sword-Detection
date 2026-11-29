@@ -122,6 +122,34 @@ def find_blob(gray, uv, S, size_px, max_half=300, loose=False):
     return best
 
 
+def find_texture(gray, sat, uv, size_px, max_half=300, max_sat=70):
+    """Black-and-white CHECKER texture near uv: tags are achromatic AND full of strong corners (code cells meet in two
+    directions); walls / ceilings are achromatic but smooth, clothes and furniture are textured but weaker or coloured.
+    Score = density of strong min-eigenvalue corners on low-saturation pixels, over a cube-sized box; the peak
+    within the search radius is the candidate. -> (centre, score, distance) or None."""
+    radius = max(1.5 * size_px, 50.0)
+    half = int(min(max_half, radius + size_px))
+    x0, y0 = int(uv[0]) - half, int(uv[1]) - half
+    h, w = gray.shape
+    xa, ya, xb, yb = max(0, x0), max(0, y0), min(w, x0 + 2 * half), min(h, y0 + 2 * half)
+    if xb - xa < 12 or yb - ya < 12:
+        return None
+    win = gray[ya:yb, xa:xb].astype(np.float32)
+    ev = cv2.cornerMinEigenVal(win, blockSize=3, ksize=3)
+    strong = (ev > max(0.02 * 255 ** 2 / 100, np.percentile(ev, 99) * 0.25)) & (sat[ya:yb, xa:xb] < max_sat)
+    k = max(5, int(size_px) | 1)
+    dens = cv2.boxFilter(strong.astype(np.float32), -1, (k, k))
+    lo, hi = np.percentile(dens, 50), dens.max()
+    if hi < 0.06:                                                    # < 6% of a cube-sized box are tag corners
+        return None
+    yy, xx = np.unravel_index(np.argmax(dens), dens.shape)
+    c = np.array([xx + xa, yy + ya], float)
+    d = float(np.linalg.norm(c - uv))
+    if d > radius or hi < 3 * max(lo, 1e-3):
+        return None
+    return (c, float(hi), d)
+
+
 def triangulate(cal, u1, u2):
     p1 = cv2.undistortPoints(u1.reshape(1, 1, 2), cal.K[0], cal.D[0]).reshape(2)
     p2 = cv2.undistortPoints(u2.reshape(1, 1, 2), cal.K[1], cal.D[1]).reshape(2)
@@ -139,6 +167,8 @@ def main():
     ap.add_argument('--max-age', type=float, default=2.0, help='s since the last measurement to still predict')
     ap.add_argument('--truth-window', type=float, default=0.35, help='s to the next decode, for undecoded frames')
     ap.add_argument('--crops', type=int, default=12)
+    ap.add_argument('--detector', choices=['blob', 'texture'], default='texture',
+                    help='blob: bright cube-sized region; texture: achromatic black/white corner density')
     a = ap.parse_args()
     sess = a.session.rstrip('/')
     meta = json.load(open(os.path.join(sess, 'meta.json')))
@@ -150,7 +180,7 @@ def main():
     tr = Tracker(model, cal, world='camera', rigid=True, roi=True, shaft_lines=True)
     raw = next(p for p in (os.path.join(sess, 'raw.avi'), os.path.join(sess, 'raw.mp4')) if os.path.exists(p))
     src = Source(f'video:{raw},sbs')
-    out = os.path.join(ROOT, 'export', 'blob_experiment', os.path.basename(sess))
+    out = os.path.join(ROOT, 'export', 'blob_experiment', f'{os.path.basename(sess)}_{a.detector}')
     os.makedirs(out, exist_ok=True)
     dec_err2, dec_err3, und, crops = [], [], [], 0
     stats = {'decoded': 0, 'decoded_blob_both': 0, 'undecoded_predicted': 0, 'undecoded_blob_one': 0,
@@ -165,6 +195,7 @@ def main():
         preds = {track.sword.name: predict(tr, track, t, a.max_age) for track in tr.tracks}
         tr.process(f1, f2, t)
         g = [cv2.cvtColor(f1, cv2.COLOR_BGR2GRAY), cv2.cvtColor(f2, cv2.COLOR_BGR2GRAY)]
+        sats = [cv2.cvtColor(f, cv2.COLOR_BGR2HSV)[:, :, 1] for f in (f1, f2)] if a.detector == 'texture' else None
         for track in tr.tracks:
             sw = track.sword.name
             for cube in ('base', 'tip'):
@@ -184,7 +215,8 @@ def main():
                         continue
                     S = img_sigma(cal, Xp, C, eye)
                     size_px = cal.K[eye][0, 0] * CUBE_M[cube] / max(to_eye(cal, Xp, eye)[2], 0.1)
-                    found.append(find_blob(g[eye], uv, S, size_px))
+                    found.append(find_texture(g[eye], sats[eye], uv, size_px) if a.detector == 'texture'
+                                 else find_blob(g[eye], uv, S, size_px))
                 both = found[0] is not None and found[1] is not None
                 Xb = triangulate(cal, found[0][0], found[1][0]) if both else None
                 if dec:
@@ -227,7 +259,7 @@ def main():
             nxt.append(float(np.linalg.norm(Xb - ts[0][1])) * 1000)
     q = lambda v: None if not v else {'n': len(v), 'median': round(float(np.median(v)), 1),     # noqa: E731
                                       'p90': round(float(np.percentile(v, 90)), 1)}
-    res = {'session': os.path.basename(sess), 'frames': k, 'counts': stats,
+    res = {'session': os.path.basename(sess), 'detector': a.detector, 'frames': k, 'counts': stats,
            'decoded_blob_error_px': q(dec_err2), 'decoded_blob_error_3d_mm': q(dec_err3),
            'undecoded_blob_vs_next_decode_mm': q(nxt),
            'note': 'undecoded error includes the motion until the next decode (<= truth_window s)'}

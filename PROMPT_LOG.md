@@ -2057,3 +2057,19 @@ Mid-turn:
 - Next steps offered:
   - retroreflective tape + a light at the camera, then re-run this experiment on a `record-fast` take;
   - calibrate the filter covariance (17x inflation) to shrink ROI windows and speed up tracking.
+
+## Prompt 89 — 2026-11-29
+> could only the white and b;lack hue of the markers be detected and treated as canidate sections?
+
+**Summary of what was done:**
+- New texture detector (`shinai/texture.py`, also in `blob_experiment.py --detector texture`): achromatic (HSV sat < 70) strong min-eigenvalue corners, density over a cube-sized box, peak within max(1.5 cube, 50 px) of the prediction.
+- Experiment vs the brightness blob:
+  - decoded-frame 2-D error median 32–33 px (was 156–196);
+  - stereo 3-D still useless (94 mm–1.4 m: centroid mismatch x 6 cm baseline).
+- As a single-eye cue in gap frames: closer than the coasting prediction in 64% of frames (lab, median 46 vs 73 px) but 41% (living room, 27 vs 31). n = 55 / 63.
+- Built in, opt-in:
+  - `RigidBodyKF.update_bearing` (normalised-image bearing, projection Jacobian with lever arm, chi2(2) 99.9% gate, `fresh=` flag); CHI2_2 added;
+  - `Tracker(texture=True)` / `--texture`: per eye, for undecoded cubes <= 2 s after a decode, sigma 40 px. It counts as measured at most 1 s after the last decode. Source `tex` / `+tex`; `head.flags.texture`.
+  - Bench config `rigid+lines+roi+tex`.
+- `tests/test_texture.py` (numerical Jacobian, sideways pull, gate, staleness).
+- Smoke test on 171339: sword_2 kept by texture in 48/250 frames. Benchmark run started.
