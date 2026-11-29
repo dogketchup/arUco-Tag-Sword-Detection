@@ -1,0 +1,11 @@
+.git
+.venv
+cpp/build
+data
+calibration/stereo_frames
+calibration/annotated
+**/__pycache__
+*.stl
+*.3mf
+*.glb
+MeshCalibrate

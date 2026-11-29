@@ -1,0 +1,39 @@
+{
+ "format": "meshcalibrate-calibration/1",
+ "camera": "iPhone 15 Pro (self-calibrated from the sword_2 base cube)",
+ "image_size": [
+  1080,
+  1920
+ ],
+ "K": [
+  [
+   926.318779,
+   0.0,
+   539.961775
+  ],
+  [
+   0.0,
+   926.318779,
+   954.551999
+  ],
+  [
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "dist": [
+  0.0064107,
+  0.0067493,
+  0.0,
+  0.0,
+  0.0
+ ],
+ "rms_px": 1.3451,
+ "views": 175,
+ "clips": [
+  "IMG_7601",
+  "IMG_7602",
+  "IMG_7606"
+ ]
+}

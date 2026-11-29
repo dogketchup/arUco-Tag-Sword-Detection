@@ -1,0 +1,10 @@
+# ROS 2 Jazzy: the UDP -> ROS 2 bridge (and in-process tracking with --ros2).
+FROM ros:jazzy-ros-base
+RUN apt-get update && apt-get install -y --no-install-recommends python3-numpy python3-opencv && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY shinai ./shinai
+COPY calibration ./calibration
+COPY ArucoPrintModels ./ArucoPrintModels
+COPY ros2 ./ros2
+ENTRYPOINT ["/bin/bash", "-c", "source /opt/ros/jazzy/setup.bash && exec \"$@\"", "--"]
+CMD ["python3", "-m", "shinai.ros2_bridge", "--port", "5006"]

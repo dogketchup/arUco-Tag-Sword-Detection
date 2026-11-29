@@ -1,0 +1,15 @@
+# Placeholder for a locally-managed tunnel (alternative to the token-based one in docker-compose.yaml).
+#   cloudflared tunnel login
+#   cloudflared tunnel create shinai
+#   cloudflared tunnel route dns shinai shinai.example.com
+#   cloudflared tunnel --config cloudflare/config.yml run shinai
+tunnel: REPLACE-WITH-TUNNEL-UUID
+credentials-file: /home/USER/.cloudflared/REPLACE-WITH-TUNNEL-UUID.json
+
+ingress:
+  - hostname: shinai.example.com          # REPLACE
+    service: http://localhost:8080
+    originRequest:
+      noTLSVerify: false
+      disableChunkedEncoding: true        # keep the MJPEG + Server-Sent-Events streams flowing
+  - service: http_status:404

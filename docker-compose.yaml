@@ -1,0 +1,61 @@
+# docker compose up tracker                     Python tracker + web UI on http://localhost:8080 (UDP -> host:5005)
+# docker compose --profile cpp up tracker-cpp   C++ tracker instead (UDP only)
+# docker compose --profile tunnel up            + Cloudflare tunnel (set CLOUDFLARE_TUNNEL_TOKEN in .env first)
+# docker compose --profile ros2 up ros2-bridge  ROS 2 Jazzy bridge (UDP 5006 -> /shinai/* topics, TF)
+#
+# Host networking: the UDP stream reaches the MuJoCo viewer on the host at 127.0.0.1:5005 and the
+# web UI is on the host's port 8080. The stereo camera is /dev/video2 (change CAMERA_DEVICE in .env).
+services:
+  tracker:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    network_mode: host
+    devices:
+      - "${CAMERA_DEVICE:-/dev/video2}:/dev/video2"
+    group_add: [video]
+    volumes:
+      - ./calibration:/app/calibration          # stereo.json + world.json (world.json is written here)
+      - ./data:/app/data                        # SVM CSVs + judge episodes
+      - ./shinai/config:/app/shinai/config:ro   # sword geometry
+    command: ["--source", "sbs:2", "--size", "3200x1200", "--web", "8080", "--udp", "127.0.0.1:5005",
+              "--data-dir", "/app/data", "--world", "auto"]
+    restart: unless-stopped
+
+  tracker-cpp:
+    profiles: [cpp]
+    build: { context: ., dockerfile: docker/Dockerfile.cpp }
+    network_mode: host
+    devices:
+      - "${CAMERA_DEVICE:-/dev/video2}:/dev/video2"
+    group_add: [video]
+    volumes:
+      - ./calibration:/app/calibration
+    restart: unless-stopped
+
+  # ROS 2 Jazzy bridge: UDP sword stream (port 5006) -> TF, /shinai/markers, /shinai/<sword|my_sword|their_sword>/*,
+  # /shinai/tag_points. Start the tracker with --udp 127.0.0.1:5005,127.0.0.1:5006 (viewer + bridge).
+  # RViz on the host:  rviz2 -d ros2/shinai.rviz   (same ROS_DOMAIN_ID, host networking)
+  ros2-bridge:
+    profiles: [ros2]
+    build: { context: ., dockerfile: docker/Dockerfile.ros2 }
+    network_mode: host
+    ipc: host
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+    volumes:
+      - ./shinai/config:/app/shinai/config:ro
+    command: ["python3", "-m", "shinai.ros2_bridge", "--port", "5006"]
+    restart: unless-stopped
+
+  # Placeholder Cloudflare Tunnel exposing the web UI. Create a tunnel in the Cloudflare Zero Trust
+  # dashboard (Networks -> Tunnels), point its public hostname at http://localhost:8080, and put the
+  # token in .env as CLOUDFLARE_TUNNEL_TOKEN. Protect it with Cloudflare Access: the page has judge
+  # and recording controls and no login of its own. See cloudflare/README.md.
+  cloudflared:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2024.12.2
+    network_mode: host
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}     # empty = cloudflared exits asking for a token
+    depends_on: [tracker]
+    restart: unless-stopped

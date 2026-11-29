@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""Record the stereo camera to video (for sword turnarounds, replays and offline tracking).
+
+    python capture/record.py                         # preview; R starts/stops a take, Q quits
+    python capture/record.py --name sword1_turnaround --duration 40      # starts recording at once, stops after 40 s
+    python capture/record.py --raw --name take1 --duration 30            # ffmpeg only (video.mkv): no preview, no Python
+    python capture/record.py --raw --size auto --fps 125 --name fast     # the largest mode that does 125 fps (make record-fast)
+
+Each take is written to recordings/<name>_<time>/:
+    video.avi     side-by-side stereo (left | right): the camera's own MJPEG frames, copied without re-encoding
+    frames.csv    frame index, capture time (unix s), tag ids seen in each eye (preview mode)
+    meta.json     device, size, fps, calibration used, plate coverage summary
+
+Preview mode detects tags in the background and shows a COVERAGE panel: for every sword, which plates
+have been seen and which neighbouring plates were seen in the same frame. The assembly solve needs each
+plate seen together with its neighbours, so turn the sword slowly until every pair is ticked.
+
+Replay any take through the tracker:
+    python -m shinai track --source "video:recordings/<take>/video.avi,sbs" --show
+"""
+import argparse
+import csv
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+sys.path.insert(0, ROOT)
+from shinai.model import Model  # noqa: E402
+from shinai.pose import make_detector  # noqa: E402
+
+
+class Coverage:
+    """Which plates (faces) of each cube were seen, and which pairs were seen in the same frame."""
+
+    def __init__(self, model):
+        self.plate_of = {}          # tag id -> (cube name, face label)
+        self.cubes = []
+        for s in model.swords:
+            for cube_name, cube in (('base', s.base), ('tip', s.tip)):
+                faces = []
+                for tid in sorted(cube.ids):
+                    f = s.tag_files.get(tid, '?')
+                    label = os.path.basename(os.path.dirname(f))
+                    self.plate_of[tid] = (f'{s.name}/{cube_name}', label)
+                    if label not in faces:
+                        faces.append(label)
+                self.cubes.append((f'{s.name}/{cube_name}', faces))
+        self.seen = {}               # (cube, face) -> frames
+        self.pairs = {}              # (cube, faceA, faceB) -> frames
+        self.both_cubes = {}         # sword -> frames with base AND tip seen
+        self.lock = threading.Lock()
+
+    def add(self, ids):
+        per = {}
+        for i in ids:
+            if i in self.plate_of:
+                c, f = self.plate_of[i]
+                per.setdefault(c, set()).add(f)
+        with self.lock:
+            for c, fs in per.items():
+                for f in fs:
+                    self.seen[(c, f)] = self.seen.get((c, f), 0) + 1
+                fs = sorted(fs)
+                for a in range(len(fs)):
+                    for b in range(a + 1, len(fs)):
+                        k = (c, fs[a], fs[b])
+                        self.pairs[k] = self.pairs.get(k, 0) + 1
+            for c in per:
+                sw, part = c.split('/')
+                if part == 'base' and f'{sw}/tip' in per:
+                    self.both_cubes[sw] = self.both_cubes.get(sw, 0) + 1
+
+    def lines(self):
+        out = []
+        with self.lock:
+            for cube, faces in self.cubes:
+                marks = ' '.join(f"{f.split('_')[1] if '_' in f else f}:{'#' if self.seen.get((cube, f), 0) >= 5 else ('+' if self.seen.get((cube, f)) else '.')}"
+                                 for f in faces)
+                n = len(faces)
+                side = [(faces[k], faces[(k + 1) % 4]) for k in range(4)] if n >= 4 else []
+                got = sum(1 for a, b in side if self.pairs.get((cube, *sorted((a, b))), 0) >= 3)
+                out.append(f'{cube:14s} plates {marks}   neighbour pairs {got}/{len(side)}')
+            for sw, n in self.both_cubes.items():
+                out.append(f'{sw}: base+tip in same frame x{n}')
+        return out
+
+    def summary(self):
+        with self.lock:
+            return {'plates_seen_frames': {f'{c}:{f}': n for (c, f), n in self.seen.items()},
+                    'pairs_seen_frames': {f'{c}:{a}+{b}': n for (c, a, b), n in self.pairs.items()},
+                    'base_and_tip_frames': dict(self.both_cubes)}
+
+
+class Recorder:
+    """Writes the camera's own MJPEG frames into video.avi without re-encoding (ffmpeg -c:v copy),
+    so the take keeps the full 60 fps and the original image quality. Without ffmpeg it decodes and
+    re-encodes with OpenCV (slower: ~30-40 fps at 3200x1200)."""
+
+    def __init__(self, out_root, name, size, fps, calib, device):
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        self.dir = os.path.join(out_root, f'{name}_{stamp}' if name else stamp)
+        os.makedirs(self.dir, exist_ok=True)
+        self.size, self.fps = size, fps
+        path = os.path.join(self.dir, 'video.avi')
+        self.ff = None
+        self.writer = None
+        if shutil.which('ffmpeg'):
+            self.ff = subprocess.Popen(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'mjpeg', '-framerate', str(fps),
+                                        '-i', '-', '-c:v', 'copy', path], stdin=subprocess.PIPE)
+        else:
+            self.writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), fps, size)
+            self.writer.set(cv2.VIDEOWRITER_PROP_QUALITY, 95)
+        self.q = queue.Queue(maxsize=600)        # ~10 s of buffer at 60 fps (~300 kB per frame)
+        self.rows = []
+        self.n = 0
+        self.dropped = 0
+        self.t0 = time.time()
+        self.meta = {'device': device, 'size': list(size), 'fps_requested': fps, 'calibration': calib,
+                     'writer': 'ffmpeg -c:v copy (camera MJPEG, no re-encode)' if self.ff else 'opencv MJPG re-encode',
+                     'layout': 'side-by-side: left half = camera 1, right half = camera 2', 'started': time.strftime('%Y-%m-%d %H:%M:%S')}
+        self.th = threading.Thread(target=self._loop, daemon=True)
+        self.th.start()
+
+    def _loop(self):
+        while True:
+            jpg = self.q.get()
+            if jpg is None:
+                return
+            if self.ff:
+                self.ff.stdin.write(jpg.tobytes())
+            else:
+                self.writer.write(cv2.imdecode(jpg, cv2.IMREAD_COLOR))
+
+    def add(self, jpg, t):
+        try:
+            self.q.put_nowait(jpg)
+            self.rows.append([self.n, f'{t:.6f}'])
+            self.n += 1
+        except queue.Full:
+            self.dropped += 1
+
+    def close(self, coverage=None, dets=None):
+        self.q.put(None)
+        self.th.join()
+        if self.ff:
+            self.ff.stdin.close()
+            self.ff.wait()
+        else:
+            self.writer.release()
+        ts = [float(r[1]) for r in self.rows]
+        dur = ts[-1] - ts[0] if len(ts) > 1 else 0.0
+        with open(os.path.join(self.dir, 'frames.csv'), 'w', newline='') as fh:
+            w = csv.writer(fh)
+            w.writerow(['frame', 't_unix', 'left_ids', 'right_ids'])
+            for r in self.rows:
+                d = (dets or {}).get(r[0], ('', ''))
+                w.writerow(r + list(d))
+        self.meta.update({'frames': self.n, 'dropped_by_recorder': self.dropped, 'duration_s': round(dur, 2),
+                          'fps_recorded': round((self.n - 1) / dur, 2) if dur > 0 else 0})
+        if coverage:
+            self.meta['coverage'] = coverage.summary()
+        with open(os.path.join(self.dir, 'meta.json'), 'w') as fh:
+            json.dump(self.meta, fh, indent=1)
+        return self.dir
+
+
+def mjpeg_modes(device):
+    """[(w, h, [fps, ...])] of the camera's MJPEG modes (v4l2-ctl --list-formats-ext)."""
+    try:
+        out = subprocess.run(['v4l2-ctl', '-d', f'/dev/video{device}', '--list-formats-ext'], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    modes, fmt, cur = [], None, None
+    for line in out.splitlines():
+        s = line.strip()
+        if s.startswith('[') and "'" in s:
+            fmt = s.split("'")[1]
+        elif s.startswith('Size:') and fmt == 'MJPG':
+            w, h = (int(v) for v in s.split()[-1].split('x'))
+            cur = (w, h, [])
+            modes.append(cur)
+        elif s.startswith('Interval:') and fmt == 'MJPG' and cur is not None and '(' in s:
+            cur[2].append(float(s.split('(')[1].split()[0]))
+    return modes
+
+
+def pick_mode(device, fps):
+    """The largest MJPEG size that runs at >= fps (else the fastest mode, with a warning). -> ((w, h), fps)"""
+    modes = mjpeg_modes(device)
+    if not modes:
+        sys.exit(f'cannot list the modes of /dev/video{device} (v4l2-ctl missing, or camera busy/unplugged); '
+                 'pass --size WxH')
+    for w, h, rates in modes:
+        print(f'  mode {w}x{h}: {", ".join(f"{r:g}" for r in sorted(rates, reverse=True))} fps')
+    ok = [(w * h, (w, h), max(r for r in rates if r >= fps - 0.5))
+          for w, h, rates in modes if any(r >= fps - 0.5 for r in rates)]
+    if ok:
+        _, size, rate = max(ok)
+        return size, rate
+    w, h, rates = max(modes, key=lambda m: max(m[2] or [0]))
+    print(f'WARNING: no mode reaches {fps} fps; fastest is {w}x{h} at {max(rates):g} fps')
+    return (w, h), max(rates)
+
+
+def record_raw(a, size):
+    """ffmpeg stream copy of the camera's MJPEG: exact frames, no re-encoding, no preview, no detection or
+    annotation - for annotating / tracking later. Every frame is stamped with its capture (wall clock) time; after
+    the take frames.csv (frame, t) is written from those stamps, which the tracker's video source uses."""
+    if not shutil.which('ffmpeg'):
+        sys.exit('ffmpeg not found (sudo apt install ffmpeg) - or drop --raw')
+    stamp = time.strftime('%Y%m%d_%H%M%S')
+    d = os.path.join(a.out, f'{a.name}_{stamp}' if a.name else stamp)
+    os.makedirs(d, exist_ok=True)
+    video = os.path.join(d, 'video.mkv')
+    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'warning', '-f', 'v4l2', '-input_format', 'mjpeg',
+           '-video_size', f'{size[0]}x{size[1]}', '-framerate', f'{a.fps:g}', '-use_wallclock_as_timestamps', '1',
+           '-thread_queue_size', '1024', '-i', f'/dev/video{a.device}',
+           '-c:v', 'copy'] + (['-t', str(a.duration)] if a.duration else []) + [video]
+    print('recording (Ctrl+C to stop):', ' '.join(cmd))
+    t0 = time.time()
+    try:
+        subprocess.run(cmd, check=False)
+    except KeyboardInterrupt:
+        pass
+    stamps = []
+    if os.path.exists(video) and shutil.which('ffprobe'):
+        out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time',
+                              '-of', 'csv=p=0', video], capture_output=True, text=True).stdout
+        stamps = [float(x) for x in out.split() if x.strip() not in ('', 'N/A')]
+    if stamps:
+        base = stamps[0] if stamps[0] < 1e8 else 0.0          # wall clock stamps are unix times; else relative
+        with open(os.path.join(d, 'frames.csv'), 'w', newline='') as fh:
+            w = csv.writer(fh)
+            w.writerow(['frame', 't'])
+            for k, s in enumerate(stamps):
+                w.writerow([k, f'{s - base + (t0 if base else 0.0):.6f}'])
+    dt = np.diff(stamps) if len(stamps) > 1 else np.array([])
+    fps_meas = round(float(1 / np.median(dt)), 2) if len(dt) else None
+    meta = {'device': a.device, 'size': list(size), 'fps_requested': a.fps, 'fps_measured': fps_meas,
+            'frames': len(stamps), 'max_gap_ms': round(float(dt.max()) * 1000, 1) if len(dt) else None,
+            'calibration': a.calib, 'mode': 'ffmpeg -c:v copy (raw MJPEG, no detection / inference / annotation)',
+            'layout': 'side-by-side: left half = camera 1, right half = camera 2', 'duration_s': round(time.time() - t0, 2)}
+    with open(os.path.join(d, 'meta.json'), 'w') as fh:
+        json.dump(meta, fh, indent=1)
+    print(f'wrote {d}: {len(stamps)} frames, measured {fps_meas} fps (requested {a.fps:g}), '
+          f'longest gap {meta["max_gap_ms"]} ms')
+    if list(size) != [3200, 1200]:
+        print(f'note: {size[0]}x{size[1]} is not the calibrated size (3200x1200) - tracking this take later needs a '
+              f'calibration at this size (make calibrate SIZE={size[0]}x{size[1]})')
+
+
+
+def _resolve_device(arg):
+    import sys as _sys
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _root not in _sys.path:
+        _sys.path.insert(0, _root)
+    from shinai.camera import resolve_device
+    return resolve_device(str(arg), 'sbs')
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--device', default='auto')
+    ap.add_argument('--size', default='3200x1200', help="full side-by-side frame size (match the calibration); 'auto' = "
+                    'the largest MJPEG mode that runs at --fps')
+    ap.add_argument('--fps', type=float, default=60)
+    ap.add_argument('--out', default=os.path.join(ROOT, 'recordings'))
+    ap.add_argument('--name', default='', help='take name, e.g. sword1_turnaround')
+    ap.add_argument('--duration', type=float, default=0, help='seconds; with it the take starts at once (no keypress)')
+    ap.add_argument('--calib', default='calibration/stereo.json', help='recorded in meta.json for later processing')
+    ap.add_argument('--raw', action='store_true', help='ffmpeg stream copy (no preview, no re-encode)')
+    ap.add_argument('--no-detect', action='store_true', help='preview without tag detection')
+    ap.add_argument('--headless', action='store_true', help='no window (use with --duration)')
+    a = ap.parse_args()
+    a.device = _resolve_device(a.device)             # 'auto' = the 3D USB Camera by USB id, or N, or vid:pid
+    if a.size == 'auto':
+        size, rate = pick_mode(a.device, a.fps)
+        a.fps = rate
+        print(f'using {size[0]}x{size[1]} at {rate:g} fps')
+    else:
+        size = tuple(int(v) for v in a.size.lower().split('x'))
+    if a.raw:
+        return record_raw(a, size)
+
+    cap = cv2.VideoCapture(a.device, cv2.CAP_V4L2)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+    cap.set(cv2.CAP_PROP_FPS, a.fps)
+    cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)       # hand back the camera's JPEG bytes: decode only what we look at
+    if not cap.isOpened():
+        sys.exit(f'cannot open /dev/video{a.device}')
+    got = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))  # noqa: E501
+    if got != size:
+        print(f'warning: camera gives {got[0]}x{got[1]}, asked for {size[0]}x{size[1]}')
+        size = got
+
+    model = Model()
+    cov = Coverage(model)
+    detect = make_detector(model.dictionary)
+    latest = {'frame': None, 'n': -1}
+    result = {'ids': ([], []), 'corners': ({}, {}), 'n': -1}
+    det_log = {}
+    stop = threading.Event()
+
+    def detector_loop():                       # full-resolution detection on the newest frame, as fast as it can
+        last = -1
+        while not stop.is_set():
+            jpg, n = latest['frame'], latest['n']
+            if jpg is None or n == last:
+                time.sleep(0.003)
+                continue
+            last = n
+            f = cv2.imdecode(jpg.reshape(-1), cv2.IMREAD_COLOR)
+            if f is None:
+                continue
+            w = f.shape[1] // 2
+            d1, d2 = detect(f[:, :w]), detect(f[:, w:])
+            result.update(ids=(sorted(d1), sorted(d2)), corners=(d1, d2), n=n)
+            cov.add(set(d1) | set(d2))
+            if rec[0]:
+                det_log[n - rec_start[0]] = (' '.join(map(str, sorted(d1))), ' '.join(map(str, sorted(d2))))
+
+    rec = [None]
+    rec_start = [0]
+    det_thread = None
+    if not a.no_detect:
+        det_thread = threading.Thread(target=detector_loop, daemon=True)
+        det_thread.start()
+
+    # clickable buttons in the window's top bar: (x0, x1) in preview pixels, set while drawing
+    WIN = 'record - click REC or press R, Q quits'
+    buttons = {}
+    action = []
+
+    def on_mouse(ev, x, y, flags, param):
+        if ev == cv2.EVENT_LBUTTONDOWN and y < 34:
+            for name, (x0, x1) in buttons.items():
+                if x0 <= x <= x1:
+                    action.append(name)
+
+    def start_take():
+        rec[0] = Recorder(a.out, a.name, size, a.fps, a.calib, a.device)
+        rec_start[0] = n_frame + 1
+        det_log.clear()
+        print(f'REC -> {rec[0].dir}')
+
+    def stop_take():
+        d = rec[0].close(cov, det_log)
+        print(f'saved {rec[0].n} frames ({rec[0].meta["fps_recorded"]} fps, {rec[0].dropped} dropped) -> {d}')
+        rec[0] = None
+
+    n_frame = -1
+    t_start = time.time()
+    fps_t, fps_n, fps = time.time(), 0, 0.0
+    if a.duration:
+        start_take()
+    print('Preview window: click REC (or press R in the window) to start/stop a take, QUIT (or Q) to exit'
+          if not a.headless else f'recording {a.duration} s headless')
+    if not a.headless:
+        cv2.namedWindow(WIN, cv2.WINDOW_AUTOSIZE)
+        cv2.setMouseCallback(WIN, on_mouse)
+    try:
+        while True:
+            ok, jpg = cap.read()
+            if not ok:
+                print('camera read failed')
+                break
+            jpg = jpg.reshape(-1)
+            t = time.time()
+            n_frame += 1
+            latest['frame'], latest['n'] = jpg, n_frame
+            if rec[0]:
+                rec[0].add(jpg, t)
+            fps_n += 1
+            if t - fps_t > 1:
+                fps, fps_n, fps_t = fps_n / (t - fps_t), 0, t
+            if a.duration and rec[0] and t - rec[0].t0 >= a.duration:
+                stop_take()
+                break
+            if a.headless:
+                continue
+            # keys and clicks are handled on EVERY frame; the image is only redrawn on every other one
+            k = cv2.waitKey(1) & 0xFF
+            if k in (ord('r'), ord('R'), 32):
+                action.append('rec')
+            elif k in (ord('q'), ord('Q'), 27):
+                action.append('quit')
+            if 'quit' in action:
+                break
+            if 'rec' in action:
+                stop_take() if rec[0] else start_take()
+            action.clear()
+            if cv2.getWindowProperty(WIN, cv2.WND_PROP_VISIBLE) < 1 and n_frame > 30:   # window closed with [x]
+                break
+            if n_frame % 2:                     # preview at 30 Hz is plenty; keeps the 60 Hz capture loop free
+                continue
+            vis = cv2.imdecode(jpg, cv2.IMREAD_REDUCED_COLOR_2)       # half size: 1600x600 for 3200x1200
+            s = vis.shape[1] / size[0]
+            w = size[0] // 2
+            for eye, dd in enumerate(result['corners']):
+                for i, c in dd.items():
+                    p = ((c + [eye * w, 0]) * s).astype(np.int32)
+                    cv2.polylines(vis, [p], True, (0, 255, 0), 1)
+                    cv2.putText(vis, str(i), tuple(p[0]), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 255), 1)
+            bar = np.zeros((34, vis.shape[1], 3), np.uint8)
+            if rec[0]:
+                buttons['rec'] = (6, 150)
+                cv2.rectangle(bar, (6, 4), (150, 30), (40, 40, 200), -1)
+                cv2.rectangle(bar, (16, 11), (28, 23), (255, 255, 255), -1)
+                cv2.putText(bar, 'STOP', (38, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+                status = f'RECORDING  {t - rec[0].t0:5.1f} s  {rec[0].n} frames  -> {os.path.basename(rec[0].dir)}'
+                col = (60, 60, 255)
+            else:
+                buttons['rec'] = (6, 150)
+                cv2.rectangle(bar, (6, 4), (150, 30), (60, 140, 60), -1)
+                cv2.circle(bar, (22, 17), 7, (40, 40, 230), -1)
+                cv2.putText(bar, 'REC', (38, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+                status = 'not recording - click REC (or press R in this window)'
+                col = (0, 220, 255)
+            qx = vis.shape[1] - 96
+            buttons['quit'] = (qx, qx + 90)
+            cv2.rectangle(bar, (qx, 4), (qx + 90, 30), (70, 70, 70), -1)
+            cv2.putText(bar, 'QUIT', (qx + 18, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            cv2.putText(bar, f'{fps:4.1f} fps   {status}', (165, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
+            if rec[0]:
+                cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, vis.shape[0] - 1), (0, 0, 255), 4)   # red frame while recording
+            vis = np.vstack([bar, vis])
+            if not a.no_detect:
+                lines = cov.lines() + [f'left: {result["ids"][0]}', f'right: {result["ids"][1]}']
+                panel = np.zeros((18 * len(lines) + 10, vis.shape[1], 3), np.uint8)
+                for k, ln in enumerate(lines):
+                    cv2.putText(panel, ln, (8, 18 * (k + 1)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 220, 220), 1)
+                vis = np.vstack([vis, panel])
+            cv2.imshow(WIN, vis)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        if det_thread:
+            det_thread.join(timeout=3)       # never exit while the detector is inside OpenCV (that aborted with
+                                             # 'FATAL: exception not rethrown')
+        if rec[0]:
+            stop_take()
+        cap.release()
+        cv2.destroyAllWindows()
+    if not a.no_detect:
+        print('\ncoverage:')
+        for ln in cov.lines():
+            print('  ' + ln)
+    print(f'session {time.time() - t_start:.0f} s')
+
+
+if __name__ == '__main__':
+    main()

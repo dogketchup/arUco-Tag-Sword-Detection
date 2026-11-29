@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shinai Tracker Math</title>
+<link rel="stylesheet" href="/static/style.css">
+<script>
+  window.MathJax = { tex: { inlineMath: [['\\(', '\\)']], displayMath: [['\\[', '\\]']] } };
+</script>
+<script defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml.js"></script>
+<style>
+  article { max-width: 860px; margin: 0 auto; padding: 24px 20px 60px; }
+  article h1 { font-size: 28px; margin: 8px 0 4px; }
+  article h2 { font-size: 20px; margin: 40px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+  article h3 { font-size: 15px; margin: 22px 0 6px; }
+  article p, article li { font-size: 15px; line-height: 1.65; }
+  .lede { color: var(--muted); font-size: 16px; }
+  code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 13px; }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 13px; }
+  .box { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 14px; margin: 14px 0; }
+  .toc { columns: 2; font-size: 14px; }
+  .toc a { text-decoration: none; }
+  .mjx-chtml { overflow-x: auto; overflow-y: hidden; }
+  table.t { border-collapse: collapse; margin: 10px 0; }
+  table.t td, table.t th { border: 1px solid var(--line); padding: 4px 10px; }
+  @media (max-width: 700px) { .toc { columns: 1; } }
+</style>
+</head>
+<body>
+<header><h1>Shinai Tracker</h1><nav><a href="/">← live view</a></nav></header>
+<article>
+<h1>How the tracker works</h1>
+<p class="lede">This page goes from pixels to a stream of sword poses: how a camera projects the world,
+how a square marker yields a homography and a pose, how two cameras give depth, how all tags on a
+cube are fused into one rigid pose, and how a Kalman filter turns noisy poses into smooth positions and velocities.</p>
+
+<div class="box"><b>Pipeline.</b> camera → ArUco detection (id + 4 corners per tag) → per-body pose
+(stereo triangulation + Kabsch, refined by reprojection in both eyes) → world frame from the calibration rig →
+points 1 and 2 of each sword → Kalman filter → stream <code>(head, p1, p2, v1, v2)</code>.</div>
+
+<ol class="toc">
+  <li><a href="#pinhole">Pinhole camera and distortion</a></li>
+  <li><a href="#homography">Homography of a plane</a></li>
+  <li><a href="#aruco">ArUco detection</a></li>
+  <li><a href="#calib">Calibration (Zhang) with the MeshCalibrate rig</a></li>
+  <li><a href="#pnp">Pose from one camera: PnP and IPPE</a></li>
+  <li><a href="#stereo">Stereo: epipolar geometry and rectification</a></li>
+  <li><a href="#tri">Triangulation and depth</a></li>
+  <li><a href="#kabsch">Rigid fit: Kabsch</a></li>
+  <li><a href="#lm">Refinement in both eyes (Levenberg–Marquardt)</a></li>
+  <li><a href="#world">World frame from the rig</a></li>
+  <li><a href="#sword">The sword model and its two points</a></li>
+  <li><a href="#kalman">Kalman filter: position and velocity</a></li>
+  <li><a href="#interact">Blade–blade interaction</a></li>
+  <li><a href="#limits">Practical limits</a></li>
+</ol>
+
+<h2 id="pinhole">1. Pinhole camera and distortion</h2>
+<p>A point \(X_c = (x, y, z)\) in the camera frame (OpenCV: \(z\) forward, \(x\) right, \(y\) down) projects to
+normalised coordinates \((x/z, y/z)\) and then to pixels through the intrinsic matrix:</p>
+\[ \begin{pmatrix} u \\ v \\ 1 \end{pmatrix} \sim K \begin{pmatrix} x/z \\ y/z \\ 1 \end{pmatrix},\qquad
+   K = \begin{pmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{pmatrix}. \]
+<p>A point in another frame (the sword's, the rig's) first moves into the camera frame with a rigid transform
+\(X_c = R X + t\). The full map is \(\tilde u \sim K [R\,|\,t]\, \tilde X\).</p>
+<p>Real lenses bend rays. With \(r^2 = x_n^2 + y_n^2\) on normalised coordinates, the radial model used here is</p>
+\[ x_d = x_n (1 + k_1 r^2 + k_2 r^4),\qquad y_d = y_n (1 + k_1 r^2 + k_2 r^4). \]
+<p>The calibration fixes \(k_3\) and the tangential terms \(p_1, p_2\) at zero because webcam lenses have almost none,
+and freeing them lets the principal point wander.</p>
+
+<h2 id="homography">2. Homography of a plane</h2>
+<p>Every tag is flat. Put the tag's own frame on its face, \(Z = 0\). Then the third column of \(R\) drops out:</p>
+\[ \tilde u \sim K [r_1\ r_2\ r_3\ t] (X, Y, 0, 1)^T = \underbrace{K [r_1\ r_2\ t]}_{H} (X, Y, 1)^T . \]
+<p>So a plane and its image are related by a 3×3 <b>homography</b> \(H\) (8 degrees of freedom). Four point pairs
+(exactly the four corners of one tag) determine it by the direct linear transform: each pair gives two linear
+equations in the nine entries \(h\) of \(H\),</p>
+\[ \begin{pmatrix} X & Y & 1 & 0 & 0 & 0 & -uX & -uY & -u \\ 0 & 0 & 0 & X & Y & 1 & -vX & -vY & -v \end{pmatrix} h = 0, \]
+<p>and \(h\) is the singular vector of the stacked 8×9 matrix with the smallest singular value. Given \(K\),
+\(K^{-1}H = \lambda [r_1\ r_2\ t]\), which already gives a pose. PnP (§5) does this more robustly.</p>
+
+<h2 id="aruco">3. ArUco detection</h2>
+<ol>
+  <li><b>Adaptive threshold</b> of the grey image. The tag's black border becomes a closed contour.</li>
+  <li><b>Contours → quadrilaterals.</b> A Douglas–Peucker polygon fit keeps convex 4-gons of plausible size.</li>
+  <li><b>Remove perspective.</b> The homography from the quad to a canonical square (§2) warps the tag to a
+      fronto-parallel image. That image is sampled on a \((n+2)\times(n+2)\) grid: a border of black cells
+      around \(n\times n\) data bits.</li>
+  <li><b>Decode.</b> The bit matrix is compared with every dictionary entry in its four rotations, allowing a
+      small Hamming distance. The rotation that matches says which corner is the printed top-left, so the
+      corners come out in a fixed order: TL, TR, BR, BL.</li>
+  <li><b>Sub-pixel corners.</b> Each corner is refined to the saddle point of the image gradient
+      (<code>CORNER_REFINE_SUBPIX</code>). This matters because every later step is only as good as these corners.</li>
+</ol>
+<p>The tracker uses <code>DICT_ARUCO_ORIGINAL</code>. Swords use ids 1–9 (tip cubes) and 40–71 (base cubes).
+The calibration rigs use 80–103.</p>
+
+<h2 id="calib">4. Calibration (Zhang) with the MeshCalibrate rig</h2>
+<p>For each visible plane of the corner rig, the homography satisfies \(H = [h_1\ h_2\ h_3] = \lambda K [r_1\ r_2\ t]\).
+Because \(r_1 \perp r_2\) and \(|r_1| = |r_2|\), every plane gives two constraints on
+\(B = K^{-T}K^{-1}\):</p>
+\[ h_1^T B\, h_2 = 0, \qquad h_1^T B\, h_1 = h_2^T B\, h_2 . \]
+<p>The corner rig shows three planes per photo, so even one photo constrains \(K\). Then
+<code>cv2.calibrateCamera</code> minimises the total reprojection error over \(K\), distortion and every
+plane's pose. For the stereo pair, <code>cv2.stereoCalibrate</code> also solves the pose of camera 2 relative to
+camera 1, \(x_2 = R x_1 + T\), from markers seen by both cameras at the same moment.</p>
+<p>For the stereo pair on this rig the calibration gave a baseline of about 59 mm and a mean epipolar error
+of 0.23 px. Run <code>calibration/rig_pose.py</code> to repeat the check.</p>
+
+<h2 id="pnp">5. Pose from one camera: PnP and IPPE</h2>
+<p>Perspective-n-Point: given model points \(X_i\) and their pixels \(u_i\), find \(R, t\) minimising</p>
+\[ \sum_i \big\| u_i - \pi\!\left(K, d;\ R X_i + t\right) \big\|^2 . \]
+<p><b>One tag (four coplanar points):</b> IPPE (infinitesimal plane-based pose estimation) solves the plane
+pose from the homography's Jacobian analytically. It returns <i>two</i> solutions, because a small flat square
+seen nearly head-on looks the same tilted either way. The tracker keeps the one closer to the previous
+frame's rotation. <b>Several tags:</b> SQPnP finds the global minimum over all corners at once. Either way the
+result is refined by the same Levenberg–Marquardt loop as in §9.</p>
+<p>Mono depth comes only from the tag's apparent size: \(z \approx f s / s_{px}\). A 1-pixel corner error on a
+24 mm tag 1 m away (\(\approx 21\) px) is a ~5% depth error, about 5 cm. That is why the stereo path below matters.</p>
+
+<h2 id="stereo">6. Stereo: epipolar geometry and rectification</h2>
+<p>With camera 2 at \(x_2 = R x_1 + T\), a 3D point and the two camera centres span a plane. Its trace in each
+image is an <b>epipolar line</b>. In normalised coordinates</p>
+\[ \hat x_2^T E\, \hat x_1 = 0,\quad E = [T]_\times R; \qquad \text{in pixels}\quad \tilde u_2^T F\, \tilde u_1 = 0,\quad F = K_2^{-T} E K_1^{-1}. \]
+<p>The Sampson distance of matched corners from their epipolar lines measures how good the calibration is.
+<b>Rectification</b> (<code>cv2.stereoRectify</code>) rotates both cameras virtually by \(R_1, R_2\) so the epipolar
+lines become the same image rows. The new projection matrices are</p>
+\[ P_1 = \begin{pmatrix} f & 0 & c_x & 0\\ 0 & f & c_y & 0 \\ 0&0&1&0 \end{pmatrix},\qquad
+   P_2 = \begin{pmatrix} f & 0 & c_x & -f B\\ 0 & f & c_y & 0 \\ 0&0&1&0 \end{pmatrix}. \]
+
+<h2 id="tri">7. Triangulation and depth</h2>
+<p>After rectification a corner at \(u_L\) in the left image is at \(u_R = u_L - d\) in the right, on the same row.
+The <b>disparity</b> \(d\) gives depth directly:</p>
+\[ z = \frac{f B}{d}, \qquad \frac{\partial z}{\partial d} = -\frac{z^2}{f B}. \]
+<p>With \(f \approx 866\) px and \(B \approx 0.059\) m, at 1 m a 0.25 px disparity error is about 5 mm of depth.
+That is roughly 10× better than mono from the same corner, and it doesn't depend on the tag's size. The tracker
+triangulates every corner seen by both eyes with <code>cv2.triangulatePoints</code> (linear DLT on \(P_1, P_2\)),
+then rotates the result back from the rectified frame with \(x = R_1^T x_{rect}\).</p>
+
+<h2 id="kabsch">8. Rigid fit: Kabsch</h2>
+<p>The triangulated corners \(Y_i\) (camera frame) and the model corners \(X_i\) (body frame) are related by one
+rigid motion. Centre both sets, form the cross-covariance and take its SVD:</p>
+\[ H = \sum_i (X_i - \bar X)(Y_i - \bar Y)^T = U \Sigma V^T,\quad
+   R = V\,\mathrm{diag}(1, 1, \det(VU^T))\,U^T,\quad t = \bar Y - R \bar X . \]
+<p>The determinant term prevents a reflection. This is closed-form and needs no initial guess, so it can't
+fall into the wrong local minimum.</p>
+
+<h2 id="lm">9. Refinement in both eyes (Levenberg–Marquardt)</h2>
+<p>Triangulated depth is noisier than the image measurements themselves, so the Kabsch pose is only a start. The
+final pose minimises the reprojection error of every tag corner in <i>both</i> cameras, with camera 2 reached
+through the stereo extrinsics:</p>
+\[ \min_{\xi}\ \sum_{i \in \text{cam1}} \| u^{(1)}_i - \pi_1(T(\xi) X_i) \|^2 + \sum_{j \in \text{cam2}} \| u^{(2)}_j - \pi_2(T_{21}\,T(\xi) X_j) \|^2 , \]
+<p>where \(\xi = (\omega, t)\) is a rotation vector and a translation. Each LM step solves
+\((J^TJ + \lambda\,\mathrm{diag}(J^TJ))\,\delta = -J^T r\). Tags seen by only one eye still count. After it
+converges, any tag whose mean corner error exceeds 4 px is dropped as an outlier (a misread id, or a tag
+partly hidden by a hand) and the pose is solved again.</p>
+
+<h2 id="world">10. World frame from the rig</h2>
+<p>When a MeshCalibrate rig (Target 1 or 2) is visible, its pose \(T_{c\,r}\) gives the camera in the rig frame,
+\(T_{w c} = T_{c r}^{-1}\). The tracker averages 15 frames (median-gated translation, chordal mean of rotations
+\(R = \mathrm{proj}_{SO(3)}\sum R_k\)), locks the result and saves it to <code>calibration/world.json</code>.
+From then on every sword point is reported in that frame: origin at the rig's inner corner, \(z\) up. The rig can
+then be removed.</p>
+
+<h2 id="sword">11. The sword model and its two points</h2>
+<p>Each cube is one rigid body whose tag corners are known in the sword frame (<code>shinai/config/swords.json</code>).
+Face \(k\) of a cube has outward normal \(n_k = R_z(90^\circ k)\,\hat y\) and sits at distance \(a\) from the
+axis. A plate corner at printed position \((p_x, p_y)\) on a plate of side \(S\) maps to</p>
+\[ X = a\,n_k + (p_x - S/2)\,(\hat z \times n_k) + (p_y - S/2)\,\hat z . \]
+<p>Face 0 carries the smallest ids and defines \(+y\): the <b>false edge of a messer / the spine (mune) of a
+katana</b>. The stream's <code>spine</code> vector is this axis in the world frame. That fixes the roll of the
+blade, which the two points alone can't.</p>
+<ul>
+  <li><b>Point 1</b> = base cube centre = origin of the base body.</li>
+  <li><b>Point 2</b> = tip cube centre = origin of the tip body. If the tip cube is not seen, it is extrapolated
+      as \(T_{base}\,(0,0,L)\). If only the tip is seen, point 1 is \(T_{tip}\,(0,0,-L)\). An extrapolated point
+      gets a larger measurement noise (3 cm) because a 1° error over the 0.88 m shaft is 15 mm.</li>
+</ul>
+
+<h2 id="kalman">12. Kalman filter: position and velocity</h2>
+<p>Each point has state \(x = (p, v) \in \mathbb{R}^6\) with a constant-velocity model driven by white-noise
+acceleration of spectral density \(q\):</p>
+\[ F = \begin{pmatrix} I & \Delta t\, I \\ 0 & I \end{pmatrix},\qquad
+   Q = q \begin{pmatrix} \tfrac{\Delta t^3}{3} I & \tfrac{\Delta t^2}{2} I \\ \tfrac{\Delta t^2}{2} I & \Delta t\, I \end{pmatrix}. \]
+<p><b>Predict:</b> \(x^- = F x,\ P^- = F P F^T + Q\).
+<b>Update</b> with a measured point \(z\) (\(H = [I\ 0]\), \(R = \sigma^2 I\), \(\sigma\) = 3 mm stereo, 12 mm mono, 30 mm extrapolated):</p>
+\[ y = z - H x^-,\quad S = H P^- H^T + R,\quad K = P^- H^T S^{-1},\quad x = x^- + K y,\quad P = (I - K H) P^- . \]
+<p><b>Gating:</b> a measurement with Mahalanobis distance \(y^T S^{-1} y > 25\) is rejected as an outlier. After 4
+rejections in a row the track restarts. If no measurement arrives for 0.25 s the sword is reported
+<code>valid=false</code>. The real \(\Delta t\) between frames is used, so dropped frames are handled.</p>
+<p><b>Choosing \(q\).</b> The steady-state velocity noise grows with \(q\). At 60 Hz with 3 mm noise,
+\(q = 0.5\) gives about 0.1 m/s and \(q = 50\) about 0.45 m/s. But a kendo strike accelerates at 100 m/s² or more,
+and a small \(q\) lags behind it. The default \(q = 200\) favours following the cut. Lower it
+(<code>--q 20</code>) for smoother velocities in slow drills.</p>
+
+<h2 id="interact">13. Blade–blade interaction</h2>
+<p>For two swords the recorder computes the closest points between the segments \(p_1^a p_2^a\) and
+\(p_1^b p_2^b\): minimise \(\| (p^a_1 + s\,d_a) - (p^b_1 + u\,d_b) \|\) over \(s, u \in [0,1]\). This is a
+2×2 linear system, clamped to the segment ends. It logs the distance, where on each blade the contact is
+(\(s, u\): 0 = base cube, 1 = tip), the relative speed of those points (interpolated from \(v_1, v_2\)), and
+<code>contact = distance &lt; 3 cm</code>. These rows go into each judge episode's <code>interactions.csv</code>.</p>
+
+<h2 id="limits">14. Practical limits</h2>
+<table class="t">
+  <tr><th>quantity</th><th>value (this camera)</th><th>why</th></tr>
+  <tr><td>Detection range, 24 mm base tags</td><td>≈ 1.4 m</td><td>tag must span ≥ ~15 px: \(z_{max} \approx f s / 15\)</td></tr>
+  <tr><td>Detection range, 17.5 mm tip tags</td><td>≈ 1.0 m</td><td>same, smaller tag</td></tr>
+  <tr><td>Stereo depth noise at 1 m</td><td>≈ 5 mm</td><td>\(z^2 \sigma_d / (fB)\)</td></tr>
+  <tr><td>Motion blur</td><td>tip at 10 m/s, 1/120 s exposure → 8 cm smear</td><td>needs bright light or short exposure</td></tr>
+</table>
+<p>For full-length bouts at 2–4 m, either print larger tags (the range scales linearly with tag size) or use a
+narrower lens. Fast strikes need short exposure and good light: a blurred tag is simply not detected, and the
+Kalman filter coasts through the gap.</p>
+</article>
+</body>
+</html>
