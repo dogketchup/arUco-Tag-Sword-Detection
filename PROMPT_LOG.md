@@ -1821,3 +1821,28 @@ Mid-turn:
 - Advice: turn ~30–45° so the hilt cube faces the camera for Ochs and Pflug, or use FPV capture; recapture only those with `SVM_GUARDS=langort,ochs_right,ochs_left,pflug_left`.
 - Possible tracker fix offered: block re-anchoring to implausible mirrored poses.
 - TUTORIAL 5e updated; 10 svm tests pass.
+
+## Prompt 72 — 2026-11-29
+> yes do the tracker fix for mirrored poses, and
+> (pasted terminal: `make capture-svm-fpv` failed with "missing camera calibration calibration/fpv1.json")
+
+### Mid-turn addition
+> fpv cam is the same camera
+
+## Prompt 73 — 2026-11-29
+> am i clear to run fpv mode yet
+
+**Summary of what was done (72–73):**
+- Tracker mirror fix:
+  - `pose.planar_candidates()` returns both refined IPPE solutions of a single-eye, single-face measurement.
+  - `Tracker._unmirror_tip()`: when only the tip cube is seen mono, keep a candidate whose extrapolated hilt is possible.
+    - Rules (`hilt_ok`): >= 0.40 m from the camera (skipped for a worn `@place` camera), and within 1.2 m of the hand anchor (where the base cube was last seen, <= 20 s ago).
+    - If the base was seen <= 3 s ago, the nearest hilt wins.
+    - If none qualifies, the tip measurement is dropped.
+  - Counts in `head.mirror` {fixed, dropped}.
+  - Found by test: "first plausible wins" kept a mirrored pose 54 cm off, hence the HAND_FRESH rule.
+- New `tests/test_mirror.py` (2 tests: candidates contain the truth; both starting candidates end at the true hilt; hilt rules incl. the FPV exemption and anchor age).
+- New `analysis/retrack_svm.py`: re-tracks a capture's recording with the current tracker, keeping labels by frame; writes `data/svm/retracked/`.
+  - A first run was started before the HAND_FRESH change, then stopped to free CPU for the live FPV capture; it needs a re-run.
+- FPV = the same stereo camera: Makefile defaults are now `FPV1=sbs:auto`, `CALIB1=calibration/stereo.json`, `FPV_SIZE=3200x1200` (was mono:0 + fpv1.json). Docs updated.
+- Smoke test on the live camera: the FPV tracker starts (`[camera] USB 32e4:2b10 -> /dev/video2`, frame `camera_upright@place(0,0,1.5,0)`), no errors. No tmux session was running. User cleared to run `make capture-svm-fpv`.

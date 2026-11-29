@@ -377,8 +377,9 @@ large, and a moving camera keeps the sword in the picture. In FPV mode each fenc
 chest or men, and runs a tracker that sends only their own sword to the shared MuJoCo viewer.
 
 ```bash
-make calibrate-fpv CAM=0 OUT=calibration/fpv1.json        # once per camera: film the BASE cube ~25 s
-make fpv FPV1=mono:0                                        # one fencer, tracks every sword it sees
+make fpv                                                    # the 3D USB stereo camera, WORN: sbs:auto + stereo.json
+make calibrate-fpv CAM=0 OUT=calibration/fpv1.json        # a mono webcam instead: once per camera, film the BASE cube ~25 s
+make fpv FPV1=mono:0 CALIB1=calibration/fpv1.json FPV_SIZE=1920x1080   # one fencer, tracks every sword it sees
 make fpv FPV1=mono:0 FPV2=mono:4 CALIB2=calibration/fpv2.json        # two fencers, one sword each
 make fpv FPV1=video:recordings/iphone_20261128/IMG_7608.MOV \
          CALIB1=calibration/iphone15pro_landscape.json SWORD1=sword_2  # replay a phone clip
@@ -435,7 +436,7 @@ All angles are relative to the phone, assumed held upright. At 30 fps, fast cuts
 
 ```bash
 make capture-svm            # opponent view: the stereo camera faces you
-make capture-svm-fpv        # fpv view: a camera worn by you (FPV1=mono:0, or FPV1=video:clip.mov CALIB1=...)
+make capture-svm-fpv        # fpv view: the SAME stereo camera, worn by you (or FPV1=video:clip.mov CALIB1=...)
 make train-svm              # one SVM on all captures, both views, with a cross-view check
 # options: SVM_REPS=3 SVM_HOLD=3 SVM_GUARDS=langort,ochs_left,... SVM_CUTS=oberhau_right,...
 ```

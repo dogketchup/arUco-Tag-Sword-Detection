@@ -316,6 +316,46 @@ def match_contours(body, T_pred, dets, cal, cam, exclude=(), min_side_px=6.0):
     return out
 
 
+def planar_candidates(body, pr, det1, det2, cal, min_tag_px=8.0):
+    """Every pose that fits a SINGLE-EYE, SINGLE-FACE measurement about as well as pr: [(rms, T)], pr first.
+    A flat face seen by one camera has two mirror poses (IPPE); with small or distant tags they fit almost equally
+    well, so the caller decides with outside knowledge (e.g. where the sword's other end can physically be).
+    Stereo or multi-face measurements are unambiguous: [(pr.rms_px, pr.T)]."""
+    if pr is None:
+        return []
+    out = [(pr.rms_px, pr.T)]
+    mode = pr.mode.split('+')[0]
+    if mode not in ('mono', 'mono2'):
+        return out
+    cam = 0 if mode == 'mono' else 1
+    det = det1 if cam == 0 else (det2 or {})
+    o = {i: det[i] for i in pr.ids if i in det and np.linalg.norm(det[i][0] - det[i][2]) >= min_tag_px}
+    if not o or not _coplanar(body, set(o)):
+        return out
+    X = body.points(list(o))
+    x = np.concatenate(list(o.values()))
+    try:
+        _, rvecs, tvecs, _ = cv2.solvePnPGeneric(X, x, cal.K[cam], cal.D[cam], flags=cv2.SOLVEPNP_IPPE)
+    except cv2.error:
+        return out
+    views = [(cam, X, x)]
+    for r, t in zip(rvecs, tvecs):
+        Tc = T_from_rt(r.reshape(3), t.reshape(3))
+        T0 = Tc if cam == 0 else np.linalg.inv(cal.T21) @ Tc
+        if T0[2, 3] <= 0:
+            continue
+        T, rms = refine(T0, views, cal)
+        if np.linalg.norm(log_rot(T[:3, :3].T @ pr.T[:3, :3])) > np.radians(5):   # not pr itself
+            out.append((rms, T))
+    best = min(c[0] for c in out)
+    return [out[0]] + [c for c in out[1:] if c[0] < 1.5 * best + 0.3]
+
+
+def log_rot(R):
+    """Rotation vector of a rotation matrix."""
+    return cv2.Rodrigues(R)[0].reshape(3)
+
+
 def estimate_with_contours(body, det1, det2, cal, prev_T=None, max_err_px=4.0, contour_weight=0.5,
                            use_contours=True):
     """estimate() on the decoded tags, then add the undecoded outlines matched from the previous pose.

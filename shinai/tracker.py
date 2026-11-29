@@ -14,7 +14,7 @@ import numpy as np
 
 from .rigid_kf import GHOST_MAX, RigidBodyKF, skew
 from .kalman import DirectionFilter, PointKF
-from .pose import estimate, estimate_with_contours, make_detector, triangulate
+from .pose import estimate, estimate_with_contours, make_detector, planar_candidates, triangulate
 
 MEAS_SIGMA = {'stereo': 0.003, 'mono': 0.012, 'mono2': 0.012,     # metres, per pose source
               'stereo+contour': 0.004, 'mono+contour': 0.012, 'mono2+contour': 0.012,
@@ -42,6 +42,10 @@ PX_FLOOR = 0.5
 ROI_TARGET_PX = 160.0
 ROI_MAX_SCALE = 4.0
 ROI_MAX_AGE = 0.5                                                   # s: only while the last measurement is this recent
+MIN_HILT_DEPTH = 0.40   # m: the hilt (in the fencer's hands) is never closer to the camera than this
+HAND_REACH = 1.20       # m: ... nor further than this from where the base cube was last seen (within HAND_MAX_AGE)
+HAND_MAX_AGE = 20.0     # s
+HAND_FRESH = 3.0        # s: base cube seen this recently -> of the plausible mirror poses, the hilt nearest it wins
 ROI_SIGMAS = 3.0                                                    # window covers the prediction's 3-sigma ellipse
 ROI_MAX_HALF_PX = 400.0                                             # px, cap on the half window (cost / false hits)
 ROI_DEPTH_SIGMAS = 2.0                                              # zoom for the far end Z + 2 sigma_Z of the prediction
@@ -123,6 +127,9 @@ class SwordTrack:
         self.spine = DirectionFilter()
         self.prev_base = None
         self.prev_tip = None
+        self.hand = None                             # (world position, t) of the hilt where the BASE cube was last seen
+        self.mirror_fixed = 0                        # tip poses swapped for their plausible mirror solution
+        self.mirror_dropped = 0                      # tip poses dropped: neither mirror solution is plausible
         self.t_base = self.t_tip = -1e9
         self.last = None
         self.raw = {}                                # Kalman off: last raw positions {1: (t, p), 2: (t, p)}
@@ -215,9 +222,12 @@ class Tracker:
             fresh_t = self.contours and t - tr.t_tip <= CONTOUR_MAX_AGE
             pb = estimate_with_contours(s.base, d1, d2, self.cal, tr.prev_base, self.max_err_px, use_contours=fresh_b)
             pt = estimate_with_contours(s.tip, d1, d2, self.cal, tr.prev_tip, self.max_err_px, use_contours=fresh_t)
+            if pt and not pb:
+                pt = self._unmirror_tip(tr, pt, d1, d2, t)
             if pb:
                 tr.prev_base, tr.t_base = pb.T, t
                 poses[s.base.name] = pb
+                tr.hand = (self.world.apply(pb.T[:3, 3]), t)
             if pt:
                 tr.prev_tip, tr.t_tip = pt.T, t
                 poses[s.tip.name] = pt
@@ -317,6 +327,7 @@ class Tracker:
                             'rms_px': round(max([p.rms_px for p in (pb, pt) if p] or [0.0]), 3),
                             'spine': [round(float(v), 5) for v in (tr.spine.v if tr.spine.v is not None else [0, 1, 0])],
                             'frame_id': W.name,
+                            'mirror': {'fixed': tr.mirror_fixed, 'dropped': tr.mirror_dropped},
                             'filter': ('rigid' if self.rigid else 'points') if self.use_kalman else 'raw',
                             'kf': self._kf_terms(tr),
                             'ghost_age': None if ghost_age is None else round(ghost_age, 3),
@@ -548,6 +559,39 @@ class Tracker:
         sth = float(np.clip(ROT_K[fam] * spx * Z / (f * span), np.radians(0.3), np.radians(20)))
         return {'R': R, 'sig_p': float(np.sqrt(np.trace(R) / 3)), 'sig_th': sth, 'sig_lat': lat, 'sig_depth': dep,
                 'los': los, 'family': fam}
+
+    def _unmirror_tip(self, tr, pt, d1, d2, t):
+        """Only the tip cube seen, by one eye, on one face (blade pointing at the camera: Langort, Pflug, Ochs):
+        the hilt is extrapolated along that cube's orientation, and the MIRROR pose of the face (planar ambiguity)
+        puts it in front of the fencer, next to the lens. Of the poses that fit, keep one whose hilt is physically
+        possible: at least MIN_HILT_DEPTH from the camera and, if the base cube was seen in the last HAND_MAX_AGE s,
+        within HAND_REACH of where it was. The current pose wins if it qualifies; if none does, drop the measurement."""
+        cands = planar_candidates(tr.sword.tip, pt, d1, d2, self.cal)
+        if len(cands) < 2 and not self.hilt_ok(tr, pt.T, t):
+            tr.mirror_dropped += 1
+            return None
+        Tbi = np.linalg.inv(tr.sword.T_base_tip)
+        ok = [k for k, (rms, T) in enumerate(cands) if self.hilt_ok(tr, T @ Tbi, t, is_hilt=True)]
+        if not ok:
+            tr.mirror_dropped += 1
+            return None
+        k = ok[0]                                    # the current pose (nearest the track) if it qualifies
+        if len(ok) > 1 and tr.hand is not None and t - tr.hand[1] <= HAND_FRESH:
+            # the hilt cube was seen moments ago: the hands can't have gone far - nearest hilt wins
+            k = min(ok, key=lambda j: np.linalg.norm(self.world.apply((cands[j][1] @ Tbi)[:3, 3]) - tr.hand[0]))
+        if k:
+            pt.T, pt.rms_px = cands[k][1], cands[k][0]
+            tr.mirror_fixed += 1
+        return pt
+
+    def hilt_ok(self, tr, T, t, is_hilt=False):
+        """Is a hilt (base cube) pose T (camera 1) physically possible? T may be the tip pose (is_hilt=False)."""
+        Tb = T if is_hilt else T @ np.linalg.inv(tr.sword.T_base_tip)
+        if Tb[2, 3] < MIN_HILT_DEPTH and '@place' not in self.world.name:   # a WORN camera (FPV) can be that close
+            return False
+        if tr.hand is not None and t - tr.hand[1] <= HAND_MAX_AGE:
+            return bool(np.linalg.norm(self.world.apply(Tb[:3, 3]) - tr.hand[0]) <= HAND_REACH)
+        return True
 
     @staticmethod
     def _cube_meas(which, pr, Tw, used, rot_used, nz, nis=None):

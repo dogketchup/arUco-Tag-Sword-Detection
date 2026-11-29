@@ -5,7 +5,8 @@
 #                           (ROS is off by default: no bridge, and no pose stream to its UDP port 5006)
 #   make up REPLAY=recordings/<take>/video.avi      same pipeline on a recorded take instead of the camera
 #   make fpv                first-person mode: head/chest-mounted MONO camera(s), one tracker per fencer -> one viewer
-#                           (FPV1=mono:0 alone, or FPV2=mono:4 too; FPV1=video:clip.mov replays; see `make help`)
+#                           (default FPV1 = the stereo camera, worn; FPV1=mono:0 CALIB1=... a webcam, FPV2=... a second
+#                           fencer; FPV1=video:clip.mov replays; see `make help`)
 #   make calibrate-fpv      self-calibrate an FPV camera from the sword's base cube (CAM=0 OUT=calibration/fpv1.json)
 #   make demo               MuJoCo viewer with two synthetic swords (no camera)
 #   make record-all         same as `make up`, but records every feed: raw.avi + combined.avi (annotated camera +
@@ -58,13 +59,14 @@ EXPOSURE_MS ?=
 NOISE      ?= adaptive
 CAL_PAIRS  ?= 25
 # FPV mode (make fpv): one mono camera per fencer, worn on the head/chest, each tracking its own sword
-FPV1       ?= mono:0
+# the camera worn by fencer 1: by default the 3D USB stereo camera itself (found by USB id, its stereo calibration)
+FPV1       ?= sbs:auto
 FPV2       ?=
-CALIB1     ?= calibration/fpv1.json
+CALIB1     ?= calibration/stereo.json
 CALIB2     ?= calibration/fpv2.json
 SWORD1     ?= sword_1
 SWORD2     ?= sword_2
-FPV_SIZE   ?= 1920x1080
+FPV_SIZE   ?= 3200x1200
 FPV_GAP    ?= 2.5
 FPV_HEIGHT ?= 1.5
 FPV_LINES  ?= 1
@@ -186,7 +188,7 @@ up:              ## start the full pipeline in tmux (ROS=1 adds the ROS 2 bridge
 	  if [ -n "$$TMUX" ]; then tmux switch-client -t $(SESSION); else tmux attach -t $(SESSION); fi; \
 	fi
 
-fpv:             ## FPV mode: mono head/chest camera per fencer -> MuJoCo (FPV1=mono:0 [FPV2=mono:4], or video:clip.mov)
+fpv:             ## FPV mode: head/chest camera per fencer -> MuJoCo (default FPV1 = the stereo camera, worn; FPV1=mono:0 CALIB1=...)
 	@command -v tmux >/dev/null || { echo "tmux not installed: sudo apt install tmux"; exit 1; }
 	@test -x $(PY) || { echo "$(PY) missing: run 'make setup' first"; exit 1; }
 	@if tmux has-session -t $(SESSION) 2>/dev/null; then echo "session '$(SESSION)' already running: 'make attach' or 'make down'"; exit 1; fi
