@@ -149,30 +149,88 @@ make dataset                # zip everything for others (below)
 **Re-track after tracker updates:** `python analysis/retrack_svm.py data/svm/guards_<time>.csv` re-runs a
 capture's recording through the current tracker and keeps its labels (writes `data/svm/retracked/`). Train on those.
 
-**Share the data:** `make dataset` -> `export/dataset/shinai_guards_<date>.zip`. It contains, per complete capture:
-- labels and re-tracked labels;
-- stills;
-- the stereo video (re-encoded H.264 with every frame kept, so it can be re-tracked), a preview video and the
-  tracker output;
-- the calibration, the sword model, a README (columns, conventions, training snippet) and a sha256 manifest.
+### 5b. Sharing the dataset
 
-Options: `DATASET_VIDEO=h264|raw|none`, `DATASET_SPLIT_MB=95` (parts under GitHub's 100 MB file limit; a single
-zip up to 2 GB can be a release asset). The videos show the people and rooms filmed, so get consent before publishing.
-
-**Use a downloaded dataset:**
+**Publish your captures** (makes a zip that others can download and train with):
 
 ```bash
-make setup-dataset DATASET=shinai_guards_20261129.zip          # or <name>.zip.001 of a split set (.002 ... next to it)
-make setup-dataset DATASET=https://github.com/<owner>/<repo>/releases/download/<tag>/shinai_guards_20261129.zip
-make train-svm SVM_CSV="data/datasets/shinai_guards_20261129/captures/*/labels_retracked.csv"
+make dataset                          # one zip:  export/dataset/shinai_guards_<date>.zip       (~1.2 GB today)
+make dataset DATASET_SPLIT_MB=95      # pieces:   export/dataset/shinai_guards_<date>.zip.001, .002, ...
+                                      #           + shinai_guards_<date>.zip.sha256 (checksums)
+# options: DATASET_VIDEO=h264 (default, re-trackable) | raw (camera MJPEG, bit-exact, bigger) | none (labels only)
 ```
 
-It unpacks into **`data/datasets/<name>/`** (`DATASET_DEST=...` to change):
-- a URL is downloaded with all its split parts;
-- split parts are joined;
-- every file is checked against the manifest's sha256;
-- each capture is pointed at its unpacked recording and calibration, so `analysis/retrack_svm.py` and
-  `make svm-snapshots CSV=...` work on it like on a local capture.
+What goes in, per **complete** capture (aborted runs are skipped):
+- labels, as captured and re-tracked with the latest tracker;
+- one still per hold;
+- the stereo video (every frame kept, so it can be re-tracked), a preview video and the tracker output;
+- shared: the calibration, the sword model, a README (column schema, conventions, training snippet) and a sha256
+  manifest of every file.
+
+Local paths are removed. The videos show the people and rooms filmed, so get everyone's consent first.
+
+**Upload to GitHub.** A repository can't hold files over 100 MB, so use a **release**:
+1. On the repository page: Releases -> Draft a new release.
+2. Tag it, e.g. `dataset-2026-11-29`.
+3. Attach either the single `.zip` (release files may be up to 2 GB), or every `.zip.0NN` piece plus the
+   `.zip.sha256`.
+4. Publish.
+
+With the GitHub CLI:
+
+```bash
+gh release create dataset-2026-11-29 export/dataset/shinai_guards_20261129.zip.* --title "Guard dataset 2026-11-29"
+```
+
+**Download and set up** (what others run, from a clone of this repository after `make setup`):
+
+```bash
+# straight from the release (fetches every piece + the checksum file):
+make setup-dataset DATASET=https://github.com/<owner>/<repo>/releases/download/dataset-2026-11-29/shinai_guards_20261129.zip.001
+# or files you downloaded yourself (the pieces must sit next to each other):
+make setup-dataset DATASET=~/Downloads/shinai_guards_20261129.zip.001
+make setup-dataset DATASET=~/Downloads/shinai_guards_20261129.zip           # the single-zip version
+```
+
+`setup-dataset`:
+1. downloads every piece (`.001`, `.002`, ... until one is missing) and the `.sha256` file, when given a URL;
+2. joins the pieces and checks them against the `.sha256`; a missing or damaged piece stops it;
+3. unzips into **`data/datasets/<name>/`** (`DATASET_DEST=other/folder` to change; it refuses to overwrite an
+   existing copy - delete it or run `python analysis/setup_dataset.py <zip> --force`);
+4. checks every file against the dataset's manifest (size + sha256);
+5. points each capture at its unpacked recording and calibration;
+6. prints the training command.
+
+Without the make target: `cat shinai_guards_20261129.zip.0* > shinai_guards_20261129.zip`, then
+`sha256sum -c shinai_guards_20261129.zip.sha256` (only the `.zip` line must say OK), then `unzip` it.
+
+**What you get:**
+
+```
+data/datasets/shinai_guards_20261129/
+  README.md, manifest.json            what is inside, columns, checksums
+  calibration/stereo.json             the camera calibration used
+  model/swords.json                   tag ids / cube geometry of the swords
+  captures/<capture id>/
+    labels.csv, labels.json           labels + fencer-frame features, as captured
+    labels_retracked.csv, .json       the same labels with the newer tracker's poses  <- train on these
+    stills/                           one picture per hold + contact_sheet.jpg
+    recording/raw.mp4                 side-by-side stereo video (frame k = row frame k)
+    recording/preview.mp4             annotated camera + MuJoCo view
+    recording/frames.csv, stream.jsonl, meta.json
+```
+
+**Use it:**
+
+```bash
+make train-svm SVM_CSV="data/datasets/shinai_guards_20261129/captures/*/labels_retracked.csv"   # train + evaluate
+make train-svm SVM_CSV="data/svm/guards_*.csv data/datasets/shinai_guards_20261129/captures/*/labels_retracked.csv"  # + your own
+python analysis/retrack_svm.py data/datasets/shinai_guards_20261129/captures/<id>/labels.csv     # re-track with your tracker
+make svm-snapshots CSV=data/datasets/shinai_guards_20261129/captures/<id>/labels.csv              # stills again
+```
+
+Training reports cross-validation by capture and, when both camera views are present, cross-view accuracy (train
+first-person, test facing-camera, and back).
 
 ## 6. Analysis and demos
 
@@ -211,3 +269,5 @@ docker/, docker-compose.yaml   containers (tracker, C++, ROS 2 bridge)
 | blade drawn pointing back at you / hilt in front of you | the mirror ambiguity: fixed in the tracker; re-track old captures with `analysis/retrack_svm.py` |
 | SVM prompter "MOVE INTO THE GUARD" never advances | the sword must move (>15 deg, 12 cm or 0.8 m/s) after each prompt |
 | worn camera: guard angles drift | it moves with your head: wear it on the chest, or keep your gaze fixed |
+| `joined archive does not match ... .sha256` | a dataset piece is missing or damaged: download that piece again (all `.zip.0NN` in one folder) |
+| `data/datasets/<name> exists` | delete it, use `DATASET_DEST=...`, or `python analysis/setup_dataset.py <zip> --force` |

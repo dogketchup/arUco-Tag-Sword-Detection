@@ -2000,3 +2000,15 @@ Mid-turn:
   - setup_dataset joins by concatenation, checks the sha256, fetches `.001...` and `.sha256` from a URL, and accepts `<name>.zip.001` as input.
 - Round trip tested (video-free dataset, 5 MB parts): 5 parts joined, checksum OK, 67 files verified, session_dir rewritten. A corrupted part is detected.
 - Full split rebuild started.
+
+## Prompt 85 — 2026-11-29
+> update readme to explain how to use this
+
+**Summary of what was done:** README section 5b "Sharing the dataset":
+- publish (`make dataset`, `DATASET_SPLIT_MB=95`, what goes in, consent note);
+- upload to a GitHub release (web steps, and the `gh release create` command);
+- download and set up (`make setup-dataset` from a release URL, local pieces or a single zip; its 6 steps; where it unpacks; the manual cat + sha256sum alternative);
+- the unpacked folder tree;
+- use (train on the dataset, alone or with your own captures; retrack; snapshots).
+- Plus two troubleshooting rows (checksum mismatch, existing dataset folder).
+- Committed (not pushed).
