@@ -1482,3 +1482,19 @@ Mid-turn:
 - Far session swords: coverage +1 to +5 points; with lines, p90 jitter −10 to −50% and jumps 0.61 → 0.36 per 100 frames.
 - iPhone: unchanged (ROI never triggers). Cost: ~30% lower single-thread fps. The sword2_tipcube crash is fixed (now scored).
 - `docs/ROI_REDETECTION.md` filled with the real results and the demo list.
+
+## Prompt 50 — 2026-11-28
+> can zoom be be addaptive to be based on the perdictive part of the kalman filter
+
+**Summary of what was done:**
+- Before: position = prediction, window = 3 × a scalar sigma (square), zoom = target / predicted cube size (prediction depth only). No cost bound (up to a 3200 px crop).
+- Now driven by the full predict-step covariance:
+  - `_predicted_cubes` returns the 3x3 covariance (rigid tip through the lever arm J = [I, −[Ra]x]);
+  - `_image_covariance` projects it to the image ellipse Σ_img = J C Jᵀ with the pinhole Jacobian, plus σ along the line of sight;
+  - window = box around the 3σ ellipse + cube (anisotropic);
+  - zoom chosen for the far end Z + 2σ_Z;
+  - pixel budget: zoom ≤ sqrt(budget / area);
+  - the ellipse is drawn (orange) in the demos.
+- Budget sweep on session 170748 (sword_1 / sword_2 measured, fps): off 340/280 16.4; 800² 345/280 15.9; 1100² 359/318 13.6; none 375/304 10.2. Default 1100².
+- Synthetic test still passes (28/40 at 1.7–3 m). 26 tests pass.
+- Doc section 3.2b added. Committed, then benchmarked the new commit.

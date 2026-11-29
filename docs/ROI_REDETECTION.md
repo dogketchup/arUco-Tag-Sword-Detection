@@ -76,20 +76,64 @@ u = f_x · x_d + c_x,   v = f_y · y_d + c_y,      (x_d, y_d) = distort(X/Z, Y/Z
 The window must contain the cube even if the prediction is a bit off. Two parts:
 
 - **The cube itself:** about `f · 0.088 m / Z` px. The cube is 88 mm.
-- **The prediction's uncertainty:** the filter knows how unsure it is. Its 1-sigma position uncertainty `σ` (m)
-  projects to `σ_px = f · σ / Z` pixels. To contain the true position about 99.7% of the time, cover 3σ.
+- **The prediction's uncertainty:** the filter knows how unsure it is. A 1-sigma position uncertainty `σ` (m)
+  projects to about `σ_px = f · σ / Z` pixels. To contain the true position about 99.7% of the time, cover 3σ. The
+  full version, an ellipse rather than a circle, is in 3.2b.
 
 ```
-half-width = clamp( max(0.8 · cube_px + 3 · σ_px,  1.6 · cube_px,  40 px),  ≤ 400 px )
+half-width (x and y separately) = clamp( max(0.8 · cube_px + 3 · σ_px,  1.6 · cube_px,  40 px),  ≤ 400 px )
 ```
 
 A confident filter gives a tight window (fast, few distractions). A filter that's been coasting gives a wide one.
 The 400 px cap keeps the cost bounded and avoids picking up other tags.
 
+### 3.2b The prediction drives everything: an ellipse, a depth range, a pixel budget
+
+The Kalman filter's **predict step** doesn't only say *where* the cube should be. Its covariance says **how unsure**
+it is, and in which directions. The search uses all of that (`Tracker._predicted_cubes`, `_image_covariance`):
+
+**1. The uncertainty in the image is an ellipse.** The 3-D position covariance `C` (3 × 3) is pushed through the
+camera's projection. For a small change in the 3-D point, the pixel changes by `J · ΔX`, where `J` is the
+projection's Jacobian:
+
+```
+J = | f/Z   0    −f·X/Z² |          Σ_img = J · C · Jᵀ           (2 × 2, pixels²)
+    |  0   f/Z   −f·Y/Z² |
+```
+
+The eigenvectors of `Σ_img` are the ellipse's axes, and the square roots of the eigenvalues are its 1-σ radii. The
+search window is the box around the **3σ ellipse** plus the cube: long in the direction the filter is unsure about
+(often along the motion), tight across it. The demo videos draw this ellipse in orange. For the rigid filter, the
+tip cube's covariance includes the lever arm: `C_tip = J_t P J_tᵀ` with `J_t = [I, −[R t_tip]×, 0, 0]`, so an
+orientation doubt becomes a position doubt at the tip, 0.8 m away.
+
+**2. Zoom for the far end of the depth range.** The distance along the line of sight is the most uncertain part,
+especially for a single camera: `σ_Z = √(ℓᵀ C ℓ)`, with ℓ the viewing direction. If the cube is further away than
+predicted it's smaller, so the zoom is chosen for `Z + 2σ_Z`:
+```
+zoom = min(4, 160 px / (f · cube / (Z + 2σ_Z)))
+```
+An uncertain depth gets **more** zoom, not less.
+
+**3. A pixel budget.** Detection cost grows with the number of pixels. A big window times a big zoom gets expensive
+fast: 800 px × 4 = a 3200 px crop. So the zoomed crop is capped at `ROI_BUDGET_PX` = 1100 × 1100:
+```
+zoom = min(zoom, √(budget / window area))
+```
+A confident prediction (small window) gets the full zoom. An unsure one (big window) gets less, and the cost stays
+bounded. Measured on session 170748 (733 frames, one thread):
+
+| ROI | sword_1 measured | sword_2 measured | fps |
+|---|---|---|---|
+| off | 340 | 280 | 16.4 |
+| budget 800² | 345 | 280 | 15.9 |
+| **budget 1100²** (default) | 359 | **318** | 13.6 |
+| no budget | **375** | 304 | 10.2 |
+
 ### 3.3 Zoom: upscaling with bicubic interpolation
 
 ```
-scale s = min(4, 160 px / cube_px)            (skipped if s < 1.5: the cube is already big)
+scale s = min(4, 160 px / cube_px at Z + 2σ_Z, √(budget / area))     (skipped if the cube is already big)
 crop' = cv2.resize(crop, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
 ```
 

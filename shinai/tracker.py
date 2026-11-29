@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
-from .rigid_kf import GHOST_MAX, RigidBodyKF
+from .rigid_kf import GHOST_MAX, RigidBodyKF, skew
 from .kalman import DirectionFilter, PointKF
 from .pose import estimate, estimate_with_contours, make_detector, triangulate
 
@@ -42,8 +42,10 @@ PX_FLOOR = 0.5
 ROI_TARGET_PX = 160.0
 ROI_MAX_SCALE = 4.0
 ROI_MAX_AGE = 0.5                                                   # s: only while the last measurement is this recent
-ROI_SIGMAS = 3.0                                                    # window covers the prediction's 3-sigma
+ROI_SIGMAS = 3.0                                                    # window covers the prediction's 3-sigma ellipse
 ROI_MAX_HALF_PX = 400.0                                             # px, cap on the half window (cost / false hits)
+ROI_DEPTH_SIGMAS = 2.0                                              # zoom for the far end Z + 2 sigma_Z of the prediction
+ROI_BUDGET_PX = 1100.0 * 1100.0                                     # max pixels of an upscaled crop (bounded cost; tuned)
 SHAFT_RADIUS = 0.015                                                # m, bamboo shaft (for the blur profile width)
 BLUR_W0_PX = 2.5                                                    # px, a sharp edge's equivalent width
 BLUR_SIGMA_FLOOR = 0.15                                             # m/s, model error of a blur velocity
@@ -343,32 +345,47 @@ class Tracker:
                 (None if self.exposure_est_ms is None else round(self.exposure_est_ms, 2))}
 
     def _predicted_cubes(self, tr, t):
-        """Predicted base / tip cube centres in camera-1 coordinates at time t, with a 1-sigma position uncertainty
-        (m): {'base': (X, sigma), 'tip': (X, sigma)} from the filter, else the last measured poses; {} if nothing
-        recent enough."""
+        """The Kalman PREDICT step for the ROI search: predicted base / tip cube centres in camera-1 coordinates at
+        time t with their 3x3 position covariance (camera-1 axes): {'base': (X, C), 'tip': (X, C)}. From the rigid
+        filter (tip covariance through the lever arm), the point filters, or - Kalman off - the last measured poses
+        with a nominal 5 cm sigma; {} if nothing recent enough."""
         if t - max(tr.t_base, tr.t_tip) > ROI_MAX_AGE:
             return {}
         Wi = np.linalg.inv(self.world.T)
-        cam = lambda P: Wi[:3, :3] @ P + Wi[:3, 3]           # noqa: E731
+        Rc = Wi[:3, :3]
+        cam = lambda P: Rc @ P + Wi[:3, 3]                   # noqa: E731
+        rot = lambda C: Rc @ C @ Rc.T                        # noqa: E731
         if self.use_kalman and self.rigid and tr.rkf.ok:
-            st = tr.rkf.state(t)
-            rk = copy.deepcopy(tr.rkf)                       # sigma AT time t (predict a copy)
+            rk = copy.deepcopy(tr.rkf)                       # predict a copy to time t (the filter itself is untouched)
             rk.predict(t)
-            sg = rk.sigmas()
-            return {'base': (cam(st[0]), sg[0]), 'tip': (cam(st[2]), sg[1])}
+            p1, _, p2, _, _ = rk.state(t)
+            a = rk.R @ rk.T_tip[:3, 3]
+            J = np.zeros((3, 12))
+            J[:, 0:3] = np.eye(3)
+            J[:, 3:6] = -skew(a)                             # tip = p + R a: orientation error moves it by the lever arm
+            return {'base': (cam(p1), rot(rk.P[0:3, 0:3])), 'tip': (cam(p2), rot(J @ rk.P @ J.T))}
         if self.use_kalman and tr.kf1.ok and tr.kf2.ok:
             out = {}
             for k, kf in (('base', tr.kf1), ('tip', tr.kf2)):
                 kc = copy.deepcopy(kf)
                 kc.predict(t)
-                out[k] = (cam(kc.x[:3]), kc.sigma())
+                out[k] = (cam(kc.x[:3]), rot(kc.P[:3, :3]))
             return out
         out = {}
         if tr.prev_base is not None:
-            out['base'] = (tr.prev_base[:3, 3], 0.05)
+            out['base'] = (tr.prev_base[:3, 3], np.eye(3) * 0.05 ** 2)
         if tr.prev_tip is not None:
-            out['tip'] = (tr.prev_tip[:3, 3], 0.05)
+            out['tip'] = (tr.prev_tip[:3, 3], np.eye(3) * 0.05 ** 2)
         return out
+
+    @staticmethod
+    def _image_covariance(Xe, C, K):
+        """Project a 3-D position covariance to the image: pinhole Jacobian J = [[fx/Z, 0, -fx X/Z^2],
+        [0, fy/Z, -fy Y/Z^2]], Sigma_img = J C J^T (2x2, px^2); also sigma along the line of sight (m)."""
+        X, Y, Z = Xe
+        J = np.array([[K[0, 0] / Z, 0, -K[0, 0] * X / Z ** 2], [0, K[1, 1] / Z, -K[1, 1] * Y / Z ** 2]])
+        los = Xe / np.linalg.norm(Xe)
+        return J @ C @ J.T, float(np.sqrt(max(los @ C @ los, 0.0)))
 
     def _roi_redetect(self, d1, d2, t):
         """Search again for cubes that were not decoded, in an upscaled crop around their predicted position. Adds the
@@ -378,7 +395,7 @@ class Tracker:
         for tr in self.tracks:
             s = tr.sword
             pred = self._predicted_cubes(tr, t)
-            for which, (X, sig_m) in pred.items():
+            for which, (X, C) in pred.items():
                 body = s.base if which == 'base' else s.tip
                 span = s.base_cube if which == 'base' else s.tip_cube
                 for e, dets, T21 in eyes:
@@ -386,21 +403,33 @@ class Tracker:
                     if gray is None or body.ids & set(dets):          # missing image, or already decoded
                         continue
                     Xe = X if T21 is None else T21[:3, :3] @ X + T21[:3, 3]
+                    Ce = C if T21 is None else T21[:3, :3] @ C @ T21[:3, :3].T
                     if Xe[2] < 0.15:
                         continue
                     K, D = self.cal.K[e], self.cal.D[e]
                     uv = cv2.projectPoints(Xe.reshape(1, 3), np.zeros(3), np.zeros(3), K, D)[0].reshape(2)
+                    S_img, sig_z = self._image_covariance(Xe, Ce, K)
+                    # zoom for the FAR end of the predicted depth range: the smallest plausible cube still gets
+                    # ~ROI_TARGET_PX (an uncertain depth -> more zoom, not less)
+                    z_far = float(Xe[2]) + ROI_DEPTH_SIGMAS * sig_z
                     cube_px = float(K[0, 0]) * span / float(Xe[2])
-                    scale = min(ROI_MAX_SCALE, ROI_TARGET_PX / max(cube_px, 1.0))
+                    cube_far = float(K[0, 0]) * span / z_far
+                    scale = min(ROI_MAX_SCALE, ROI_TARGET_PX / max(cube_far, 1.0))
                     if scale < 1.5:                                  # already big: upscaling would not help
                         continue
-                    # focus region: the cube itself plus the prediction's 3-sigma, projected to pixels (f sigma / Z)
-                    sig_px = float(K[0, 0]) * sig_m / float(Xe[2])
-                    half = min(max(0.8 * cube_px + ROI_SIGMAS * sig_px, 1.6 * cube_px, 40.0), ROI_MAX_HALF_PX)
+                    # focus region: the cube plus the predicted 3-sigma ELLIPSE (bounding box: 3 sqrt(Sigma_xx),
+                    # 3 sqrt(Sigma_yy)) - long along the direction the filter is unsure about, tight across it
+                    hx = min(max(0.8 * cube_px + ROI_SIGMAS * np.sqrt(S_img[0, 0]), 1.6 * cube_px, 40.0), ROI_MAX_HALF_PX)
+                    hy = min(max(0.8 * cube_px + ROI_SIGMAS * np.sqrt(S_img[1, 1]), 1.6 * cube_px, 40.0), ROI_MAX_HALF_PX)
                     h, w = gray.shape[:2]
-                    x0, y0 = int(max(0, uv[0] - half)), int(max(0, uv[1] - half))
-                    x1, y1 = int(min(w, uv[0] + half)), int(min(h, uv[1] + half))
+                    x0, y0 = int(max(0, uv[0] - hx)), int(max(0, uv[1] - hy))
+                    x1, y1 = int(min(w, uv[0] + hx)), int(min(h, uv[1] + hy))
                     if x1 - x0 < 16 or y1 - y0 < 16:
+                        continue
+                    # pixel budget: a confident prediction (small window) gets the full zoom, an unsure one (big
+                    # window) less, so the upscaled crop - the cost - stays bounded
+                    scale = min(scale, np.sqrt(ROI_BUDGET_PX / ((x1 - x0) * (y1 - y0))))
+                    if scale < 1.2:
                         continue
                     crop = cv2.resize(gray[y0:y1, x0:x1], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
                     found = self.detect(crop)
@@ -413,7 +442,8 @@ class Tracker:
                             self.roi_added += 1
                             got.append(i)
                     self.last_roi.append({'eye': e, 'box': (x0, y0, x1, y1), 'scale': round(scale, 2), 'found': got,
-                                          'sword': s.name, 'cube': which})
+                                          'sword': s.name, 'cube': which, 'centre': uv.tolist(),
+                                          'cov_px': S_img.tolist(), 'z': float(Xe[2]), 'sig_z': sig_z})
         return added
 
     def set_noise(self, noise):
@@ -681,6 +711,10 @@ class Tracker:
                 x0, y0, x1, y1 = r['box']
                 col = (0, 255, 255) if r['found'] else (150, 150, 150)
                 cv2.rectangle(v, (x0, y0), (x1, y1), col, 3 if r['found'] else 1)
+                ev, evec = np.linalg.eigh(np.asarray(r['cov_px']))          # predicted 3-sigma ellipse (Kalman)
+                ang = float(np.degrees(np.arctan2(evec[1, 1], evec[0, 1])))
+                axes = tuple(int(min(ROI_SIGMAS * np.sqrt(max(x, 0)), 2000)) for x in ev[::-1])
+                cv2.ellipse(v, tuple(int(c) for c in r['centre']), axes, ang, 0, 360, (255, 160, 0), 2)
                 lab = f"ROI x{r['scale']:.1f} " + (f"+{len(r['found'])} tags" if r['found'] else 'none')
                 cv2.putText(v, lab, (x0, max(18, y0 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, col, 2)
                 if r['found']:
