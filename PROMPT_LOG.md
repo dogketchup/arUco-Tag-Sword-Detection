@@ -1638,3 +1638,30 @@ Mid-turn:
 - New `tests/test_camera_usb.py` (2 tests, faked device list).
 - Checked on this machine: the webcam 3277:0034 resolves to /dev/video0 (video1 metadata skipped). With the stereo camera unplugged, `sbs:auto` exits with a clear message.
 - Not changed: the C++ port (`cpp/build/shinai_track --source sbs:2`) still takes a device number.
+
+## Prompt 61 — 2026-11-29
+> my camera is plugged in what is the exact command I need to run
+
+**Summary of what was done:**
+- `lsusb` showed no 32e4:2b10 device, so the camera had not enumerated (a physical connection problem).
+- Suggested another port or cable, and gave the command to use once it shows up: `make up`.
+
+## Prompt 62 — 2026-11-29
+> replugged it, check again
+
+**Summary of what was done:**
+- The camera enumerated as /dev/video2 (+ video3 metadata); `sbs:auto` resolves to /dev/video2.
+- A test grab gave 1600x1200 per eye, matching stereo.json.
+- Command: `make up`, holding the rig in view for about 2 s (no world.json yet).
+
+## Prompt 63 — 2026-11-29
+> does record still work?
+
+**Summary of what was done:** tested both recording paths on the live camera (test files deleted afterwards).
+- `capture/record.py` (`make record`, `--device auto`), 3 s headless:
+  - resolved /dev/video2;
+  - 172 frames at 3200x1200, 59.98 fps, 0 dropped (ffmpeg MJPEG copy);
+  - meta.json and frames.csv written.
+- Tracker `--record` (what `make record-all` uses), ~6 s, with `--rigid --roi --shaft-lines`:
+  - raw.avi, combined.avi, stream.jsonl, frames.csv, meta.json written;
+  - 47 frames, 0 dropped.
