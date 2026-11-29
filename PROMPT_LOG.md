@@ -1566,3 +1566,25 @@ Mid-turn:
 - Answered from the Makefile: `make up` runs the live pipeline (camera -> tracker -> UDP -> MuJoCo viewer + web UI + status pane).
 - The newest filters are opt-in: RIGID, ROI and LINES default to 0; adaptive noise defaults on.
 - Use `make up RIGID=1 ROI=1 LINES=1` (the demo flags). Blur stays off (it hurt in the benchmark).
+
+## Prompt 56 — 2026-11-29 (btw side question)
+> (question not visible in the main conversation; reconstructed) Does rigid + ROI upscaling help enough with distance, and what should I take away from the benchmarks?
+
+**Summary of the answer (pasted by the user with "add to btw"):**
+- ROI helps, but it doesn't fix far-away tracking.
+  - It adds about 1–5 points of coverage on far swords and nothing on near ones.
+  - Demo clip: 89 -> 98 of 148 frames measured. That clip is ROI's best case.
+  - The synthetic range doubling (1.57 -> 3.03 m) doesn't carry over to real footage (blur, lighting, motion).
+  - Hard limit: about 2 px per code cell (~3 m). ROI also needs a fresh prediction to know where to search.
+- Adaptive zoom is ~15% faster with similar coverage; it shows slightly more impossible jumps (not yet explained).
+- Benchmark takeaways:
+  - The Kalman filter is the biggest win (coverage 61 -> 73%, jitter halved).
+  - Rigid + adaptive confidences should be the default (exact length, best p90).
+  - Box contours matter.
+  - Shaft lines: +2–3 points of coverage but more jitter.
+  - Blur off (it currently hurts).
+  - ROI on.
+  - The real limits are hardware and geometry: ~8 fps, small cubes at 2–4 m, and swords pointed straight at the camera.
+  - Both swords are valid together in only 23–49% of frames; sword_1 is not yet measured.
+- Recommended settings: `RIGID=1 ROI=1`, plus `LINES=1` for range; no blur.
+- A real jump in range needs a higher frame rate or resolution, bigger tags, or first-person cameras.
