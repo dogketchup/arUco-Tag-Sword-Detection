@@ -168,6 +168,16 @@ class _MjOffscreen:
         self.cam.elevation = -22
         self.mocap = {s.name: (self.m.body(f'{s.name}_base').mocapid[0], self.m.body(f'{s.name}_tip').mocapid[0]) for s in model.swords}
         self.look = None
+        # ghost (same physics + look as the live MuJoCo viewer), driven by the messages' own timestamps
+        from shinai.ghost import GhostSword
+        self.ghosts = {s.name: GhostSword() for s in model.swords}
+        self.last_valid = {}
+        self.ghost_info = {}                               # name -> (p1, p2, age_s, predicted path) this frame
+        self.sword_geoms = {}
+        for s in model.swords:
+            bodies = {self.m.body(f'{s.name}_base').id, self.m.body(f'{s.name}_tip').id}
+            ids = [g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] in bodies]
+            self.sword_geoms[s.name] = (ids, self.m.geom_rgba[ids].copy())
 
     def _geom(self, scn, typ, size, pos, mat, rgba):
         if scn.ngeom >= scn.maxgeom:
@@ -185,23 +195,61 @@ class _MjOffscreen:
     def render(self, msgs, points):
         mj = self.mujoco
         from viz.mujoco_viewer import frame_from
+        from viz.mujoco_viewer import GHOST_TINT
+        from shinai.ghost import GHOST_MAX, coast_path, ghost_alpha
         valid = []
+        self.ghost_info = {}
+        self._msgs = msgs
         for s in self.model.swords:
             ib, it = self.mocap[s.name]
+            ids, rgba = self.sword_geoms[s.name]
             m = next((x for x in msgs if x['head']['sword'] == s.name), None)
             if m and m['head']['valid']:
                 q, _ = frame_from(np.array(m['p1']), np.array(m['p2']), m['head']['spine'])
                 self.d.mocap_pos[ib], self.d.mocap_quat[ib] = m['p1'], q
                 self.d.mocap_pos[it], self.d.mocap_quat[it] = m['p2'], q
+                self.m.geom_rgba[ids] = rgba
                 valid.append(m)
-            else:
-                self.d.mocap_pos[ib] = self.d.mocap_pos[it] = [0, 0, -5]
+                self.last_valid[s.name] = m
+                continue
+            if m and m['head'].get('source') == 'ghost':        # the rigid filter's own prediction
+                h = m['head']
+                p1, p2, spine = np.array(m['p1']), np.array(m['p2']), h['spine']
+                age = h.get('ghost_age') or 0.0
+                a = ghost_alpha((h.get('kf') or {}).get('sig2_mm'), age)
+                path = coast_path(m)
+                self.last_valid[s.name] = m
+            else:                                              # fallback (point filters / no data): same model
+                lv = self.last_valid.get(s.name)
+                t = m['head']['t'] if m else None
+                g = self.ghosts[s.name]
+                if lv is None or t is None or t - lv['head']['t'] > GHOST_MAX:
+                    self.d.mocap_pos[ib] = self.d.mocap_pos[it] = [0, 0, -5]
+                    continue
+                if g.t0 != lv['head']['t']:                   # data just disappeared: start the ghost
+                    g.seed(lv['p1'], lv['p2'], lv['v1'], lv['v2'], lv['head']['spine'], lv['head']['t'],
+                           w=(lv['head'].get('kf') or {}).get('w'), coasting=lv['head'].get('source') == 'ghost')
+                if not g.ok:
+                    self.d.mocap_pos[ib] = self.d.mocap_pos[it] = [0, 0, -5]
+                    continue
+                g.floor_z = 0.0 if '@place' in lv['head'].get('frame_id', '') else None
+                p1, p2, _, _, spine = g.state(t)
+                age = t - lv['head']['t'] + (lv['head'].get('ghost_age') or 0.0)
+                a = ghost_alpha(None, age)
+                path = g.trajectory(t)
+            q, _ = frame_from(np.asarray(p1), np.asarray(p2), spine)
+            self.d.mocap_pos[ib], self.d.mocap_quat[ib] = p1, q
+            self.d.mocap_pos[it], self.d.mocap_quat[it] = p2, q
+            self.m.geom_rgba[ids, :3] = 0.3 * rgba[:, :3] + 0.7 * GHOST_TINT
+            self.m.geom_rgba[ids, 3] = rgba[:, 3] * a
+            self.ghost_info[s.name] = (np.asarray(p1), np.asarray(p2), age, path, a)
         locked = bool(points) and points.get('frame_id') not in (None, 'camera_upright', 'camera1')
         for g in ('rig_floor', 'rig_xz', 'rig_yz'):              # the rig model means nothing before the lock
             self.m.geom_rgba[self.m.geom(g).id][3] = 1.0 if locked else 0.0
         mj.mj_forward(self.m, self.d)
-        if valid:                                             # orbit view follows the swords
-            c = np.mean([np.array(m['p1']) * 0.5 + np.array(m['p2']) * 0.5 for m in valid], 0)
+        shown = [(np.array(m['p1']), np.array(m['p2'])) for m in valid] + [(g[0], g[1]) for g in self.ghost_info.values()]
+        if shown:                                             # orbit view follows the swords (and ghosts)
+            c = np.mean([a * 0.5 + b * 0.5 for a, b in shown], 0)
             self.look = c if self.look is None else 0.7 * self.look + 0.3 * c
             self.cam.lookat[:] = self.look
         views = []
@@ -224,6 +272,8 @@ class _MjOffscreen:
             locked = bool(points) and points.get('frame_id') not in (None, 'camera_upright', 'camera1')
             self._decorate(self.r.scene, valid, points, draw_camera=(kind == 'orbit'), world_axes=locked)
             img = cv2.cvtColor(self.r.render(), cv2.COLOR_RGB2BGR)
+            if kind == 'orbit':
+                self._hud(img, msgs)
             label = ('MuJoCo from the CAMERA pose (should match the image above)' if kind == 'camera'
                      else 'MuJoCo orbit view')
             cv2.putText(img, label, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
@@ -234,6 +284,47 @@ class _MjOffscreen:
         cv2.putText(out, 'axes: red x, green y, blue z (world z up; sword z = toward tip, sword y = spine)',
                     (10, out.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
         return out
+
+    def _hud(self, img, msgs):
+        """Kalman read-out per sword, top-left of the orbit view."""
+        y = 56
+        for m in msgs:
+            if 'head' not in m:
+                continue
+            h, kf = m['head'], m['head'].get('kf') or {}
+            name = h['sword']
+            if name in self.ghost_info:
+                txt = (f"{name}: GHOST {self.ghost_info[name][2]:.2f}s  (Kalman prediction, no data)"
+                       + (f"  sig tip {kf['sig2_mm']:.0f} mm" if kf.get('sig2_mm') else ''))
+                col = (255, 220, 170)
+            elif not h['valid']:
+                txt, col = f"{name}: no data", (150, 150, 150)
+            else:
+                f = h.get('filter', '')
+                parts = [f"{name} [{f}] {h['source']}  |v2| {np.linalg.norm(m['v2']):.1f} m/s"]
+                p2_ = []
+                if kf.get('sig1_mm') is not None:
+                    p2_.append(f"sig base {kf['sig1_mm']:.0f} / tip {kf['sig2_mm']:.0f} mm")
+                if 'w' in kf:
+                    p2_.append(f"|w| {np.linalg.norm(kf['w']):.1f}+-{kf.get('sig_w', 0):.1f} rad/s")
+                if kf.get('d2') is not None:
+                    p2_.append(f"innov d2 {kf['d2']:.1f}")
+                if kf.get('rot_rejects'):
+                    p2_.append(f"flips rejected {kf['rot_rejects']}")
+                txt, col = parts[0] + ('\n   ' + '  '.join(p2_) if p2_ else ''), (255, 255, 255)
+            for line in txt.split('\n'):
+                cv2.putText(img, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 0, 0), 4)
+                cv2.putText(img, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.62, col, 2)
+                y += 28
+        from shinai.vis_meas import LEGEND
+        legend = ['filter: yellow = 2-sigma of each end, green/red = base/tip velocity, magenta = spin',
+                  'pale blue = ghost (filter prediction; faint bubbles = its 2-sigma, dots = predicted path)',
+                  'measurements (2-sigma): cyan stereo tags, blue mono tags, orange box contours,',
+                  'green slab = shaft line, red = rejected by the gate (thin red whisker = orientation not used)']
+        for k, line in enumerate(legend):
+            yy = img.shape[0] - 100 + 20 * k
+            cv2.putText(img, line, (10, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3)
+            cv2.putText(img, line, (10, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1)
 
     def _decorate(self, scn, valid, points, draw_camera=True, world_axes=True):
         mj = self.mujoco
@@ -248,6 +339,47 @@ class _MjOffscreen:
             p1, p2 = np.array(m['p1']), np.array(m['p2'])
             z = (p2 - p1) / (np.linalg.norm(p2 - p1) + 1e-9)
             self._line(scn, mj.mjtGeom.mjGEOM_CAPSULE, 0.015, p1 + z * s.base_cube / 2, p2 - z * s.tip_cube / 2, (0.85, 0.71, 0.42, 1))
+            kf = m['head'].get('kf') or {}
+            # Kalman uncertainty: translucent 2-sigma bubbles at both ends
+            for p, key in ((p1, 'sig1_mm'), (p2, 'sig2_mm')):
+                if kf.get(key):
+                    r = float(np.clip(2 * kf[key] / 1000, 0.006, 0.25))
+                    self._geom(scn, mj.mjtGeom.mjGEOM_SPHERE, [r, 0, 0], p, np.eye(3), (1.0, 0.85, 0.2, 0.22))
+            # filtered velocities (green base, red tip) and, for the rigid filter, the spin axis (magenta)
+            for p, v, col in ((p1, m['v1'], (0.3, 1, 0.45, 1)), (p2, m['v2'], (1, 0.35, 0.3, 1))):
+                v = np.array(v)
+                if np.linalg.norm(v) > 0.05:
+                    self._line(scn, mj.mjtGeom.mjGEOM_ARROW, 0.01, p, p + v * 0.08, col)
+            w = np.array(kf.get('w') or [0, 0, 0])
+            if np.linalg.norm(w) > 0.3:
+                c = (p1 + p2) / 2
+                self._line(scn, mj.mjtGeom.mjGEOM_ARROW, 0.012, c, c + w * 0.03, (0.85, 0.3, 1, 1))
+        from shinai.vis_meas import shapes
+        T = {'sphere': mj.mjtGeom.mjGEOM_SPHERE, 'box': mj.mjtGeom.mjGEOM_BOX}
+        for msg in getattr(self, '_msgs', []) or []:         # every measurement the update step was offered
+            if 'head' not in msg:
+                continue
+            for kind, size, pos, mat, rgba in shapes(msg):
+                if kind == 'capsule':
+                    self._line(scn, mj.mjtGeom.mjGEOM_CAPSULE, size[0], size[1], size[2], rgba)
+                else:
+                    self._geom(scn, T[kind], size, pos, mat, rgba)
+        from viz.mujoco_viewer import GHOST_TINT
+        for name, (g1, g2, age, path, a) in self.ghost_info.items():
+            s = next(x for x in self.model.swords if x.name == name)
+            z = (g2 - g1) / (np.linalg.norm(g2 - g1) + 1e-9)
+            col = tuple(0.3 * np.array([0.85, 0.71, 0.42]) + 0.7 * GHOST_TINT)
+            self._line(scn, mj.mjtGeom.mjGEOM_CAPSULE, 0.015, g1 + z * s.base_cube / 2, g2 - z * s.tip_cube / 2, (*col, a))
+            gm = next((x for x in getattr(self, '_msgs', []) or [] if x.get('head', {}).get('sword') == name), None)
+            kf = (gm or {}).get('head', {}).get('kf') or {}
+            for p, key in ((g1, 'sig1_mm'), (g2, 'sig2_mm')):  # the filter's (growing) uncertainty while coasting
+                if kf.get(key) and (gm['head'].get('source') == 'ghost'):
+                    r = float(np.clip(2 * kf[key] / 1000, 0.006, 0.45))
+                    self._geom(scn, mj.mjtGeom.mjGEOM_SPHERE, [r, 0, 0], p, np.eye(3), (0.75, 0.85, 1.0, 0.10))
+            for k, (q1, q2) in enumerate(path):               # predicted path, fading
+                fa = a * (1 - k / len(path))
+                self._geom(scn, mj.mjtGeom.mjGEOM_SPHERE, [0.012, 0, 0], q2, np.eye(3), (0.75, 0.85, 1.0, fa))
+                self._geom(scn, mj.mjtGeom.mjGEOM_SPHERE, [0.008, 0, 0], q1, np.eye(3), (0.75, 0.85, 1.0, fa))
         if points:
             for key, rgba, r in (('stereo', (0, 0.9, 1, 1), 0.0035), ('fitted', (1, 0, 0.8, 0.9), 0.0022)):
                 for tag in points.get(key, []):

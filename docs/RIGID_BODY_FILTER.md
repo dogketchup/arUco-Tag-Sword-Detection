@@ -123,6 +123,40 @@ At 30 fps with 1° of orientation noise per frame, `q_α = 500` gives about 1–
 `q_α = 20` gives about 0.5 rad/s. Higher frame rates shrink the noise; it scales roughly with `dt^(1/4)`. (These
 are measured in `tests/test_rigid_kf.py` and the comparison runs.)
 
+### 1.3b Coasting: the damped predict, which also drives the ghost
+
+Constant twist is right **between** frames. It's wrong for a **gap**: a cut that loses the camera would spin
+forever. So once no measurement has arrived for `COAST_GRACE` = 0.05 s, the predict step switches to a
+**damped twist**. Velocity and spin decay like a fencer braking:
+
+```
+v(t) = v₀ e^(−t/τ_v),   ω(t) = ω₀ e^(−t/τ_ω)            τ_v = 0.15 s, τ_ω = 0.10 s
+p   += v₀ τ_v (1 − e^(−dt/τ_v))                          (closed form: exact for any dt)
+R    = Exp(ω₀ τ_ω (1 − e^(−dt/τ_ω))) R
+F    : the dt in the p-v and θ-ω blocks becomes τ(1 − e^(−dt/τ)), and the v and ω blocks become e^(−dt/τ)
+```
+
+So a 10 rad/s cut that is lost carries on about 57° (`ω τ_ω`) along its arc and then settles. That's the
+"trajectory and approximate pose while the cameras have lost it".
+
+The **noise** while coasting is that of a sword being held or moved normally, not a peak cut: a damped velocity
+process with steady spread `σ_v = 1 m/s`, `σ_ω = 3 rad/s` (`q = 2σ²/τ`). The spread is **bounded** by what a
+fencer can do: at most arm's reach (0.8 m) for position and 90° for orientation. Long predictions are split into
+1/60 s sub-steps.
+
+Measured on a lost spin, the tip 1-sigma is 0.1 m after one frame, 0.37 m after 0.1 s, 0.96 m after 0.5 s, and
+reaches the bound after about 1–2 s.
+
+**The ghost is this prediction.** For up to 8 s after the last measurement, the tracker keeps sending the filter's
+predicted pose, with `head.source = "ghost"`, `valid = false`, `head.ghost_age`, and the growing sigmas in
+`head.kf`. The viewers draw it pale blue, with:
+- opacity from the tip sigma: 30 mm is fairly solid, 1 m is faint;
+- the predicted path, from the same equations (`shinai/ghost.py`);
+- its 2-sigma bubbles.
+
+If the stream stops completely (camera or tracker offline), or with the point filters, the viewer continues from
+the last message with the same damped equations.
+
 ### 1.4 Update with a cube pose
 
 Each frame, a cube that was seen gives a measured pose `(R_m, t_m)` in the world, from stereo Kabsch or from mono
@@ -170,6 +204,21 @@ jumps to tens of rad/s; in the first version, the tip-speed p95 was **50 m/s**. 
 **on its own** first. If it is more than 35° away, or fails its own chi-square(3) test against
 `P_θθ + σ_θ² I`, only the **3 position rows** are used for that frame. As a second safety net, `|ω|` is capped at
 30 rad/s. A 0.8 m kendo blade's tip tops out around 20–25 m/s.
+
+**Re-anchoring, so the gate can't lock the filter out.** A gate that rejects everything that disagrees with the
+filter can trap it. If the filter's own orientation is wrong, for example after it drifted while coasting, every
+correct measurement looks like an outlier. Without a way out, the orientation uncertainty grows without limit and
+the blade keeps spinning around the base. That happened on a live-session replay: 700° of orientation sigma.
+
+So rejected orientations are remembered. If the last 3, within 0.3 s, **agree with each other** to within 15°,
+they aren't random flips: the filter is what's wrong. It then takes the measured orientation, sets `ω = 0`, and
+resets the orientation and spin uncertainty. Real mono flips are sporadic and come between good frames, so they
+don't trigger this.
+
+**Unmeasured tip mount.** If a sword's tip cube has never been measured (no `T_base_tip_mm`, like sword_1 so far),
+its twist is unknown. sword_2's turned out to be −98°. Fusing that tip cube's orientation would fight the base
+cube's, so such a tip cube contributes **position only** (with the lever-arm Jacobian). The blade direction then
+comes from the base cube and from the positions of both ends.
 
 **Gate.** If `yᵀ S⁻¹ y` (the Mahalanobis distance) is above 22.5, the measurement is rejected as an outlier; that's
 the chi-square limit for 6 numbers at p = 0.001. If that happens four times in a row, the track itself was wrong,
@@ -357,4 +406,8 @@ To sum up:
 - **Gaps follow the arc** of a cut instead of a straight line.
 - **The tip speed is calmer** (it comes from `ω × lever arm`).
 - **The weak spot:** `ω` is noisy at 30 fps (section 1.3), so use the highest frame rate the camera allows.
+- **Far cubes:** in a live session with sword_2 at 2–4 m, the rigid filter's tip jitter was 108 mm against 77 mm
+  for the point filters (median second difference; sword_1, nearer, was 35 mm for both). A far cube's orientation
+  is less certain than the fixed `σ_θ`, and the 0.8 m lever arm magnifies that at the tip. Planned improvement:
+  make `σ_θ` grow with distance, roughly `σ_px · Z / (f · cube size)`.
 - **Not yet in the C++ port.** It still runs the point filters and doesn't read `T_base_tip_mm`.

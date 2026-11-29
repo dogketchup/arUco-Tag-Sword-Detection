@@ -24,6 +24,44 @@ Write-up with the derivations: docs/RIGID_BODY_FILTER.md
 """
 import numpy as np
 
+# Coasting (no measurement for longer than COAST_GRACE): the fencer brakes, so velocity and spin decay
+# exponentially (a damped / Singer-type model) instead of staying constant - a lost cut carries on through its arc
+# and settles instead of spinning forever. While measurements keep arriving the model is constant twist.
+TAU_COAST_V = 0.15      # s, hand velocity decay while coasting
+TAU_COAST_W = 0.10      # s, spin decay while coasting (a 10 rad/s cut swings ~57 deg more, then stops)
+COAST_GRACE = 0.05      # s after the last measurement before the damping starts (one missed frame is not a stop)
+# While coasting, the noise is that of a sword being held/moved normally (not a peak cut), as a damped velocity
+# process with steady-state spread SIG_COAST_V / SIG_COAST_W (q = 2 sigma^2 / tau), and the spread is bounded by
+# what a fencer can physically do: the sword stays within reach, and orientation can't be less known than ~90 deg.
+SIG_COAST_V = 1.0       # m/s
+SIG_COAST_W = 3.0       # rad/s
+MAX_SIG_P = 0.8         # m   (arm's reach)
+MAX_SIG_TH = np.pi / 2  # rad
+GHOST_MAX = 8.0         # s: the tracker keeps sending the filter's prediction (source 'ghost') this long
+
+
+def propagate(p, R, v, w, t0, t1, t_meas):
+    """The predict step's motion model, shared by the filter and the ghost: constant twist until t_meas +
+    COAST_GRACE, damped after that. Returns (p, R, v, w, segments) with segments = [(dt, gain_v, gain_w, a_v, a_w)]."""
+    segs = []
+    knee = (t_meas if t_meas is not None else t0) + COAST_GRACE
+    for a, b, damped in ((t0, min(t1, knee), False), (max(t0, knee), t1, True)):
+        dt = b - a
+        if dt <= 0:
+            continue
+        if damped:
+            av, aw = np.exp(-dt / TAU_COAST_V), np.exp(-dt / TAU_COAST_W)
+            gv, gw = TAU_COAST_V * (1 - av), TAU_COAST_W * (1 - aw)
+        else:
+            av = aw = 1.0
+            gv = gw = dt
+        p = p + v * gv
+        R = exp_so3(w * gw) @ R
+        v, w = v * av, w * aw
+        segs.append((dt, gv, gw, av, aw))
+    return p, R, v, w, segs
+
+
 CHI2_6 = 22.46          # chi-square(6) at p = 0.001
 CHI2_1 = 10.83
 CHI2_3 = 16.27          # chi-square(3) at p = 0.001
@@ -66,6 +104,10 @@ class RigidBodyKF:
         self.w_max = w_max                    # rad/s: a kendo tip (0.8 m) tops out around 20-25 m/s -> ~30 rad/s
         self.max_rot_jump = np.radians(max_rot_jump_deg)   # bigger orientation jumps = a flipped mono pose
         self.rot_rejects = 0
+        self.last_d2 = None                   # Mahalanobis distance of the last cube measurement
+        self._rejected = []                   # recent rejected sword orientations (for re-anchoring)
+        self.reanchors = 0
+        self.last_rot_used = False            # did the last cube update fuse its orientation?
         self.p = self.R = self.v = self.w = None
         self.P = None
         self.t = self.t_meas = None
@@ -89,28 +131,47 @@ class RigidBodyKF:
     def predict(self, t):
         if self.p is None:
             return
-        dt = t - self.t
-        if dt <= 0:
+        if t <= self.t:
             return
-        Rw = exp_so3(self.w * dt)
-        self.p = self.p + self.v * dt
-        self.R = Rw @ self.R
+        if t - self.t > 1 / 60:                          # long gaps: sub-steps (the per-step Q is a short-dt form)
+            n = int(np.ceil((t - self.t) * 60))
+            for tk in np.linspace(self.t, t, n + 1)[1:-1]:
+                self.predict(float(tk))
+        w0 = self.w
+        self.p, self.R, self.v, self.w, segs = propagate(self.p, self.R, self.v, self.w, self.t, t, self.t_meas)
         I = np.eye(3)
-        F = np.eye(12)
-        F[0:3, 6:9] = I * dt
-        F[3:6, 3:6] = Rw
-        F[3:6, 9:12] = I * dt
-        Q = np.zeros((12, 12))
-        for (i, j), q in (((0, 6), self.q_a), ((3, 9), self.q_al)):
-            Q[i:i + 3, i:i + 3] = I * q * dt ** 3 / 3
-            Q[i:i + 3, j:j + 3] = Q[j:j + 3, i:i + 3] = I * q * dt ** 2 / 2
-            Q[j:j + 3, j:j + 3] = I * q * dt
-        self.P = F @ self.P @ F.T + Q
+        for dt, gv, gw, av, aw in segs:
+            F = np.eye(12)
+            F[0:3, 6:9] = I * gv
+            F[3:6, 3:6] = exp_so3(w0 * gw)
+            F[3:6, 9:12] = I * gw
+            F[6:9, 6:9] = I * av
+            F[9:12, 9:12] = I * aw
+            w0 = w0 * aw
+            Q = np.zeros((12, 12))
+            damped = av < 1.0
+            qa = 2 * SIG_COAST_V ** 2 / TAU_COAST_V if damped else self.q_a
+            qal = 2 * SIG_COAST_W ** 2 / TAU_COAST_W if damped else self.q_al
+            for (i, j), q in (((0, 6), qa), ((3, 9), qal)):
+                Q[i:i + 3, i:i + 3] = I * q * dt ** 3 / 3
+                Q[i:i + 3, j:j + 3] = Q[j:j + 3, i:i + 3] = I * q * dt ** 2 / 2
+                Q[j:j + 3, j:j + 3] = I * q * dt
+            self.P = F @ self.P @ F.T + Q
+            if damped:                                   # physical bounds on the spread (keeps P positive definite)
+                d = np.ones(12)
+                for (i, cap) in ((0, MAX_SIG_P), (3, MAX_SIG_TH)):
+                    sg = np.sqrt(np.trace(self.P[i:i + 3, i:i + 3]) / 3)
+                    if sg > cap:
+                        d[i:i + 3] = cap / sg
+                if np.any(d < 1):
+                    self.P = self.P * np.outer(d, d)
         self.t = t
 
     def _correct(self, y, H, Rn, gate):
         S = H @ self.P @ H.T + Rn
         d2 = float(y @ np.linalg.solve(S, y))
+        if len(y) > 1:
+            self.last_d2 = d2
         if d2 > gate:
             return False, d2
         K = self.P @ H.T @ np.linalg.inv(S)
@@ -127,9 +188,10 @@ class RigidBodyKF:
         return True, d2
 
     # ------------------------------------------------------------------ measurements
-    def update_cube(self, T_world_cube, T_sword_cube, t, sig_p, sig_th):
+    def update_cube(self, T_world_cube, T_sword_cube, t, sig_p, sig_th, use_rot=True):
         """A cube's measured pose (world). T_sword_cube = identity for the base cube, T_sword_tip for the tip.
-        Returns True if used (or the track was (re)started from it)."""
+        use_rot=False: position only (e.g. a tip cube whose mount twist was never measured - its orientation would
+        disagree with the base cube's by that unknown twist). Returns True if used (or the track was (re)started)."""
         Rm, tm = T_world_cube[:3, :3], T_world_cube[:3, 3]
         Rc, tc = T_sword_cube[:3, :3], T_sword_cube[:3, 3]
         R0 = Rm @ Rc.T                                     # sword orientation implied by this cube
@@ -144,13 +206,36 @@ class RigidBodyKF:
         # (planar ambiguity, measured 100-145 deg jumps on iPhone footage) while its position is fine. A flipped
         # orientation must not reach the filter - it would spin w up to tens of rad/s. Then use position only.
         S_th = self.P[3:6, 3:6] + np.eye(3) * sig_th ** 2
-        rot_ok = (np.linalg.norm(y_th) < self.max_rot_jump and float(y_th @ np.linalg.solve(S_th, y_th)) < CHI2_3)
+        rot_ok = use_rot and (np.linalg.norm(y_th) < self.max_rot_jump and float(y_th @ np.linalg.solve(S_th, y_th)) < CHI2_3)
+        if use_rot and not rot_ok:
+            # Re-anchoring: the gate must not lock the filter out forever. If the last 3 rejected orientations agree
+            # with each other (within 15 deg) they are not random flips - the FILTER is wrong (e.g. it drifted while
+            # coasting). Take the measured orientation, stop the spin, and make both uncertain again.
+            self._rejected = [(tt, RR) for tt, RR in self._rejected if t - tt < 0.3] + [(t, R0)]
+            if len(self._rejected) >= 3 and all(np.linalg.norm(log_so3(RR @ R0.T)) < np.radians(15)
+                                                for _, RR in self._rejected[-3:]):
+                self.R = R0.copy()
+                self.w = np.zeros(3)
+                self.P[3:6, :] = 0
+                self.P[:, 3:6] = 0
+                self.P[9:12, :] = 0
+                self.P[:, 9:12] = 0
+                self.P[3:6, 3:6] = np.eye(3) * sig_th ** 2
+                self.P[9:12, 9:12] = np.eye(3) * 100.0
+                self._rejected = []
+                self.reanchors += 1
+                a = self.R @ tc
+                y_th = np.zeros(3)
+                rot_ok = True
+        else:
+            self._rejected = []
         H = np.zeros((6, 12))
         H[0:3, 0:3] = np.eye(3)
         H[0:3, 3:6] = -skew(a)
         H[3:6, 3:6] = np.eye(3)
         y = np.r_[tm - (self.p + a), y_th]
         Rn = np.diag([sig_p ** 2] * 3 + [sig_th ** 2] * 3)
+        self.last_rot_used = bool(rot_ok)
         if rot_ok:
             used, _ = self._correct(y, H, Rn, CHI2_6)
         else:
@@ -192,11 +277,31 @@ class RigidBodyKF:
         """(p1, v1, p2, v2, spine) predicted to time t without changing the filter."""
         if self.p is None:
             return None
-        dt = 0.0 if t is None else max(0.0, t - self.t)
-        p = self.p + self.v * dt
-        R = exp_so3(self.w * dt) @ self.R
+        p, R, v, w = self.p, self.R, self.v, self.w
+        if t is not None and t > self.t:
+            p, R, v, w, _ = propagate(p, R, v, w, self.t, t, self.t_meas)
         a = R @ self.T_tip[:3, 3]
-        return p, self.v.copy(), p + a, self.v + np.cross(self.w, a), R[:, 1].copy()
+        return p, v.copy(), p + a, v + np.cross(w, a), R[:, 1].copy()
+
+    def path(self, t, horizon=0.6, n=12):
+        """Predicted future (p1, p2) from t to t + horizon with the same motion model (for drawing)."""
+        out = []
+        for k in range(1, n + 1):
+            st = self.state(t + horizon * k / n)
+            out.append((st[0], st[2]))
+        return out
+
+    def sigmas(self):
+        """1-sigma (RMS over axes) of: base position (m), tip position (m, through the lever arm), orientation (rad),
+        angular velocity (rad/s)."""
+        if self.P is None:
+            return None
+        a = self.R @ self.T_tip[:3, 3]
+        J = np.zeros((3, 12))
+        J[:, 0:3] = np.eye(3)
+        J[:, 3:6] = -skew(a)
+        r = lambda M: float(np.sqrt(np.trace(M) / 3))
+        return r(self.P[0:3, 0:3]), r(J @ self.P @ J.T), r(self.P[3:6, 3:6]), r(self.P[9:12, 9:12])
 
     def pose(self):
         T = np.eye(4)

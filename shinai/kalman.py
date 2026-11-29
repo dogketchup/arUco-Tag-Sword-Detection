@@ -20,6 +20,7 @@ class PointKF:
         self.t = None
         self.t_meas = None
         self.misses = 0
+        self.last_d2 = None   # Mahalanobis distance of the last cube measurement (innovation test)
 
     @property
     def ok(self):
@@ -59,6 +60,7 @@ class PointKF:
         S = H @ self.P @ H.T + np.eye(3) * r * r
         y = z - H @ self.x
         d2 = float(y @ np.linalg.solve(S, y))
+        self.last_d2 = d2
         if d2 > self.gate:
             self.misses += 1
             if self.misses > 3:          # consistently far away: the track was wrong, restart
@@ -99,6 +101,10 @@ class PointKF:
             return self.x[:3].copy(), self.x[3:].copy()
         dt = t - self.t
         return self.x[:3] + self.x[3:] * dt, self.x[3:].copy()
+
+    def sigma(self):
+        """1-sigma position uncertainty (m, RMS over the axes)."""
+        return None if self.P is None else float(np.sqrt(np.trace(self.P[:3, :3]) / 3))
 
     def stale(self, t):
         return self.x is None or self.t_meas is None or t - self.t_meas > self.max_coast

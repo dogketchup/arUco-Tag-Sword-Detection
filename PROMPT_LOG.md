@@ -1168,3 +1168,84 @@ Mid-turn:
 **Summary of what was done:** Committed all work since `f1c12cf` on `shinai-pipeline` and pushed it.
 - Excluded from git (added to `.gitignore`): `analysis/out/*.mp4`, about 690 MB with files over GitHub's 100 MB limit; `analysis/out/*.log`; and temporary test world files.
 - The analysis plots, CSVs and events JSONs are committed.
+
+## (btw side question) — 2026-11-28, during Prompt 39
+> (question not visible in the main conversation; reconstructed from the answer) Is the rigid-body filter working, and is it in the Kalman predict step?
+
+**Summary of the answer** (pasted back with "add to btw"):
+- Yes, in both predict and update; off by default (`--rigid` / `RIGID=1`).
+- Predict moves the whole sword as one body: p += v dt, R ← Exp(w dt) R, constant v and w, P ← F P Fᵀ + Q (12x12). p1 = p, p2 = p + R t_tip, so a gap follows the arc and the length can't drift.
+- Update: cube pose (position + orientation, with flip rejection) and shaft-line planes on both ends.
+- Evidence: 18 tests pass (6 rigid); IMG_7608 71 vs 72% coverage, length exact at 810 mm, tip-speed p95 2.0 vs 2.7 m/s; base hidden 0.01 vs 573 mm length error; 0.2 s gap 184 vs 553 mm.
+- Bugs fixed: flipped-orientation spin (50 m/s), and lock-out on a session replay (re-anchoring; unmeasured tip mount used for position only).
+- Weak spots:
+  - w noisy at 30 fps;
+  - far cubes slightly jumpier (108 vs 77 mm);
+  - not in C++;
+  - the viewer ghost uses its own damped prediction (`ghost.py`) seeded from the filter, not the filter's predict step.
+
+## (btw side question) — 2026-11-28, during Prompt 39
+> (question not visible in the main conversation; reconstructed from the answer) Is there a web UI running, and what's in it?
+
+**Summary of the answer** (pasted back with "add to btw"):
+- The tracker serves it: `make up` → http://localhost:8080 (`make web`), with the tutorial at /tutorial; `make fpv` → :8080 and :8090 (8081 is taken); standalone with `--web PORT`.
+- It has: MJPEG camera view, three.js swords, stream table, judge recording (4 labels + discard), SVM CSV recording, live toggles (Kalman / contours / shaft lines), and status pills.
+- Two earlier UI bugs were fixed.
+- Not in it yet: ghost, rigid toggle, Kalman readouts (a small follow-up).
+
+## Prompt 40 — 2026-11-28
+> ghost mode looks like it stays still when tracking and confidence long is that how the rigidbody perdict should function?
+
+**Summary of the answer:** No; this is the difference between the ghost and the filter's predict step.
+- The ghost (`shinai/ghost.py`) is a separate damped prediction (tau 0.12 s, capped at 90° of swing and 0.5 m of hand travel), so it stops within about 0.4 s and then sits still while only its opacity fades over 8 s.
+- The filter's predict step is constant twist: it would keep spinning forever, and only its covariance would grow.
+- Neither is right for long gaps. The proper model is a damped-velocity (Singer / Ornstein-Uhlenbeck) predict inside the filter, used for both coasting and the ghost, with the growing covariance shown as the confidence bubble instead of a fixed fade.
+- Offered to implement it after the running re-renders.
+
+## Prompt 39 — 2026-11-28
+> can we update the export folder with the ghost perdiction visual and extra kalman terms
+
+## Prompt 41 — 2026-11-28
+> yea use the filters predict for the ghost, the point is to track trajectory and approximate pose even when losing visual
+
+Mid-turn:
+> can all confidence entries in the update step of kalman (tag pose, sword line, square contour,subsequent entgries) be shown as traslucent uncertainties
+
+**Summary of what was done (Prompts 39 + 41):**
+
+**Kalman terms in every message** (`head.kf`)
+- Rigid filter: base and tip 1-sigma (mm), orientation sigma, spin w with its sigma, innovation d2, rejected flips, re-anchors.
+- Point filters: sigma of each end and d2.
+
+**Ghost = the filter's predict step** (`rigid_kf.propagate`)
+- Constant twist while measurements arrive; after 0.05 s without one, a damped twist (tau_v 0.15 s, tau_w 0.10 s), so a lost cut carries on about w·tau through its arc and settles.
+- Coasting noise is "normal handling" (sigma_v 1 m/s, sigma_w 3 rad/s), bounded at 0.8 m position and 90° orientation, with 1/60 s sub-steps.
+- The tracker keeps sending the prediction for up to 8 s as `source: "ghost"` (valid = false, `ghost_age`, growing sigmas).
+- `ghost.py` is now a thin wrapper over the same model: path, alpha from the tip sigma, and a fallback when there is no stream or with the point filters.
+- On IMG_7608, 396 frames that used to be "lost" are now ghost frames (max age 4.0 s).
+
+**Measurements shown as translucent 2-sigma shapes** (`head.meas`, `shinai/vis_meas.py`)
+- Cube pose: a sphere at the measured centre (cyan stereo, blue mono, orange contour-only, blended for tags plus contours) with a whisker along the measured blade (thin red when the orientation was not fused).
+- Shaft line: a slab on the measured plane through the camera, 2-sigma thick (green).
+- Rejected by the gate: red.
+
+**Where it's shown**
+- Offscreen renderer (record_all / slow-mo videos): filter bubbles, velocity and spin arrows, ghost with its sigma bubbles and path, a two-line HUD per sword, and a 4-line legend.
+- Live viewer: the same, plus an M key and button to toggle the measurements.
+- Slow-mo footage: dashed pale-blue ghost labelled "GHOST (Kalman prediction)".
+
+**Bugs found and fixed**
+- Lock-out: on a session replay, every correct orientation was rejected (700° sigma, blade spinning). Fixed with re-anchoring after 3 agreeing rejected orientations.
+- sword_1's unmeasured tip mount is now used for position only.
+- `find4export`'s stability score now also rejects impossible tip jumps (the rigid filter's length is always exact).
+
+**Tests and performance**
+- Gap test now uses a braking cut: rigid 188 mm vs straight line 486 mm. New coasting test. 20 tests pass.
+- Session replay with the fix: sword_1 tip jitter is the same as the point filters (35 mm); far sword_2 is worse (108 vs 77 mm). Open: make sigma_theta grow with distance.
+
+**Re-rendered** all four iPhone clips (rigid, lines, slow-mo) and the three live sessions (`recordings/session_*/rerender/`, replay of raw.avi at the recorded timestamps), then rebuilt `export/` with `find4export`, which prefers the re-renders.
+
+## Prompt 42 — 2026-11-28
+> commit current changes and attempt to tweak confidences based on best detection
+
+**Summary of what was done:** see below.

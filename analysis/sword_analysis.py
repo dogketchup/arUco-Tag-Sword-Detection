@@ -95,14 +95,26 @@ def render_slowmo_mujoco(video, out_path, rows, points, A, events, cal, slow=0.2
         for (k0, a), (k1, b) in zip(trail, trail[1:]):
             if k1 - k0 <= 2:
                 cv2.line(img, tuple(a.astype(int)), tuple(b.astype(int)), (40, 40, 230), 3)
-        cam = cv2.resize(img, (view_w, height), interpolation=cv2.INTER_AREA)
         sim = mj.render([r], points[k] or {'T_world_cam1': T_UPRIGHT_CAM.tolist(), 'frame_id': 'camera_upright'})
+        gi = mj.ghost_info.get(r['head']['sword'])
+        if gi is not None:                                    # ghost: dashed pale-blue blade + predicted tip path
+            g1, g2, age, path, _ = gi
+            pc = (Ti[:3, :3] @ np.array([g1, g2] + [q2 for _, q2 in path]).T).T + Ti[:3, 3]
+            if np.all(pc[:, 2] > 0.05):
+                px = cv2.projectPoints(pc, np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2).astype(int)
+                for u in np.linspace(0, 1, 12)[::2]:
+                    a_, b_ = px[0] + (px[1] - px[0]) * u, px[0] + (px[1] - px[0]) * min(u + 1 / 11, 1)
+                    cv2.line(img, tuple(a_.astype(int)), tuple(b_.astype(int)), (255, 215, 170), 4)
+                for q in px[2:]:
+                    cv2.circle(img, tuple(q), 5, (255, 215, 170), -1)
+                cv2.putText(img, f'GHOST {age:.2f}s', tuple(px[1] + [12, -12]), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 215, 170), 2)
+        cam = cv2.resize(img, (view_w, height), interpolation=cv2.INTER_AREA)
         frame = np.hstack([cam, sim])
         bar = np.zeros((70, frame.shape[1], 3), np.uint8)
         ev = label_at.get(k)
         txt = (f"CUT  {ev['type']}  peak {ev['peak_tip_speed_mps']} m/s" if ev and ev['kind'] == 'cut' else
                f"GUARD  {ev['type']}  blade {ev['elevation_deg']:+.0f} deg" if ev else
-               ('not tracked' if not A['valid'][k] else f"tip {A['speed'][k]:.1f} m/s  blade {A['elev'][k]:+.0f} deg"))
+               (('GHOST (Kalman prediction)' if gi is not None else 'not tracked') if not A['valid'][k] else f"tip {A['speed'][k]:.1f} m/s  blade {A['elev'][k]:+.0f} deg"))
         cv2.putText(bar, f"{os.path.basename(video)}  t {A['t'][k]:6.2f} s  ({slow:g}x speed)   {txt}   [{r['head']['source']}]",
                     (14, 46), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
         frame = np.vstack([bar, frame])

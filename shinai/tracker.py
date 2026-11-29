@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
-from .rigid_kf import RigidBodyKF
+from .rigid_kf import GHOST_MAX, RigidBodyKF
 from .kalman import DirectionFilter, PointKF
 from .pose import estimate, estimate_with_contours, make_detector, triangulate
 
@@ -181,11 +181,15 @@ class Tracker:
             W = self.world
             m1 = m2 = None
             line_used = False
+            ghost_age = None
+            tr.meas = []                    # every measurement offered to the update step this frame (for display)
             if self.use_kalman and self.rigid:
                 rk = tr.rkf
-                for pr, T_sc in ((pb, np.eye(4)), (pt, s.T_base_tip)):
-                    if pr:
-                        rk.update_cube(W.T @ pr.T, T_sc, t, MEAS_SIGMA[pr.mode], ROT_SIGMA[pr.mode])
+                for which, pr, T_sc, rot in (('base', pb, np.eye(4), True), ('tip', pt, s.T_base_tip, s.tip_mount_measured)):
+                    if pr:      # tip orientation only once its mount was measured (calibration/measure_sword.py)
+                        Tw = W.T @ pr.T
+                        ok = rk.update_cube(Tw, T_sc, t, MEAS_SIGMA[pr.mode], ROT_SIGMA[pr.mode], use_rot=rot)
+                        tr.meas.append(self._cube_meas(which, pr, Tw, ok, rk.last_rot_used))
                 if (self.shaft_lines and not (pb and pt) and rk.ok
                         and t - max(tr.t_base, tr.t_tip) <= LINE_MAX_AGE):
                     line_used = self._shaft_line_update(tr, d1, d2, t)
@@ -196,25 +200,29 @@ class Tracker:
                     p1, v1, p2, v2, sp = st
                     tr.spine.v, tr.spine.t = sp, t
                 stale = rk.stale(t)
+                if stale and rk.ok and rk.t_meas is not None and t - rk.t_meas <= GHOST_MAX:
+                    ghost_age = t - rk.t_meas                # lost: keep sending the filter's prediction
                 if p1 is None:
                     source = 'lost'
                 elif pb or pt:
                     source = (pb or pt).mode + ('+line' if line_used else '')
                 else:
-                    source = ('line' if line_used else 'predicted') if not stale else 'lost'
+                    source = ('line' if line_used else 'predicted') if not stale else ('ghost' if ghost_age is not None else 'lost')
             else:
                 spine = None
                 m1 = m2 = None                                   # this frame's measured points (world), for Kalman-off
                 if pb:
                     m1 = W.apply(pb.T[:3, 3])
-                    tr.kf1.update(m1, t, MEAS_SIGMA[pb.mode])
+                    ok = tr.kf1.update(m1, t, MEAS_SIGMA[pb.mode])
+                    tr.meas.append(self._cube_meas('base', pb, W.T @ pb.T, ok, False))
                     spine = W.apply_dir(pb.T[:3, 1])
                     if not pt:
                         m2 = W.apply((pb.T @ s.T_base_tip)[:3, 3])
                         tr.kf2.update(m2, t, EXTRAP_SIGMA)
                 if pt:
                     m2 = W.apply(pt.T[:3, 3])
-                    tr.kf2.update(m2, t, MEAS_SIGMA[pt.mode])
+                    ok = tr.kf2.update(m2, t, MEAS_SIGMA[pt.mode])
+                    tr.meas.append(self._cube_meas('tip', pt, W.T @ pt.T, ok, False))
                     if not pb:
                         Tb = pt.T @ np.linalg.inv(s.T_base_tip)
                         m1 = W.apply(Tb[:3, 3])
@@ -260,7 +268,10 @@ class Tracker:
                             'rms_px': round(max([p.rms_px for p in (pb, pt) if p] or [0.0]), 3),
                             'spine': [round(float(v), 5) for v in (tr.spine.v if tr.spine.v is not None else [0, 1, 0])],
                             'frame_id': W.name,
-                            'filter': ('rigid' if self.rigid else 'points') if self.use_kalman else 'raw'},
+                            'filter': ('rigid' if self.rigid else 'points') if self.use_kalman else 'raw',
+                            'kf': self._kf_terms(tr),
+                            'ghost_age': None if ghost_age is None else round(ghost_age, 3),
+                            'meas': tr.meas},
                    'p1': [round(float(v), 5) for v in (p1 if p1 is not None else z)],
                    'p2': [round(float(v), 5) for v in (p2 if p2 is not None else z)],
                    'v1': [round(float(v), 4) for v in (v1 if v1 is not None else z)],
@@ -274,6 +285,34 @@ class Tracker:
             self.fps = 0.9 * self.fps + 0.1 / (t - self._tprev) if self.fps else 1 / (t - self._tprev)
         self._tprev = t
         return msgs
+
+    @staticmethod
+    def _cube_meas(which, pr, Tw, used, rot_used):
+        """A cube-pose measurement for display: where it says the cube is (world), its 1-sigma, and whether the
+        filter used it (position) and its orientation."""
+        return {'k': 'cube', 'body': which, 'mode': pr.mode, 'p': [round(float(v), 4) for v in Tw[:3, 3]],
+                'z': [round(float(v), 4) for v in Tw[:3, 2]], 'sig_mm': round(MEAS_SIGMA[pr.mode] * 1000, 1),
+                'sig_rot_deg': round(float(np.degrees(ROT_SIGMA[pr.mode])), 2), 'used': bool(used),
+                'rot_used': bool(rot_used), 'n_tags': pr.n_tags, 'rms_px': round(pr.rms_px, 2)}
+
+    def _kf_terms(self, tr):
+        """Filter internals for display/logging: 1-sigma of each end (mm), innovation (Mahalanobis d2 of the last
+        cube measurement; ~chi-square, large = surprising), and for the rigid filter the spin and its sigma."""
+        if not self.use_kalman:
+            return {}
+        if self.rigid:
+            rk = tr.rkf
+            sg = rk.sigmas()
+            if sg is None:
+                return {}
+            return {'sig1_mm': round(sg[0] * 1000, 1), 'sig2_mm': round(sg[1] * 1000, 1),
+                    'sig_rot_deg': round(float(np.degrees(sg[2])), 2), 'w': [round(float(v), 3) for v in rk.w],
+                    'sig_w': round(sg[3], 2), 'd2': None if rk.last_d2 is None else round(rk.last_d2, 2),
+                    'rot_rejects': rk.rot_rejects, 'reanchors': rk.reanchors}
+        s1, s2 = tr.kf1.sigma(), tr.kf2.sigma()
+        d = [k.last_d2 for k in (tr.kf1, tr.kf2) if k.last_d2 is not None]
+        return {'sig1_mm': None if s1 is None else round(s1 * 1000, 1), 'sig2_mm': None if s2 is None else round(s2 * 1000, 1),
+                'd2': round(max(d), 2) if d else None}
 
     # ------------------------------------------------------------------
     def points_message(self, t, d1, d2, poses):
@@ -343,10 +382,19 @@ class Tracker:
             sig = [max(0.004, Pc[2] * LINE_SIGMA_PX / K[0, 0]) * (1.5 if res['edges'] == 1 else 1.0) for Pc in Q]
             if self.rigid:
                 # both ends of the axis; sigma at each end from the trimmed segment ends' depths
-                used |= tr.rkf.update_plane(n_w, d_w, t, sig)
-                continue
-            for kf, sigma in ((tr.kf1, sig[0]), (tr.kf2, sig[1])):
-                used |= kf.update_plane(n_w, d_w, t, sigma)
+                ok = tr.rkf.update_plane(n_w, d_w, t, sig)
+            else:
+                ok = False
+                for kf, sigma in ((tr.kf1, sig[0]), (tr.kf2, sig[1])):
+                    ok |= kf.update_plane(n_w, d_w, t, sigma)
+            used |= ok
+            # for display: the measured plane around the predicted blade (both ends projected onto it)
+            ends = [P - (n_w @ P + d_w) * n_w for P in (P1, P2)]
+            cam_w = np.linalg.inv(T_cam_world)[:3, 3]
+            tr.meas.append({'k': 'line', 'eye': cam, 'n': [round(float(v), 5) for v in n_w], 'd': round(d_w, 5),
+                            'a': [round(float(v), 4) for v in ends[0]], 'b': [round(float(v), 4) for v in ends[1]],
+                            'cam': [round(float(v), 4) for v in cam_w], 'sig_mm': [round(x * 1000, 1) for x in sig],
+                            'edges': res['edges'], 'used': bool(ok)})
         return used
 
     @staticmethod

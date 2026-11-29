@@ -3,7 +3,7 @@
  "calibration": "calibration/iphone15pro_landscape.json",
  "sword": "sword_2",
  "frames": 1243,
- "tracked_fraction": 0.762,
+ "tracked_fraction": 0.763,
  "events": [
   {
    "kind": "guard",
@@ -13,21 +13,39 @@
    "start_s": 1.901,
    "end_s": 3.869,
    "duration_s": 1.968,
-   "elevation_deg": 82.8,
+   "elevation_deg": 82.9,
    "heading_deg": 9.8,
    "base_height_vs_camera_m": 0.145
   },
   {
    "kind": "guard",
    "type": "chudan",
-   "start_frame": 169,
+   "start_frame": 160,
    "end_frame": 211,
-   "start_s": 5.637,
+   "start_s": 5.336,
    "end_s": 7.037,
-   "duration_s": 1.401,
-   "elevation_deg": -1.5,
-   "heading_deg": -9.3,
+   "duration_s": 1.701,
+   "elevation_deg": -1.6,
+   "heading_deg": -9.4,
    "base_height_vs_camera_m": -0.322
+  },
+  {
+   "kind": "cut",
+   "type": "rising (kiriage)",
+   "start_frame": 212,
+   "end_frame": 234,
+   "start_s": 7.071,
+   "end_s": 7.804,
+   "duration_s": 0.734,
+   "peak_tip_speed_mps": 1.53,
+   "tip_path_m": [
+    -0.476,
+    0.167,
+    0.809
+   ],
+   "elevation_start_deg": 2.1,
+   "elevation_end_deg": 13.7,
+   "tracked_fraction": 1.0
   },
   {
    "kind": "guard",
@@ -38,62 +56,62 @@
    "end_s": 9.572,
    "duration_s": 0.934,
    "elevation_deg": 58.8,
-   "heading_deg": -144.7,
+   "heading_deg": -144.8,
    "base_height_vs_camera_m": 0.149
   },
   {
    "kind": "guard",
    "type": "chudan",
-   "start_frame": 306,
+   "start_frame": 299,
    "end_frame": 345,
-   "start_s": 10.206,
+   "start_s": 9.972,
    "end_s": 11.506,
-   "duration_s": 1.301,
-   "elevation_deg": 14.3,
-   "heading_deg": -14.6,
-   "base_height_vs_camera_m": -0.339
+   "duration_s": 1.534,
+   "elevation_deg": 14.4,
+   "heading_deg": -14.5,
+   "base_height_vs_camera_m": -0.34
   },
   {
    "kind": "guard",
    "type": "chudan",
-   "start_frame": 436,
-   "end_frame": 452,
-   "start_s": 14.542,
-   "end_s": 15.075,
+   "start_frame": 437,
+   "end_frame": 453,
+   "start_s": 14.575,
+   "end_s": 15.109,
    "duration_s": 0.534,
-   "elevation_deg": 4.3,
+   "elevation_deg": 4.9,
    "heading_deg": 42.5,
-   "base_height_vs_camera_m": -0.235
+   "base_height_vs_camera_m": -0.233
   },
   {
    "kind": "guard",
    "type": "chudan",
-   "start_frame": 455,
-   "end_frame": 481,
-   "start_s": 15.175,
-   "end_s": 16.042,
-   "duration_s": 0.867,
-   "elevation_deg": 5.1,
-   "heading_deg": 44.2,
-   "base_height_vs_camera_m": -0.222
+   "start_frame": 461,
+   "end_frame": 480,
+   "start_s": 15.375,
+   "end_s": 16.009,
+   "duration_s": 0.634,
+   "elevation_deg": 5.8,
+   "heading_deg": 44.6,
+   "base_height_vs_camera_m": -0.225
   },
   {
    "kind": "cut",
    "type": "diagonal (kesa) L",
-   "start_frame": 482,
-   "end_frame": 501,
-   "start_s": 16.076,
-   "end_s": 16.709,
-   "duration_s": 0.634,
-   "peak_tip_speed_mps": 2.94,
+   "start_frame": 481,
+   "end_frame": 502,
+   "start_s": 16.042,
+   "end_s": 16.743,
+   "duration_s": 0.7,
+   "peak_tip_speed_mps": 2.09,
    "tip_path_m": [
-    -0.579,
-    -0.15,
-    -1.232
+    -0.514,
+    -0.156,
+    -0.568
    ],
-   "elevation_start_deg": 3.4,
+   "elevation_start_deg": 4.3,
    "elevation_end_deg": null,
-   "tracked_fraction": 0.9
+   "tracked_fraction": 0.95
   },
   {
    "kind": "guard",
@@ -103,81 +121,69 @@
    "start_s": 17.31,
    "end_s": 18.144,
    "duration_s": 0.834,
-   "elevation_deg": 36.6,
-   "heading_deg": 1.8,
-   "base_height_vs_camera_m": 0.118
-  },
-  {
-   "kind": "cut",
-   "type": "rising (kiriage)",
-   "start_frame": 545,
-   "end_frame": 554,
-   "start_s": 18.177,
-   "end_s": 18.477,
-   "duration_s": 0.3,
-   "peak_tip_speed_mps": 2.02,
-   "tip_path_m": [
-    -0.225,
-    -0.321,
-    0.461
-   ],
-   "elevation_start_deg": 44.0,
-   "elevation_end_deg": null,
-   "tracked_fraction": 0.8
-  },
-  {
-   "kind": "guard",
-   "type": "side (waki)",
-   "start_frame": 576,
-   "end_frame": 587,
-   "start_s": 19.211,
-   "end_s": 19.578,
-   "duration_s": 0.367,
-   "elevation_deg": -13.6,
-   "heading_deg": -72.6,
-   "base_height_vs_camera_m": -0.266
-  },
-  {
-   "kind": "guard",
-   "type": "side (waki)",
-   "start_frame": 589,
-   "end_frame": 628,
-   "start_s": 19.644,
-   "end_s": 20.945,
-   "duration_s": 1.301,
-   "elevation_deg": -27.1,
-   "heading_deg": -78.2,
-   "base_height_vs_camera_m": -0.25
-  },
-  {
-   "kind": "guard",
-   "type": "chudan",
-   "start_frame": 671,
-   "end_frame": 722,
-   "start_s": 22.379,
-   "end_s": 24.08,
-   "duration_s": 1.701,
-   "elevation_deg": 0.9,
-   "heading_deg": -29.5,
-   "base_height_vs_camera_m": 0.132
+   "elevation_deg": 36.2,
+   "heading_deg": 2.2,
+   "base_height_vs_camera_m": 0.12
   },
   {
    "kind": "cut",
    "type": "withdraw (hiki)",
-   "start_frame": 723,
-   "end_frame": 756,
-   "start_s": 24.114,
-   "end_s": 25.214,
-   "duration_s": 1.101,
-   "peak_tip_speed_mps": 2.95,
+   "start_frame": 545,
+   "end_frame": 550,
+   "start_s": 18.177,
+   "end_s": 18.344,
+   "duration_s": 0.167,
+   "peak_tip_speed_mps": 1.67,
    "tip_path_m": [
-    0.159,
-    -1.505,
-    0.853
+    -0.136,
+    -0.143,
+    0.121
    ],
-   "elevation_start_deg": 10.0,
-   "elevation_end_deg": null,
-   "tracked_fraction": 0.94
+   "elevation_start_deg": 44.0,
+   "elevation_end_deg": 60.5,
+   "tracked_fraction": 1.0
+  },
+  {
+   "kind": "guard",
+   "type": "side (waki)",
+   "start_frame": 591,
+   "end_frame": 628,
+   "start_s": 19.711,
+   "end_s": 20.945,
+   "duration_s": 1.234,
+   "elevation_deg": -27.1,
+   "heading_deg": -78.3,
+   "base_height_vs_camera_m": -0.248
+  },
+  {
+   "kind": "guard",
+   "type": "chudan",
+   "start_frame": 681,
+   "end_frame": 725,
+   "start_s": 22.713,
+   "end_s": 24.18,
+   "duration_s": 1.467,
+   "elevation_deg": -0.1,
+   "heading_deg": -30.9,
+   "base_height_vs_camera_m": 0.129
+  },
+  {
+   "kind": "cut",
+   "type": "withdraw (hiki)",
+   "start_frame": 726,
+   "end_frame": 753,
+   "start_s": 24.214,
+   "end_s": 25.114,
+   "duration_s": 0.901,
+   "peak_tip_speed_mps": 2.97,
+   "tip_path_m": [
+    0.319,
+    -1.02,
+    0.699
+   ],
+   "elevation_start_deg": 12.3,
+   "elevation_end_deg": 60.4,
+   "tracked_fraction": 1.0
   },
   {
    "kind": "guard",
@@ -195,30 +201,30 @@
    "kind": "cut",
    "type": "diagonal (kesa) L",
    "start_frame": 855,
-   "end_frame": 884,
+   "end_frame": 885,
    "start_s": 28.516,
-   "end_s": 29.483,
-   "duration_s": 0.967,
-   "peak_tip_speed_mps": 5.66,
+   "end_s": 29.517,
+   "duration_s": 1.001,
+   "peak_tip_speed_mps": 5.15,
    "tip_path_m": [
-    -1.191,
-    -0.489,
-    -1.98
+    -0.585,
+    -0.255,
+    -0.866
    ],
-   "elevation_start_deg": 31.2,
-   "elevation_end_deg": null,
-   "tracked_fraction": 0.93
+   "elevation_start_deg": 31.4,
+   "elevation_end_deg": -46.0,
+   "tracked_fraction": 1.0
   },
   {
    "kind": "guard",
    "type": "chudan",
-   "start_frame": 890,
+   "start_frame": 893,
    "end_frame": 921,
-   "start_s": 29.683,
+   "start_s": 29.783,
    "end_s": 30.717,
-   "duration_s": 1.034,
-   "elevation_deg": -2.6,
-   "heading_deg": -21.4,
+   "duration_s": 0.934,
+   "elevation_deg": -3.1,
+   "heading_deg": -21.5,
    "base_height_vs_camera_m": 0.179
   },
   {
@@ -230,7 +236,7 @@
    "end_s": 31.885,
    "duration_s": 0.334,
    "elevation_deg": 36.1,
-   "heading_deg": -28.7,
+   "heading_deg": -28.6,
    "base_height_vs_camera_m": -0.302
   },
   {
@@ -241,13 +247,13 @@
    "start_s": 31.918,
    "end_s": 32.752,
    "duration_s": 0.834,
-   "peak_tip_speed_mps": 4.76,
+   "peak_tip_speed_mps": 4.64,
    "tip_path_m": [
-    1.479,
-    -1.604,
-    -1.093
+    0.852,
+    -1.0,
+    -0.567
    ],
-   "elevation_start_deg": 39.0,
+   "elevation_start_deg": 38.9,
    "elevation_end_deg": null,
    "tracked_fraction": 0.92
   },
@@ -255,31 +261,31 @@
    "kind": "guard",
    "type": "chudan",
    "start_frame": 1001,
-   "end_frame": 1055,
+   "end_frame": 1054,
    "start_s": 33.385,
-   "end_s": 35.186,
-   "duration_s": 1.801,
-   "elevation_deg": 7.9,
-   "heading_deg": 22.8,
+   "end_s": 35.153,
+   "duration_s": 1.768,
+   "elevation_deg": 7.6,
+   "heading_deg": 22.6,
    "base_height_vs_camera_m": 0.029
   },
   {
    "kind": "cut",
-   "type": "withdraw (hiki)",
-   "start_frame": 1056,
-   "end_frame": 1080,
-   "start_s": 35.22,
-   "end_s": 36.02,
-   "duration_s": 0.8,
+   "type": "rising (kiriage)",
+   "start_frame": 1055,
+   "end_frame": 1076,
+   "start_s": 35.186,
+   "end_s": 35.887,
+   "duration_s": 0.7,
    "peak_tip_speed_mps": 1.97,
    "tip_path_m": [
-    -0.542,
-    -1.009,
-    0.773
+    -0.416,
+    -0.725,
+    0.64
    ],
-   "elevation_start_deg": 13.7,
-   "elevation_end_deg": null,
-   "tracked_fraction": 0.92
+   "elevation_start_deg": 13.3,
+   "elevation_end_deg": 80.9,
+   "tracked_fraction": 1.0
   },
   {
    "kind": "guard",
@@ -292,24 +298,6 @@
    "elevation_deg": 73.8,
    "heading_deg": 175.4,
    "base_height_vs_camera_m": 0.093
-  },
-  {
-   "kind": "cut",
-   "type": "withdraw (hiki)",
-   "start_frame": 1128,
-   "end_frame": 1137,
-   "start_s": 37.621,
-   "end_s": 37.921,
-   "duration_s": 0.3,
-   "peak_tip_speed_mps": 1.72,
-   "tip_path_m": [
-    0.1,
-    -0.453,
-    -0.229
-   ],
-   "elevation_start_deg": 59.0,
-   "elevation_end_deg": null,
-   "tracked_fraction": 0.8
   },
   {
    "kind": "guard",

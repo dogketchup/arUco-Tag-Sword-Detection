@@ -1,65 +1,69 @@
-"""Ghost sword: physics extrapolation of a sword after its tracking data disappears.
+"""Ghost sword: the rigid-body Kalman filter's prediction, shown while the sword is not seen.
 
-When a sword is lost (tags out of view, blur) or the stream stops (camera unplugged, tracker restarting), the
-viewer keeps showing where the sword is most likely going. It continues the Kalman filter's predict step
-(p' = p + v dt), but treats the sword as one rigid body instead of two free points:
+The point is to keep tracking the trajectory and an approximate pose when the cameras lose the sword. With the
+rigid filter (--rigid) the tracker itself keeps sending the filter's predicted pose for up to GHOST_MAX seconds
+(messages with head.source == 'ghost', valid = False, plus the filter's uncertainty in head.kf). That prediction is
+the filter's own predict step (shinai/rigid_kf.py): constant twist while measurements arrive, then, once frames
+are missing, a damped twist - the hands and the spin slow down with TAU_COAST_V / TAU_COAST_W, so a lost cut carries
+on through its arc and settles, while the covariance grows (bounded by arm's reach / 90 deg).
 
-  * the base (hands) keeps the last filtered velocity v1;
-  * the blade keeps its spin  w = u x (v2 - v1) / L   (u = blade direction, L = base-to-tip length);
-  * both are slowed by damping (the fencer brakes the cut) with time constants tau_v and tau_w:
-        v(t) = v0 e^(-t/tau)   ->   displacement = v0 tau (1 - e^(-t/tau))
-        angle(t) = |w0| tau_w (1 - e^(-t/tau_w))      (closed form: no integration error, any frame rate)
-  * a cut is a braked motion, so the damping is strong (tau ~0.12 s) and the ghost swings at most max_swing
-    (90 deg) and moves the hands at most max_travel (0.5 m) in total;
-  * the length L stays fixed (rigid body), and the spine turns with the blade;
-  * optionally the tip and base stay above a floor plane z >= floor_z.
-
-So a fast cut that vanishes mid-swing keeps sweeping through its arc and comes to rest a short way on, and a
-still guard just stays put. `trajectory()` samples the same motion into the future for drawing the predicted path.
-Velocities are clipped (|v| <= v_max, |w| <= w_max) so a glitchy last measurement can't throw the ghost away.
+This module gives the viewers the same motion model for:
+  * coast_path(): the predicted future path drawn as fading dots (from a message's pose + velocity + spin);
+  * GhostSword: a fallback when NO messages arrive at all (camera or tracker offline) or with the point filters
+    (no spin in the messages): it continues from the last message with the same damped equations;
+  * ghost_alpha(): the filter's tip uncertainty -> the ghost's opacity (confident = solid-ish, unknown = faint).
 """
 import numpy as np
 
+from .rigid_kf import GHOST_MAX, propagate
 
-def _rot(axis, ang):
-    """Rotation matrix about the unit vector `axis` by `ang` radians (Rodrigues)."""
-    x, y, z = axis
-    K = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0.0]])
-    return np.eye(3) + np.sin(ang) * K + (1 - np.cos(ang)) * (K @ K)
+__all__ = ['GhostSword', 'coast_path', 'ghost_alpha', 'GHOST_MAX']
+
+
+def _frame(p1, p2, spine):
+    z = np.asarray(p2, float) - p1
+    L = float(np.linalg.norm(z))
+    z = z / L if L > 1e-9 else np.array([0, 0, 1.0])
+    sp = np.asarray(spine, float)
+    y = sp - z * (sp @ z)
+    if np.linalg.norm(y) < 1e-6:
+        y = np.cross([0, 0, 1.0], z) if abs(z[2]) < 0.9 else np.array([0, 1.0, 0])
+    y /= np.linalg.norm(y)
+    return np.stack([np.cross(y, z), y, z], 1), L
+
+
+def ghost_alpha(sig_tip_mm=None, age=None):
+    """Opacity from the filter's tip 1-sigma (30 mm -> 0.42, 1 m+ -> 0.08, log scale); age-based if no sigma."""
+    if sig_tip_mm:
+        f = np.clip((np.log(sig_tip_mm) - np.log(30)) / (np.log(1000) - np.log(30)), 0, 1)
+        return float(0.42 - 0.34 * f)
+    a = 0.0 if age is None else min(age / GHOST_MAX, 1.0)
+    return float(0.35 - 0.27 * a)
 
 
 class GhostSword:
-    def __init__(self, tau_v=0.12, tau_w=0.12, v_max=15.0, w_max=40.0, max_swing=np.pi / 2, max_travel=0.5, floor_z=None):
-        self.tau_v, self.tau_w = tau_v, tau_w
+    def __init__(self, v_max=15.0, w_max=30.0, floor_z=None):
         self.v_max, self.w_max = v_max, w_max
-        self.max_swing, self.max_travel = max_swing, max_travel
         self.floor_z = floor_z
         self.t0 = None
 
-    def seed(self, p1, p2, v1, v2, spine, t):
-        """Start (or restart) from the last valid filtered state at time t."""
+    def seed(self, p1, p2, v1, v2, spine, t, w=None, coasting=False):
+        """Start from a message's state at time t. w: the filter's spin if known (rigid filter), else derived from
+        the end velocities, w = u x (v2 - v1) / L. coasting=True: already past the grace period (damped at once)."""
         p1, p2 = np.asarray(p1, float), np.asarray(p2, float)
-        v1, v2 = np.asarray(v1, float), np.asarray(v2, float)
-        d = p2 - p1
-        L = float(np.linalg.norm(d))
+        R, L = _frame(p1, p2, spine)
         if L < 1e-3:
             self.t0 = None
             return
-        u = d / L
-        w = np.cross(u, v2 - v1) / L                    # spin perpendicular to the blade (roll is unobservable)
-        sp = float(np.linalg.norm(v1))
-        sp_cap = min(self.v_max, self.max_travel / self.tau_v)      # total hand travel v tau <= max_travel
-        if sp > sp_cap:
-            v1 = v1 * sp_cap / sp
-        wn = float(np.linalg.norm(w))
-        w_cap = min(self.w_max, self.max_swing / self.tau_w)         # total swing |w| tau_w <= max_swing
-        if wn > w_cap:
-            w, wn = w * w_cap / wn, w_cap
-        self.p1, self.u, self.L, self.v1 = p1, u, L, v1
-        self.w_axis = w / wn if wn > 1e-9 else np.array([0, 0, 1.0])
-        self.w_mag = wn
-        self.spine = np.asarray(spine, float)
+        v1 = np.array(v1, float)
+        w = np.cross(R[:, 2], np.asarray(v2, float) - v1) / L if w is None else np.array(w, float)
+        for vec, cap in ((v1, self.v_max), (w, self.w_max)):
+            n = float(np.linalg.norm(vec))
+            if n > cap:
+                vec *= cap / n
+        self.p, self.R, self.L, self.v, self.w = p1, R, L, v1, w
         self.t0 = t
+        self.t_meas = t - 1.0 if coasting else t
 
     @property
     def ok(self):
@@ -69,21 +73,23 @@ class GhostSword:
         return None if self.t0 is None else max(0.0, t - self.t0)
 
     def state(self, t):
-        """(p1, p2, v1, v2, spine) of the ghost at time t (t >= seed time)."""
-        s = self.age(t)
-        ev, ew = np.exp(-s / self.tau_v), np.exp(-s / self.tau_w)
-        p1 = self.p1 + self.v1 * self.tau_v * (1 - ev)
-        R = _rot(self.w_axis, self.w_mag * self.tau_w * (1 - ew))
-        u = R @ self.u
-        p2 = p1 + u * self.L
-        if self.floor_z is not None:                    # resting on the floor: lift the whole body out of it
-            low = min(p1[2], p2[2]) - self.floor_z
+        """(p1, p2, v1, v2, spine) at time t (>= seed time) with the filter's motion model."""
+        p, R, v, w, _ = propagate(self.p, self.R, self.v, self.w, self.t0, max(t, self.t0), self.t_meas)
+        p2 = p + R[:, 2] * self.L
+        if self.floor_z is not None:                        # resting on the floor: lift the body out of it
+            low = min(p[2], p2[2]) - self.floor_z
             if low < 0:
-                p1, p2 = p1 - [0, 0, low], p2 - [0, 0, low]
-        v1 = self.v1 * ev
-        v2 = v1 + np.cross(self.w_axis * self.w_mag * ew, u * self.L)
-        return p1, p2, v1, v2, R @ self.spine
+                p, p2 = p - [0, 0, low], p2 - [0, 0, low]
+        return p, p2, v, v + np.cross(w, p2 - p), R[:, 1]
 
     def trajectory(self, t, horizon=0.6, n=12):
-        """Predicted future (p1, p2) samples from t to t + horizon, for drawing the ghost's path."""
         return [self.state(t + horizon * k / n)[:2] for k in range(1, n + 1)]
+
+
+def coast_path(msg, horizon=0.6, n=12):
+    """Predicted future (p1, p2) path from a message (typically a 'ghost' one) with the filter's motion model."""
+    h = msg['head']
+    g = GhostSword()
+    g.seed(msg['p1'], msg['p2'], msg['v1'], msg['v2'], h['spine'], 0.0, w=(h.get('kf') or {}).get('w'),
+           coasting=h.get('source') == 'ghost')
+    return g.trajectory(0.0, horizon, n) if g.ok else []

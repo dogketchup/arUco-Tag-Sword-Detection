@@ -5,7 +5,8 @@ Sources it looks at:
   recordings/session_*/stream.jsonl       + combined.avi              (live stereo `make record-all` sessions)
 
 Stable frame = pose valid AND the base->tip length within --len-tol of the clip's median length (a jump in length means
-a bad pose: wrong plate, planar flip, a base/tip drifting along the blade). Per clip and sword it reports:
+a bad pose: wrong plate, planar flip, a base/tip drifting along the blade) AND no physically impossible tip jump
+(second difference above 300 m/s^2 plus 6 cm; needed for the rigid filter, whose length is always exact). Per clip and sword it reports:
   coverage   fraction of frames with a valid pose
   stable     fraction of frames that are stable
   longest    longest unbroken run of stable frames, in seconds of real time
@@ -32,11 +33,21 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def stable_runs(t, valid, P1, P2, len_tol):
+    n = len(t)
     L = np.linalg.norm(P2 - P1, axis=1)
     Lm = float(np.median(L[valid])) if valid.any() else 0.0
     good = valid & (np.abs(L - Lm) < len_tol)
+    # a rigid-body filter keeps the length exact, so also reject physically impossible tip jumps: second difference
+    # above a 300 m/s^2 acceleration (a hard cut is ~100) plus a 6 cm noise floor
+    if n >= 3:
+        dt = np.maximum(np.diff(t), 1e-3)
+        d2 = np.linalg.norm(P2[2:] - 2 * P2[1:-1] + P2[:-2], axis=1)
+        lim = 300.0 * (dt[1:] * dt[:-1]) + 0.06
+        jump = np.zeros(n, bool)
+        jump[1:-1] = d2 > lim
+        good &= ~jump
     best = (0.0, 0, 0)
-    i, n = 0, len(t)
+    i = 0
     while i < n:
         if not good[i]:
             i += 1
@@ -79,7 +90,10 @@ def score_sessions(len_tol):
     out = []
     for f in sorted(glob.glob(os.path.join(ROOT, 'recordings/session_*/stream.jsonl'))):
         d = os.path.dirname(f)
-        video = os.path.join(d, 'combined.avi')
+        rr = os.path.join(d, 'rerender')                  # re-rendered replay (newer filter + ghost/Kalman visuals)
+        if os.path.exists(os.path.join(rr, 'stream.jsonl')) and os.path.exists(os.path.join(rr, 'combined.avi')):
+            f = os.path.join(rr, 'stream.jsonl')
+        video = os.path.join(os.path.dirname(f), 'combined.avi')
         if not os.path.exists(video):
             continue
         by = {}
@@ -96,7 +110,7 @@ def score_sessions(len_tol):
             P1 = np.array([m['p1'] for m in ms], float)
             P2 = np.array([m['p2'] for m in ms], float)
             s = stable_runs(t, v, P1, P2, len_tol)
-            s.update(kind='session', clip=os.path.basename(d), sword=sw, video=video,
+            s.update(kind='session', clip=os.path.basename(d) + (' (re-rendered)' if f.startswith(rr) else ''), sword=sw, video=video,
                      real_fps=(len(t) - 1) / max(t[-1] - t[0], 1e-6))
             out.append(s)
     return out
@@ -150,7 +164,7 @@ def main():
         if len(picked) >= a.top_sessions or s['clip'] in picked:
             continue
         picked.add(s['clip'])
-        name = f"{k:02d}_live_stereo_{s['clip'].replace('session_', '')}_{s['sword']}_{s['longest_s']:.0f}s_stable.mp4"
+        name = f"{k:02d}_live_stereo_{s['clip'].split(' ')[0].replace('session_', '')}_{s['sword']}_{s['longest_s']:.0f}s_stable.mp4"
         encode(s['video'], os.path.join(out, name), crf=a.crf, width=a.width, in_fps=s['real_fps'])
         made.append((name, f"whole session at real speed ({s['real_fps']:.0f} fps); best: {s['sword']} stable for {s['longest_s']:.1f} s"))
         k += 1
@@ -170,7 +184,24 @@ def main():
     with open(os.path.join(out, 'README.md'), 'w') as fh:
         fh.write(f"# Shinai tracking preview ({time.strftime('%Y-%m-%d')})\n\n")
         fh.write('Annotated camera footage side by side with the MuJoCo sword representation. '
-                 'Picked automatically by `make find4export` (longest unbroken run of stable pose).\n\n## Files\n\n')
+                 'Picked automatically by `make find4export` (longest unbroken run of stable pose).\n\n'
+                 '## What you are looking at\n\n'
+                 '- **Gold sword**: the tracked pose (rigid-body Kalman filter: one filter for the whole sword).\n'
+                 '- **Pale-blue translucent sword + fading dots**: the GHOST = the Kalman filter\'s own prediction '
+                 'while the cameras have lost the sword (its predict step: the cut carries on through its arc, '
+                 'velocity and spin decay, and the uncertainty grows). Faint pale-blue bubbles = its 2-sigma; the '
+                 'ghost fades as that grows, and the real sword snaps back when tags are seen again. On the '
+                 'footage it is the dashed pale-blue line, labelled GHOST.\n'
+                 '- **Yellow bubbles**: 2-sigma position uncertainty of each end from the Kalman covariance.\n'
+                 '- **Measurements fed to the update step (translucent, 2-sigma)**: cyan sphere = cube pose from '
+                 'stereo tags, blue = mono tags, orange = from box contours (undecoded tag outlines), green slab = '
+                 'shaft-line plane (RANSAC; pins the blade sideways only), red = rejected by the gate; the whisker '
+                 'on a cube sphere is its measured blade direction (thin red = orientation not fused).\n'
+                 '- **Green / red arrows**: filtered base / tip velocity. **Magenta arrow**: the filter\'s spin '
+                 '(angular velocity) axis.\n'
+                 '- **Read-out (top left of the orbit view)**: filter, pose source, tip speed, 1-sigma of base/tip, '
+                 'spin |w| +- its sigma, innovation d2 (how surprising the last measurement was; ~3 is normal, the '
+                 'gate is 22), and rejected flipped mono orientations.\n\n## Files\n\n')
         for n, why in made:
             fh.write(f'- `{n}`: {why}\n')
         fh.write('\n## Scores\n\nStable = valid pose with the base-to-tip length within '

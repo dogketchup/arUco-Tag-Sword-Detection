@@ -124,6 +124,7 @@ class Sword:
         # orientation. calibration/measure_sword.py measures the real one (length, sideways offset, twist).
         self.T_base_tip = np.eye(4)
         self.T_base_tip[2, 3] = self.length
+        self.tip_mount_measured = 'T_base_tip_mm' in cfg      # else the tip cube's twist is unknown
         if 'T_base_tip_mm' in cfg:
             T = np.asarray(cfg['T_base_tip_mm'], float)
             self.T_base_tip = T.copy()

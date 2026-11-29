@@ -8,7 +8,8 @@ Velocity arrows are shown at both points.
 
 Ghost (always on): when a sword's tracking data disappears (lost tags, or the stream stops because the camera or
 tracker went offline), the sword is not hidden. A translucent ghost continues from the last filtered pose and
-velocity with rigid-body physics (shinai/ghost.py: the Kalman predict step, but keeping the blade length fixed,
+velocity with the rigid filter's own predict step (damped twist once frames are missing; with --rigid the tracker
+sends the filter's prediction itself, and the ghost's opacity follows the filter's tip uncertainty; shinai/ghost.py,
 the cut's spin carrying on, and damping bringing it to rest), with its predicted path drawn as fading dots. It
 fades out over GHOST_MAX s, and the real sword snaps back as soon as data returns. Ghosts are never written to
 the CSV or judge recordings and never count as contacts. While both swords are visible, the closest segment between the
@@ -23,6 +24,8 @@ UI panel (right side, click the buttons or use the keys):
              height (before the rig locks), so swords held lower are below it
   P          show/hide raw points: tag corners triangulated from both eyes (cyan), where each tracked body's
              fitted pose puts its tags (magenta), and the camera (white frustum)
+  M          show/hide the update-step measurements as translucent 2-sigma shapes (shinai/vis_meas.py):
+             cube poses (cyan stereo / blue mono / orange box contours), shaft-line planes (green slabs), rejected = red
   mouse      left-drag rotate, right-drag pan, scroll zoom;  R = reset camera
   --demo     no tracker needed: two synthetic swords sparring (for trying the UI)
 """
@@ -40,11 +43,10 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, ROOT)
 from shinai.model import DEFAULT_CONFIG, Model  # noqa: E402
 from shinai.recording import CsvRecorder, JudgeSession, LABELS, interaction  # noqa: E402
-from shinai.ghost import GhostSword  # noqa: E402
+from shinai.ghost import GHOST_MAX, GhostSword, coast_path, ghost_alpha  # noqa: E402
+from shinai.vis_meas import LEGEND as MEAS_LEGEND, shapes as meas_shapes  # noqa: E402
 from shinai.stream import UdpReceiver  # noqa: E402
 
-GHOST_MAX = 8.0          # s: how long a ghost is shown without data
-GHOST_ALPHA = (0.35, 0.08)  # ghost opacity at the start / at GHOST_MAX
 GHOST_TINT = np.array([0.7, 0.85, 1.0])   # ghosts are pale blue so they never look like live data
 STALE_S = 0.3            # s without a message for a sword = its data has disappeared
 COLORS = {'left': (0.88, 0.63, 0.0, 1), 'right': (0.16, 0.44, 0.84, 1)}
@@ -141,11 +143,13 @@ class Viewer:
         self.buttons.append(Button('discard', 'Discard episode', glfw.KEY_X, (0.2, 0.2, 0.2)))
         self.buttons.append(Button('points', 'Points: on  [P]', glfw.KEY_P, (0.15, 0.3, 0.38)))
         self.buttons.append(Button('floor', 'Floor: transparent  [F]', glfw.KEY_F, (0.15, 0.3, 0.38)))
+        self.buttons.append(Button('meas', 'Measurements: on  [M]', glfw.KEY_M, (0.15, 0.3, 0.38)))
         self.floor_modes = [('transparent', 0.3), ('hidden', 0.0), ('solid', 1.0)]
         self.floor_mode = 0
         self.mat_grid = self.m.material('grid').id
         self.rig_geoms = [self.m.geom(n).id for n in ('rig_floor', 'rig_xz', 'rig_yz')]
         self.show_points = True
+        self.show_meas = True
         self.points = None
         self.drag = None
         # ghost: per sword, the last valid message (+ when it arrived), the physics ghost, and the body geoms to fade
@@ -153,6 +157,8 @@ class Viewer:
         self.last_valid = {}
         self.ghosts = {s.name: GhostSword() for s in model.swords}
         self.ghost_age = {}
+        self.ghost_path = {}
+        self.ghost_alpha = {}
         self.sword_geoms = {}
         for s in model.swords:
             bodies = {self.m.body(f'{s.name}_base').id, self.m.body(f'{s.name}_tip').id}
@@ -171,7 +177,7 @@ class Viewer:
             self.latest[m['head']['sword']] = m
             now = time.time()
             self.recv_t[m['head']['sword']] = now
-            if m['head']['valid']:
+            if m['head']['valid'] or m['head'].get('source') == 'ghost':
                 self.last_valid[m['head']['sword']] = (m, now)
             self.msg_times.append(time.time())
             f = m['head']['frame']
@@ -247,6 +253,8 @@ class Viewer:
             self.say(f'episode saved ({key[6:]}) -> {os.path.relpath(p, ROOT)}')
         elif key == 'points':
             self.show_points = not self.show_points
+        elif key == 'meas':
+            self.show_meas = not self.show_meas
         elif key == 'floor':
             self.floor_mode = (self.floor_mode + 1) % len(self.floor_modes)
             self.m.mat_rgba[self.mat_grid][3] = self.floor_modes[self.floor_mode][1]
@@ -270,6 +278,7 @@ class Viewer:
         b['discard'].text = 'Discard  [X]'
         b['points'].text = f"Points: {'on' if self.show_points else 'off'}  [P]"
         b['floor'].text = f"Floor: {self.floor_modes[self.floor_mode][0]}  [F]"
+        b['meas'].text = f"Measurements: {'on' if self.show_meas else 'off'}  [M]"
 
     # ------------------------------------------------------------ render
     def run(self, screenshot=None, script=()):
@@ -336,6 +345,11 @@ class Viewer:
             alpha = 1.0
             if ok:
                 p1, p2, spine = m['p1'], m['p2'], m['head']['spine']
+            elif m and fresh and m['head'].get('source') == 'ghost':     # the rigid filter's own prediction
+                p1, p2, spine = m['p1'], m['p2'], m['head']['spine']
+                self.ghost_age[s.name] = m['head'].get('ghost_age') or 0.0
+                self.ghost_path[s.name] = coast_path(m)
+                alpha = ghost_alpha((m['head'].get('kf') or {}).get('sig2_mm'), self.ghost_age[s.name])
             else:
                 lv = self.last_valid.get(s.name)
                 g = self.ghosts[s.name]
@@ -343,16 +357,19 @@ class Viewer:
                     self.d.mocap_pos[ib] = self.d.mocap_pos[it] = [0, 0, -5]
                     continue
                 lm, lt = lv
-                if g.t0 != lt:                                  # data just disappeared: start a ghost from the last pose
-                    g.seed(lm['p1'], lm['p2'], lm['v1'], lm['v2'], lm['head']['spine'], lt)
+                if g.t0 != lt:          # stream stopped (or point filters): continue with the same motion model
+                    g.seed(lm['p1'], lm['p2'], lm['v1'], lm['v2'], lm['head']['spine'], lt,
+                           w=(lm['head'].get('kf') or {}).get('w'), coasting=lm['head'].get('source') == 'ghost')
                     if not g.ok:
                         continue
                 # z = 0 is the real floor only in FPV (placed) frames; the rig frame's z = 0 is the table top
                 g.floor_z = 0.0 if '@place' in lm['head'].get('frame_id', '') else None
                 p1, p2, _, _, spine = g.state(now)
-                age = now - lt
+                age = now - lt + (lm['head'].get('ghost_age') or 0.0)
                 self.ghost_age[s.name] = age
-                alpha = GHOST_ALPHA[0] + (GHOST_ALPHA[1] - GHOST_ALPHA[0]) * age / GHOST_MAX
+                self.ghost_path[s.name] = g.trajectory(now)
+                alpha = ghost_alpha(None, age)
+            self.ghost_alpha[s.name] = alpha
             ids, rgba = self.sword_geoms[s.name]
             if alpha < 1:
                 self.m.geom_rgba[ids, :3] = 0.3 * rgba[:, :3] + 0.7 * GHOST_TINT
@@ -384,19 +401,27 @@ class Viewer:
         view = mujoco.MjrRect(0, 0, W - P, H)
         mujoco.mjv_updateScene(self.m, self.d, self.opt, None, self.cam, mujoco.mjtCatBit.mjCAT_ALL, self.scn)
         valid = []
+        for s in self.model.swords:                            # update-step measurements, translucent 2-sigma
+            m = self.latest.get(s.name)
+            if self.show_meas and m and time.time() - self.recv_t.get(s.name, 0) < STALE_S:
+                for kind, size, pos, mat, rgba in meas_shapes(m):
+                    if kind == 'capsule':
+                        self._connector(mujoco.mjtGeom.mjGEOM_CAPSULE, size[0], size[1], size[2], rgba)
+                    else:
+                        self._add(mujoco.mjtGeom.mjGEOM_SPHERE if kind == 'sphere' else mujoco.mjtGeom.mjGEOM_BOX,
+                                  size, pos, mat, rgba)
         for s in self.model.swords:
             m = self.latest.get(s.name)
             ib, it_ = self.mocap[s.name]
             if not m or self.d.mocap_pos[ib][2] < -1:
                 continue
             if s.name in self.ghost_age:                       # ghost: translucent shaft + predicted path, no arrows
-                g, age = self.ghosts[s.name], self.ghost_age[s.name]
-                a_ = GHOST_ALPHA[0] + (GHOST_ALPHA[1] - GHOST_ALPHA[0]) * age / GHOST_MAX
+                a_ = self.ghost_alpha.get(s.name, 0.3)
                 p1, p2 = np.array(self.d.mocap_pos[ib]), np.array(self.d.mocap_pos[it_])
                 z = (p2 - p1) / (np.linalg.norm(p2 - p1) + 1e-9)
                 self._connector(mujoco.mjtGeom.mjGEOM_CAPSULE, 0.015, p1 + z * s.base_cube / 2, p2 - z * s.tip_cube / 2,
                                 (*(0.3 * np.array([0.85, 0.71, 0.42]) + 0.7 * GHOST_TINT), a_))
-                path = g.trajectory(time.time())
+                path = self.ghost_path.get(s.name, [])
                 for k, (q1, q2) in enumerate(path):
                     fa = a_ * (1 - k / len(path))
                     self._add(mujoco.mjtGeom.mjGEOM_SPHERE, [0.012, 0, 0], q2, np.eye(3), (0.75, 0.85, 1.0, fa))
@@ -509,7 +534,7 @@ class Viewer:
         elif key == glfw.KEY_R:
             self.reset_cam()
         for b in self.buttons:
-            if b.hotkey == key and (b.visible or b.key in ('csv', 'judge', 'points', 'floor')) and b.enabled:
+            if b.hotkey == key and (b.visible or b.key in ('csv', 'judge', 'points', 'floor', 'meas')) and b.enabled:
                 self.press(b.key)
                 break
 
