@@ -212,6 +212,66 @@ def pick_mode(device, fps):
     return (w, h), max(rates)
 
 
+# Smallest tag side (px) that still decodes in a half-size 120 fps eye (7x7 cells, ~3 px per cell). Measured on the
+# raw125 takes: decoded tags were >= 21 px (p5; median 34); the opponent's tags at sparring distance were mostly
+# smaller and decoded in only 5% of frames.
+FAST_MIN_TAG_PX = 20
+
+
+def probe_mode(device, fps, seconds=1.5):
+    """--size probe: look at the scene for `seconds` at full resolution and choose the mode.
+
+    The 120 fps modes halve the image (800x600 per eye). If the SMALLEST tag seen (p10 of tag sides, so the far
+    sword counts) would still be >= FAST_MIN_TAG_PX at half size, the fast mode gains frames for free; otherwise
+    (far / opponent tags, or no tags at all) full resolution at 60 fps keeps them decodable. -> ((w, h), fps)"""
+    modes = mjpeg_modes(device)
+    if not modes:
+        sys.exit(f'cannot list the modes of /dev/video{device} (camera busy or unplugged); pass --size WxH')
+    full = max(modes, key=lambda m: m[0] * m[1])
+    full_size, full_fps = (full[0], full[1]), max(full[2])
+    fast_size, fast_fps = pick_mode(device, fps)
+    if fast_size == full_size:
+        return full_size, full_fps
+    cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, full_size[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, full_size[1])
+    cap.set(cv2.CAP_PROP_FPS, full_fps)
+    det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_ARUCO_ORIGINAL))
+    sides, frames, t0, n = [], 0, time.time(), 0
+    print(f'probing the scene for {seconds:g} s at {full_size[0]}x{full_size[1]} (hold the swords where you will fence) ...',
+          flush=True)
+    while time.time() - t0 < seconds:
+        ok, f = cap.read()
+        if not ok:
+            break
+        n += 1
+        if n % 3:
+            continue
+        frames += 1
+        c, ids, _ = det.detectMarkers(f[:, :f.shape[1] // 2])
+        for q in (c if ids is not None else []):
+            q = q.reshape(4, 2)
+            sides.append(float(np.mean(np.linalg.norm(q - np.roll(q, 1, 0), axis=1))))
+    cap.release()
+    time.sleep(0.3)                                    # let the device go before ffmpeg opens it
+    scale = fast_size[0] / full_size[0]
+    if not sides:
+        print(f'  no tags seen in {frames} frames -> {full_size[0]}x{full_size[1]} @ {full_fps:g} fps (safe choice)')
+        return full_size, full_fps
+    small = float(np.percentile(sides, 10))
+    at_fast = small * scale
+    pick = at_fast >= FAST_MIN_TAG_PX
+    print(f'  {len(sides)} tags in {frames} frames; smallest (p10) {small:.0f} px -> {at_fast:.0f} px at '
+          f'{fast_size[0]}x{fast_size[1]} (needs >= {FAST_MIN_TAG_PX})')
+    if pick:
+        print(f'  -> FAST {fast_size[0]}x{fast_size[1]} @ {fast_fps:g} fps (tags big enough at half size)')
+        return fast_size, fast_fps
+    print(f'  -> FULL {full_size[0]}x{full_size[1]} @ {full_fps:g} fps (far / small tags would not decode at half '
+          'size; RAW_MODE=fast forces 120 fps)')
+    return full_size, full_fps
+
+
 def dejitter(stamps, win=61):
     """Even capture times from bursty wall-clock arrival stamps.
 
@@ -321,7 +381,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--device', default='auto')
     ap.add_argument('--size', default='3200x1200', help="full side-by-side frame size (match the calibration); 'auto' = "
-                    'the largest MJPEG mode that runs at --fps')
+                    "the largest MJPEG mode that runs at --fps; 'probe' = look at the tags for 1.5 s and choose that "
+                    'fast mode or full resolution (make record-fast)')
     ap.add_argument('--fps', type=float, default=60)
     ap.add_argument('--out', default=os.path.join(ROOT, 'recordings'))
     ap.add_argument('--name', default='', help='take name, e.g. sword1_turnaround')
@@ -338,13 +399,15 @@ def main():
             retime(d.rstrip("/"))
         return
     a.device = _resolve_device(a.device)             # 'auto' = the 3D USB Camera by USB id, or N, or vid:pid
-    if a.size == 'auto':
-        size, rate = pick_mode(a.device, a.fps)
+    if a.size in ('auto', 'probe'):
+        size, rate = (probe_mode if a.size == 'probe' else pick_mode)(a.device, a.fps)
         a.fps = rate
         print(f'using {size[0]}x{size[1]} at {rate:g} fps')
     else:
         size = tuple(int(v) for v in a.size.lower().split('x'))
     if a.raw:
+        if not a.name:
+            a.name = f'raw{a.fps:g}'
         return record_raw(a, size)
 
     cap = cv2.VideoCapture(a.device, cv2.CAP_V4L2)

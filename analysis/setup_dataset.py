@@ -152,10 +152,18 @@ def main():
     for cid, c in man['captures'].items():
         print(f'  {cid}: views {c.get("views")}, {sum((c.get("holds") or {}).values())} holds, '
               f'{c.get("measured_labelled_rows")} measured labelled rows')
-    rel = ' '.join(os.path.relpath(c, ROOT) for c in csvs)
-    print(f'\ntrain:   make train-svm SVM_CSV="{rel}"')
-    print(f'retrack: python analysis/retrack_svm.py {os.path.relpath(csvs[0], ROOT).replace("labels_retracked", "labels")}'
-          '   (re-runs a recording through the current tracker)')
+    for tid, t in (man.get('takes') or {}).items():
+        print(f'  take {tid}: {t.get("size")}, {t.get("fps_measured")} fps, {t.get("frames")} frames (unlabelled)')
+    if csvs:
+        rel = ' '.join(os.path.relpath(c, ROOT) for c in csvs)
+        print(f'\ntrain:   make train-svm SVM_CSV="{rel}"')
+        print(f'retrack: python analysis/retrack_svm.py '
+              f'{os.path.relpath(csvs[0], ROOT).replace("labels_retracked", "labels")}'
+              '   (re-runs a recording through the current tracker)')
+    for tid in list(man.get('takes') or {})[:1]:
+        v = os.path.relpath(os.path.join(out, 'takes', tid, 'video.mp4'), ROOT)
+        print(f'\ntrack a take: python -m shinai track --source "video:{v},sbs" '
+              f'--calib {os.path.relpath(os.path.join(out, "calibration", "stereo.json"), ROOT)} --show')
 
 
 if __name__ == '__main__':

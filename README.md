@@ -104,14 +104,21 @@ Turn one off with e.g. `make up ROI=0`. The numbers behind the recommendations: 
 | command | output |
 |---|---|
 | `make record NAME=take1` | preview + tag coverage panel; R starts/stops; `recordings/take1_<time>/video.avi` |
-| `make record-fast NAME=... DURATION=30` | RAW take for annotating later: no detection, no annotation, the camera's MJPEG frames copied at the largest mode that runs `RAW_FPS` (125) fps; per-frame capture times in `frames.csv` |
+| `make record-fast NAME=... DURATION=30` | RAW take for annotating later: no detection, no annotation, the camera's MJPEG frames copied. `RAW_MODE=auto` (default) looks at the tags for 1.5 s first: if the smallest one would still be ≥ 20 px at half size it records 1600x600 @ 120 fps, else (far / opponent tags, or none seen) 3200x1200 @ 60 fps. `RAW_MODE=fast` / `full` force one. Per-frame capture times in `frames.csv` |
 | `make record-all` | the full pipeline plus every feed (see above) |
 
 Annotate / track a raw take later with
 `python -m shinai track --source "video:recordings/<take>/video.mkv,sbs" --record`.
 
-A size other than 3200x1200 needs a calibration at that size (`make calibrate SIZE=WxH`). At 125 fps the exposure
-is ≤ 8 ms, so give it plenty of light.
+Sizes and frame rates (3D USB Camera):
+- `record-fast` gets 1600x600 at ~119 fps: each eye is 800x600, the full sensor binned by ½. The tracker scales
+  `stereo.json` to it automatically, so no recalibration is needed.
+- Use it for close, fast cuts of your own sword. Tags have half the pixels, so an opponent's sword at sparring
+  distance hardly decodes: record that at 3200x1200 / 60 fps (`make record`).
+- The image is also grainier: exposure is ≤ 8 ms, so give it plenty of light.
+- USB delivers the 120 fps frames in bursts. After the take, `frames.csv` gets even capture times (`t`; the
+  arrival time stays as `t_wall`), and `video.mkv` is copied with even timestamps so it plays smoothly.
+- Older takes: `python capture/record.py --retime recordings/<take> ...`.
 
 ## 5. SVM guard training data (German Messer guards)
 
@@ -169,6 +176,15 @@ What goes in, per **complete** capture (aborted runs are skipped):
   manifest of every file.
 
 Local paths are removed. The videos show the people and rooms filmed, so get everyone's consent first.
+
+**Raw takes** (`record` / `record-fast`, unlabelled, for annotating later) go in their own dataset:
+
+```bash
+make dataset-takes TAKES="recordings/raw125_*" DATASET_SPLIT_MB=95   # export/dataset/shinai_takes_<date>.zip.001 ...
+```
+
+Each take is packed as `takes/<id>/video.mp4` (x264 crf 16, every frame kept), `frames.csv` and `meta.json`, with
+the calibration. `make setup-dataset` unpacks it the same way and prints the command to track a take.
 
 **Upload to GitHub.** A repository can't hold files over 100 MB, so use a **release**:
 1. On the repository page: Releases -> Draft a new release.

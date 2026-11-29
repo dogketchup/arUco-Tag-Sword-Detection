@@ -2133,3 +2133,28 @@ ms steps). Tracker on re-timed takes: jitter median 42 -> 29 / 34 -> 28 mm, jump
 Grain: noise is the same as the 60 fps full-res sessions (hf noise 1.13 vs 1.34), no light flicker (0.5%
 ripple); it is the camera's 800x600 binned mode + MJPEG in dim light - hardware acceleration only speeds up
 decoding, it cannot add image detail. Camera anti-flicker is set to 50 Hz (US mains 60 Hz) - not changed.
+
+## Prompt 94 — 2026-11-29
+
+> commit push all including training footage like before
+
+**Summary of what was done:** Committed the remaining tracked changes (analysis/out IMG_7608 outputs) and pushed
+`shinai-pipeline` (f5fa6b6). Footage was never in git (recordings/, data/, export/ are ignored; GitHub: 100 MB
+per file, 2 GB per push; no git-lfs / gh here) - asked; the user chose release parts. New
+`analysis/package_dataset.py --takes DIR...` / `make dataset-takes TAKES="recordings/raw125_*"
+DATASET_SPLIT_MB=95`: raw takes as takes/<id>/video.mp4 (x264 crf 16, frame count checked) + frames.csv +
+meta.json + calibration, split into 95 MB parts (export/dataset/shinai_takes_<date>.zip.NNN); setup_dataset
+handles takes-only datasets and prints the track command. README: 120 fps mode notes + takes dataset. Packaging
+of the 7 raw125 takes running.
+
+## Prompt 95 — 2026-11-29
+
+> make record-fast pick the mode automatically
+
+**Summary of what was done:** `capture/record.py --size probe` (`probe_mode`): 1.5 s at full resolution, ArUco
+tag sides measured; if the smallest (p10) would be >= FAST_MIN_TAG_PX = 20 px at half size -> 1600x600 @ 120 fps,
+else (far / opponent tags, or none seen) 3200x1200 @ 60 fps. Threshold from the raw125 takes: decoded tags at
+half size p5 21 px, median 34. Makefile: `RAW_MODE ?= auto` (fast / full force), RAW_FPS 125 -> 120 (the
+camera's max; removes the "no mode reaches 125" warning), default take name raw<fps>. Tested offline on recorded
+full-res footage (opponent session -> FULL; close cube take with 13 px half-size tags -> FULL); camera unplugged,
+so not tried live. Tests: 43 passed.

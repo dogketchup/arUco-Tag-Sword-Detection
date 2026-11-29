@@ -6,6 +6,13 @@
     python analysis/package_dataset.py --video none             # labels + features + stills only (small)
     python analysis/package_dataset.py --split-mb 95            # <name>.zip.001, .002 ... of <= 95 MB (git / LFS-free)
     make dataset [DATASET_VIDEO=h264|raw|none] [DATASET_SPLIT_MB=95]
+    python analysis/package_dataset.py --takes recordings/raw125_* --split-mb 95   # raw record / record-fast takes
+    make dataset-takes TAKES="recordings/raw125_*"
+
+--takes packs unlabelled raw takes (capture/record.py --raw, make record-fast) for annotating later:
+  takes/<id>/video.mp4 (x264 --crf, every frame kept), frames.csv (even capture times t + arrival t_wall),
+  meta.json; name shinai_takes_<date>. Re-track one with the dataset's calibration (half-size 120 fps modes are
+  scaled automatically): python -m shinai track --source "video:takes/<id>/video.mp4,sbs" --calib calibration/stereo.json
 
 Per capture (data/svm/guards_<time>.csv / .json and its recording, see capture/svm_guards.py):
   captures/<id>/labels.csv, labels.json            as captured (labels, phases, fencer-frame features f_*)
@@ -161,11 +168,13 @@ def main():
     ap.add_argument('--name', default=None, help='dataset name (default shinai_guards_<date>)')
     ap.add_argument('--out', default=OUT)
     ap.add_argument('--keep-staging', action='store_true')
+    ap.add_argument('--takes', nargs='+', metavar='TAKE_DIR', default=[],
+                    help='package these raw takes (recordings/<take>/video.mkv|video.avi) instead of the SVM captures')
     a = ap.parse_args()
     for tool in ('zip', 'ffmpeg', 'ffprobe'):
         if not shutil.which(tool) and (tool == 'zip' or a.video != 'none'):
             sys.exit(f'{tool} not found')
-    paths = a.captures or sorted(glob.glob(os.path.join(ROOT, 'data', 'svm', 'guards_*.csv')))
+    paths = a.captures or ([] if a.takes else sorted(glob.glob(os.path.join(ROOT, 'data', 'svm', 'guards_*.csv'))))
     caps = []
     for p in paths:
         j = json.load(open(p[:-4] + '.json'))
@@ -176,10 +185,10 @@ def main():
             print(f'skip {os.path.basename(p)}: incomplete (stopped early; --include-incomplete keeps it)')
             continue
         caps.append((p, j))
-    if not caps:
+    if not caps and not a.takes:
         sys.exit('no captures to package')
     commit = subprocess.check_output(['git', 'rev-parse', '--short=10', 'HEAD'], cwd=ROOT, text=True).strip()
-    name = a.name or f'shinai_guards_{time.strftime("%Y%m%d")}'
+    name = a.name or f'shinai_{"takes" if a.takes and not caps else "guards"}_{time.strftime("%Y%m%d")}'
     stage = os.path.join(a.out, name)
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
@@ -240,6 +249,40 @@ def main():
         lines.append(f'- `{cid}`: view {views}; {sum(holds.values())} holds '
                      f'({", ".join(f"{k} {v}" for k, v in holds.items() if v)}); {rows} measured labelled rows; '
                      f'{j.get("duration_s")} s')
+    manifest['takes'] = {}
+    for td in a.takes:
+        td = td.rstrip('/')
+        src = next((os.path.join(td, v) for v in ('video.mkv', 'video.avi') if os.path.exists(os.path.join(td, v))),
+                   None)
+        if not src:
+            print(f'skip {td}: no video.mkv / video.avi')
+            continue
+        tid = os.path.basename(td)
+        d = os.path.join(stage, 'takes', tid)
+        os.makedirs(d)
+        tm = json.load(open(os.path.join(td, 'meta.json'))) if os.path.exists(os.path.join(td, 'meta.json')) else {}
+        if tm.get('calibration'):
+            calibs.add(tm['calibration'] if os.path.isabs(tm['calibration']) else os.path.join(ROOT, tm['calibration']))
+        json.dump(scrub(tm), open(os.path.join(d, 'meta.json'), 'w'), indent=1)
+        if os.path.exists(os.path.join(td, 'frames.csv')):
+            shutil.copy(os.path.join(td, 'frames.csv'), d)
+        if a.video == 'raw':
+            shutil.copy(src, d)
+            dst = os.path.join(d, os.path.basename(src))
+        else:
+            print(f'{tid}: re-encoding {os.path.basename(src)} ({os.path.getsize(src) / 1e6:.0f} MB) ...', flush=True)
+            dst = os.path.join(d, 'video.mp4')
+            ffmpeg(['-i', src, '-c:v', 'libx264', '-crf', str(a.crf), '-preset', 'medium', '-pix_fmt', 'yuv420p',
+                    '-fps_mode', 'passthrough', '-movflags', '+faststart', dst])
+            n0, n1 = frames_in(src), frames_in(dst)
+            if n0 != n1:
+                sys.exit(f'{tid}: frame count changed in re-encoding ({n0} -> {n1})')
+        manifest['takes'][tid] = {'size': tm.get('size'), 'fps_measured': tm.get('fps_measured'),
+                                  'frames': tm.get('frames'), 'duration_s': tm.get('duration_s')}
+        lines.append(f'- take `{tid}`: {tm.get("size")} side by side, {tm.get("fps_measured")} fps, '
+                     f'{tm.get("frames")} frames, unlabelled')
+    if a.takes and not manifest['takes']:
+        sys.exit('no takes packaged')
     os.makedirs(os.path.join(stage, 'calibration'))
     for c in sorted(calibs):
         if os.path.exists(c):
@@ -281,7 +324,7 @@ def main():
             fh.write('\n'.join([f'{whole}  {os.path.basename(zp)}'] + sums) + '\n')
         os.remove(zp)
     parts = sorted(glob.glob(os.path.join(a.out, name + '.z*')))
-    print(f'\n{len(caps)} captures, {len(manifest["files"])} files, {total / 1e6:.0f} MB staged')
+    print(f'\n{len(caps)} captures, {len(manifest["takes"])} takes, {len(manifest["files"])} files, {total / 1e6:.0f} MB staged')
     for q in parts:
         print(f'  {os.path.relpath(q, ROOT)}  {os.path.getsize(q) / 1e6:.0f} MB')
     biggest = max(os.path.getsize(q) for q in parts)
