@@ -2016,3 +2016,8 @@ Mid-turn:
 **Split dataset rebuilt and verified:**
 - `export/dataset/shinai_guards_20261129.zip.001`–`.013` (12 x 95 MB + remainder) + `.zip.sha256`, 1.2 GB total.
 - Full `setup_dataset.py` round trip: 13 parts joined, checksum OK, 71 files verified, 2 captures. Safe to upload.
+
+## Prompt 86 — 2026-11-29
+> push
+
+**Summary:** pushed `shinai-pipeline` (README dataset section + logs).
