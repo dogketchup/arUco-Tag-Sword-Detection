@@ -1665,3 +1665,18 @@ Mid-turn:
 - Tracker `--record` (what `make record-all` uses), ~6 s, with `--rigid --roi --shaft-lines`:
   - raw.avi, combined.avi, stream.jsonl, frames.csv, meta.json written;
   - 47 frames, 0 dropped.
+
+## Prompt 64 — 2026-11-29
+> just did a record see if it recorded
+
+**Summary of what was done:** checked `recordings/session_20261129_002053` (make record-all).
+- Recording: finalised cleanly.
+  - raw.avi has 648 frames at 3200x1200; combined.avi, stream.jsonl, frames.csv and meta.json are present.
+  - 0 frames dropped; source sbs:auto; flags rigid + roi + shaft_lines + adaptive.
+- Tracking: 113.6 s at only 5.7 fps.
+  - sword_1 was never seen (not in the take).
+  - sword_2 measured in 31% of frames: mono / line only, never stereo; tip sigma median 10 mm; length 0.810 m; 29 ROI-assisted frames.
+  - The ghost covered 356 frames, but with tip sigma above 1.2 m, i.e. no real information.
+- Cause, from the frames: the fencer is ~2.5–3 m from the camera in a dim room. The cubes are ~25 px wide and blurred, at the ROI information limit.
+- The world frame did not lock (no rig shown).
+- Suggested: stand ~1–1.5 m from the camera, add light, show the rig at the start.
