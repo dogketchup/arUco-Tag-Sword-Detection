@@ -448,33 +448,28 @@ opens a big prompt window (`capture/svm_guards.py`):
 - the window is **semi-transparent and stays on top** (opacity 0.6; `+` / `-` change it, `--opacity` sets it), so
   the camera video behind it stays visible. This needs X11 with a compositing window manager (Cinnamon, GNOME, KDE).
 
-**The steps.**
-1. **Swing check.** Three big cuts, to check that sword velocity is captured.
-   - The Kalman tip speed must pass 0.3 m/s.
-   - Over ~0.5 s windows of continuous tracking, its mean must match the measured motion across the view
-     (ratio 0.5–2). Depth along the line of sight is the noisy axis and is ignored.
-   - If depth jumps more than 15 cm per frame, the check says "too noisy, come closer" instead.
-   - On session 165235 it passes with a ratio of 0.68: velocity lags ~30% at 8 fps.
-2. **Guards**, 3 reps each. Langort comes first: its hold sets the reference (below).
+**The steps: guards only** (the swing check and the cuts are off for now: `--swing-check`, `SVM_CUTS=oberhau_right,...`).
+Each guard is prompted in turn, 3 reps each. Langort comes first: its hold sets the reference (below).
 
-   | label | guard |
-   |---|---|
-   | `langort` | Langort (long point) |
-   | `vom_tag_right`, `vom_tag_left` | Vom Tag (roof, thumb grip) |
-   | `alber` | Alber (fool) |
-   | `pflug_right`, `pflug_left` | Pflug (plow) |
-   | `ochs_right`, `ochs_left` | Ochs (ox) |
+| label | guard |
+|---|---|
+| `langort` | Langort (long point) |
+| `vom_tag_right`, `vom_tag_left` | Vom Tag (roof, thumb grip) |
+| `alber` | Alber (fool) |
+| `pflug_right`, `pflug_left` | Pflug (plow) |
+| `ochs_right`, `ochs_left` | Ochs (ox) |
 
-   Left / right is the side of *your* body the hilt is on.
-   - **MOVE INTO THE GUARD.** A prompt only counts once the sword has moved (more than 15°, 12 cm or 0.8 m/s), so
-     the previous pose, still held, is never labelled as the new guard.
-   - **Hold still.** After 1 s still, the next 3 s are labelled automatically. A detection dropout under 1 s pauses
-     the timer; moving early restarts it.
-3. **Cuts**, labelled by velocity: `oberhau_right/left` and `unterhau_right/left`.
-   - **GET READY**: hold still for 0.5 s, so the wind-up isn't taken as the cut.
-   - **CUT NOW**: the segment runs from the tip passing 0.2 m/s until 0.25 s below it. It is kept if it peaks above
-     0.3 m/s with the sword measured, and all its rows get the cut's label.
-   - Otherwise the window shows AGAIN with the reason.
+Left / right is the side of *your* body the hilt is on.
+- **MOVE INTO THE GUARD.** A prompt only counts once the sword has moved (more than 15°, 12 cm or 0.8 m/s), so the
+  previous pose, still held, is never labelled as the new guard.
+- **Hold still.** After 1 s still, 3 s of holding are labelled automatically.
+- **Built for small tags and dim light.** Only measured frames move or hold the sword. Frames without a detection
+  pause the timer, however long (with 1–2 s gaps the hold just takes longer), and gaps up to 1.5 s between still
+  detections count as held time. One noisy velocity is not a move: two measured moving frames in a row are. A hold
+  needs ≥ 4 detections. After 5 s with no detection at all, the settle starts over (you may have moved unseen).
+- **Expected accuracy.** On simulated sessions with your living-room noise (7–15 cm depth jitter along the camera
+  ray, 4–8° orientation wobble), the guards still separate at ≥ 0.999. Real fencers vary more than the simulation,
+  so expect lower; `make train-svm` reports it.
 
 **Sanity rules only warn** (`rule_ok` column). The label always follows the prompt. The rules check:
 - blade elevation per guard;
@@ -506,17 +501,19 @@ trainer drops those rows unless `--orientation-only`.
 - `.json`: purpose `svm_training`, holds, velocity check, reference, views, tracker flags.
 
 **Training: `analysis/train_guard_svm.py`.**
+- Features: pose only (blade and spine directions, hilt and tip relative to the Langort hilt). `--velocity` adds the
+  speeds for cuts later.
 - Model: StandardScaler + RBF SVC (balanced).
 - C and gamma are picked by cross-validation grouped by session.
-- The `none` class is transition frames that are moving (≥ 0.5 m/s). Still ones are dropped, since you are still
-  standing in a guard there.
+- Guards only by default. `--with-none` adds a `none` class (moving between guards, ≥ 0.5 m/s), which needs
+  `--velocity` to be separable.
 - It reports cross-validation by session and the **cross-view** score: train on fpv, test on opponent, and back.
 - Writes `data/svm/models/guard_svm.joblib` and `guard_svm_report.json`.
 
-**Synthetic check.** Simulated sessions of every guard and cut in both views (`tests/synth_guards.py`):
-- by-session cross-validation 0.99;
-- fpv → opponent 0.99;
-- opponent → fpv 0.98.
+**Synthetic check.** Simulated guard sessions in both views (`tests/synth_guards.py`), pose features only:
+- by-session cross-validation 1.00;
+- fpv → opponent 1.00;
+- opponent → fpv 1.00.
 
 ## 6. C++ tracker
 

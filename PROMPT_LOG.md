@@ -1778,3 +1778,23 @@ Mid-turn:
   - Verified live on this desktop (X11, Cinnamon): the property read back as 0.6 and the state as `_NET_WM_STATE_ABOVE`.
 - New test `test_slow_swing_and_cut` (0.4 m/s swings pass the check; a 0.43 m/s cut is labelled). 9 svm tests pass.
 - TUTORIAL 5e updated.
+
+## Prompt 70 — 2026-11-29
+> drop the velocities and cuts for now and lets move foward with the pose guards, I cant increase aruco tagsize or my lighting situation
+
+**Summary of what was done:**
+- Swing check and cuts are off by default (code kept):
+  - `--swing-check` enables the check; `--cuts ''` is the default (`SVM_CUTS=...` to enable).
+  - Makefile intro now lists guards only.
+- SVM features are pose only (`SVM_FEATURES`: blade/spine vectors, hilt/tip positions).
+  - Velocity features moved to `VELOCITY_FEATURES`; trainer `--velocity`.
+  - The `none` class is opt-in (`--with-none`): without velocity it can't be separated (cross-view fell to 0.84 with it).
+- Hold logic reworked for the user's conditions (small tags, dim light).
+  - Measured from session_20261129_002053: rest speed median 0.03 m/s, but 10% of gaps between detections > 0.9 s and 19 gaps > 1 s. The old logic reset holds on gaps > 1 s.
+  - Now only measured frames move or hold; unmeasured frames pause the timers however long.
+  - Gaps up to 1.5 s between still detections count as held time; a hold needs >= 4 detections.
+  - Movement is debounced: two measured moving frames in a row, so one noisy velocity is ignored.
+  - After 5 s with no detection, the settle starts over.
+- Tests: new `test_sparse_detections_still_hold`; the trainer test is guards only and checks the features are pose only. 10 svm tests pass.
+- `synth_guards.session` gained `depth_noise` / `angle_noise_deg`. With 7–15 cm depth jitter and 4–8° wobble (opponent view, 3 sessions), guard CV was 1.000 / 1.000 / 0.999.
+- Docs updated: TUTORIAL 5e, docstrings.

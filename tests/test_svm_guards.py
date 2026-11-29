@@ -168,14 +168,15 @@ def test_cuts_and_guards_both_views():
 
 def test_train_cross_view(tmp_path):
     for view, seed in (('fpv', 2), ('opponent', 3)):
-        text, _ = synth_guards.session(view, reps=2, seed=seed)
+        text, _ = synth_guards.session(view, reps=2, seed=seed, guards=sg.DEFAULT_GUARDS)   # guards only (no cuts)
         (tmp_path / f'guards_{view}.csv').write_text(text)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     subprocess.run([sys.executable, os.path.join(root, 'analysis', 'train_guard_svm.py'),
                     str(tmp_path / 'guards_fpv.csv'), str(tmp_path / 'guards_opponent.csv'), '--out', str(tmp_path)],
                    check=True, capture_output=True)
     rep = json.loads((tmp_path / 'guard_svm_report.json').read_text())
-    assert set(rep['labels']) >= set(synth_guards.GUARD_POSE) | set(synth_guards.CUT_PATH)
+    assert set(rep['labels']) >= set(synth_guards.GUARD_POSE)
+    assert not any(k.startswith('tip_v') or k.endswith('speed') for k in rep['features'])   # pose only
     for k in ('fpv->opponent', 'opponent->fpv'):
         assert rep['cross_view'][k]['accuracy'] > 0.85, (k, rep['cross_view'][k]['accuracy'])
 
@@ -215,3 +216,22 @@ def test_slow_swing_and_cut():
         cap.feed(m)
         t += 0.1
     assert cap.holds['oberhau_right'] == 1 and 0.3 < cap.last_cut['peak'] < 0.5
+
+
+def test_sparse_detections_still_hold():
+    """Small tags in dim light: detections in bursts with 1-1.5 s gaps and the odd noisy velocity. Gaps pause the
+    timer, a single noisy frame is not a move, so the hold still completes."""
+    cap = sg.GuardCapture(['ochs_right'], reps=1, hold=3.0, settle=1.0, skip_check=True)
+    t = 0.0
+    for k in range(4):                                       # move into the guard
+        cap.feed(msg(t, -10 + 5 * k, v=1.0))
+        t += 0.2
+    rng = np.random.default_rng(0)
+    for k in range(60):                                      # ~12 s: bursts of 3 detections, then a gap
+        seen = k % 5 < 3
+        v = 0.5 if k == 17 else 0.02                         # one noisy velocity spike
+        cap.feed(msg(t, -10, v=v, seen=seen, valid=seen))
+        t += 0.2 if seen else 0.6
+        if cap.holds['ochs_right']:
+            break
+    assert cap.holds['ochs_right'] == 1, (cap.phase, cap.hold_t, cap.hold_n)

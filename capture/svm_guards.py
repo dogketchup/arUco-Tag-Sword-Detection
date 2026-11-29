@@ -8,13 +8,14 @@
 It listens to the tracker's pose stream (UDP) and shows one big prompt window, readable from across the room, and
 says each prompt out loud (spd-say).
 
-  1. SWING CHECK: a few big cuts. Checks that the sword's velocity is captured: the Kalman tip speed must reach a
-     cut speed and match the measured motion across the view (see VelocityCheck).
-  2. GUARDS, --reps times, Langort first (it sets the fencer-frame reference). Vom Tag, Pflug and Ochs come as
-     RIGHT and LEFT = the side of YOUR body the hilt is on; Alber and Langort are central. Take the guard and hold
-     still: after --settle s still, the next --hold s are labelled with it.
-  3. CUTS: Oberhau and Unterhau, from the RIGHT and LEFT. Motions, so labelled by velocity: one segment from the
-     tip passing 0.2 m/s until 0.25 s below it, kept if it peaked above 0.3 m/s with the sword measured.
+  GUARDS, --reps times, Langort first (it sets the fencer-frame reference). Vom Tag, Pflug and Ochs come as
+  RIGHT and LEFT = the side of YOUR body the hilt is on; Alber and Langort are central. MOVE INTO the guard, then
+  hold it still: after --settle s still, the next --hold s are labelled with it.
+  Only measured frames move or hold: frames without a detection pause the timers (small tags in dim light give
+  bursts of detections with 1-2 s gaps); one noisy velocity is not a move (two measured moving frames are).
+
+  Off for now (the code stays): --swing-check (velocity check) and --cuts (Oberhau / Unterhau, labelled by
+  velocity: GET READY, CUT NOW, a segment from the tip passing 0.2 m/s, kept if it peaked above 0.3 m/s).
 
 FPV vs opponent: every pose is mapped into the fencer frame of the sword's owner (shinai/guard_features.py: x = the
 fencer's right, y = toward the opponent, z = up, origin = the Langort hilt), detected per message, so captures
@@ -71,6 +72,9 @@ CUT_END_QUIET = 0.25    # s below CUT_START that ends the segment
 CUT_MAX_LEN = 2.5       # s: longer than this is not one cut
 CUT_READY = 0.5         # s still before a cut ("GET READY" -> "CUT NOW")
 MOVE_SPEED, MOVE_DEG, MOVE_M = 0.8, 15.0, 0.12   # a new guard prompt waits for a move: speed, or a pose change
+MAX_GAP = 1.5           # s: a gap between two still measurements up to this long counts as held time
+HOLD_MIN_MEAS = 4       # measured frames a hold needs
+LOST_RESET = 5.0        # s without any measurement: the settle / hold starts over (you may have moved unseen)
 
 # left / right = the fencer's own side the hilt is on (facing the camera, your left is the camera's right).
 # Guards that are taken on either side get both by default; Alber and Langort are central (alber_left etc. work too).
@@ -294,6 +298,9 @@ class GuardCapture:
         self.last_cut = None                           # result of the last cut, for the window
         self.moved = False
         self.prompt_pose = None
+        self.move_run = 0
+        self.hold_n = 0
+        self.settle_n = 0
         if self.phase == 'prompt':
             self._announce()
 
@@ -469,43 +476,46 @@ class GuardCapture:
             return self._cut_step(m, t, measured, tip_s, f, g)
         hx = f['hilt_x'] if f is not None and src == 'langort' else None
         ok = int(rule_ok(g, elev, toward, hx))
-        if measured:
-            self.last_meas_t = t
-        valid = m['head']['valid'] and t - self.last_meas_t < 0.6
-        still = valid and tip_s < self.still_v and base_s < self.still_v and w < self.still_w
-        # a brief detection dropout (ghost / lost for < 1 s) neither moves nor holds: it pauses the timers
-        dropout = not valid and t - self.last_meas_t < 1.0
         if self.phase == 'done':
             if t - self.t_phase > 1.2:
                 self._goto(self.i + 1)
             return 'transition', ok
+        # Only MEASURED frames move or hold. A frame without a measurement (coasting / ghost / lost) pauses the
+        # timers, however long the gap: with small tags in dim light detections come in bursts with gaps of a
+        # second or more, while you are holding perfectly still.
+        if not measured:
+            if self.phase in ('settle', 'hold') and t - self.last_meas_t > LOST_RESET:
+                if self.phase == 'hold' and self.hold_t >= 0.6 * self.hold and self.hold_n >= HOLD_MIN_MEAS:
+                    self._hold_done(g, t, view)                # long loss near the end: keep what was held
+                else:
+                    self.phase, self.still_since = 'settle', None   # long loss: you may have moved unseen
+            return (g if self.phase == 'hold' else 'transition'), ok
+        gap = t - self.last_meas_t
+        self.last_meas_t = t
+        moving_now = tip_s > self.still_v or base_s > 1.5 * self.still_v or w > self.still_w
+        self.move_run = self.move_run + 1 if moving_now else 0
+        moving = self.move_run >= 2                    # two measured frames in a row: one noisy velocity is no move
         if self.phase == 'hold':
-            if dropout:
-                self.t_phase = t
-                return g, ok                                   # labelled (measured = 0 in the row), not timed
-            if still:
-                dt = min(t - self.t_phase, 0.5)
-                self.hold_t += dt
-                self.t_phase = t
+            if moving:
+                if self.hold_t >= 0.6 * self.hold and self.hold_n >= HOLD_MIN_MEAS:
+                    self._hold_done(g, t, view)        # moved near the end: keep what was held
+                else:
+                    self.phase, self.still_since = 'settle', None   # moved early: settle again
+                return 'transition', ok
+            if not moving_now:
+                self.hold_t += min(gap, MAX_GAP)       # time since the previous measurement (gaps up to MAX_GAP)
+                self.hold_n += 1
                 self.counts[g] += 1
                 self.rest_speeds.append(tip_s)
-                if measured:
-                    self.hold_hilts.append(np.asarray(m['p1'], float))
+                self.hold_hilts.append(np.asarray(m['p1'], float))
                 if not ok:
                     self.rule_misses[g] += 1
-                if self.hold_t >= self.hold:
+                if self.hold_t >= self.hold and self.hold_n >= HOLD_MIN_MEAS:
                     self._hold_done(g, t, view)
                     self.say('good')
-                return g, ok
-            if self.hold_t >= 0.6 * self.hold:                 # moved near the end: keep what was held
-                self._hold_done(g, t, view)
-                return 'transition', ok
-            self.phase, self.still_since = 'settle', None      # moved early: settle again
-            return 'transition', ok
-        # prompt / settle: wait until the sword has moved, then is still for `settle` s
-        if dropout:
-            return 'transition', ok
-        if valid and not self.moved:
+            return g, ok
+        # prompt / settle: wait until the sword has moved into the guard, then is still for `settle` s
+        if not self.moved:
             p1, p2 = np.asarray(m['p1'], float), np.asarray(m['p2'], float)
             d = (p2 - p1) / max(np.linalg.norm(p2 - p1), 1e-6)
             if self.prompt_pose is None:
@@ -513,14 +523,17 @@ class GuardCapture:
             turned = math.degrees(math.acos(max(-1.0, min(1.0, float(d @ self.prompt_pose[1])))))
             if tip_s > MOVE_SPEED or turned > MOVE_DEG or np.linalg.norm(p1 - self.prompt_pose[0]) > MOVE_M:
                 self.moved = True
-        if still and self.moved:
+                self.still_since = None
+            return 'transition', ok
+        if not moving_now:
             if self.still_since is None:
-                self.still_since = t
+                self.still_since, self.settle_n = t, 0
+            self.settle_n += 1
             self.phase = 'settle'
-            if t - self.still_since >= self.settle:
-                self.phase, self.t_phase, self.hold_t = 'hold', t, 0.0
+            if t - self.still_since >= self.settle and self.settle_n >= 2:
+                self.phase, self.t_phase, self.hold_t, self.hold_n = 'hold', t, 0.0, 0
                 self.hold_hilts = []
-        else:
+        elif moving:
             self.still_since = None
             if self.phase == 'settle':
                 self.phase = 'prompt'
@@ -670,8 +683,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--port', type=int, default=5007, help='UDP port the tracker sends to')
     ap.add_argument('--guards', default=','.join(DEFAULT_GUARDS), help='comma list, in order; a guard, optionally _left / _right: ' + ', '.join(GUARDS))
-    ap.add_argument('--cuts', default=','.join(DEFAULT_CUTS),
-                    help="cuts after the guards, labelled by velocity ('' = none): " + ', '.join(CUTS))
+    ap.add_argument('--cuts', default='',
+                    help="cuts after the guards, labelled by velocity (off for now; e.g. " + ','.join(DEFAULT_CUTS) + ')')
     ap.add_argument('--view', default='auto', choices=['auto', 'fpv', 'opponent'],
                     help='camera view for the fencer frame (auto: fpv when the camera is placed on this fencer)')
     ap.add_argument('--reps', type=int, default=3)
@@ -679,7 +692,7 @@ def main():
     ap.add_argument('--settle', type=float, default=1.0, help='seconds of stillness before labelling starts')
     ap.add_argument('--still-v', type=float, default=0.3, help='m/s: base and tip slower than this = still')
     ap.add_argument('--sword', default='auto', help='sword to label (auto = the one being seen)')
-    ap.add_argument('--skip-check', action='store_true', help='no swing check')
+    ap.add_argument('--swing-check', action='store_true', help='start with the velocity swing check (off for now)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'data', 'svm'))
     ap.add_argument('--session-dir', help='the tracker recording of this capture (noted in the metadata)')
     ap.add_argument('--no-voice', action='store_true')
@@ -699,7 +712,7 @@ def main():
     fh = open(csv_path, 'w', newline='')
     w = csv.writer(fh)
     w.writerow(CSV_FIELDS + EXTRA_FIELDS)
-    cap = GuardCapture(guards, a.reps, a.hold, a.settle, a.still_v, sword=a.sword, skip_check=a.skip_check,
+    cap = GuardCapture(guards, a.reps, a.hold, a.settle, a.still_v, sword=a.sword, skip_check=not a.swing_check,
                        view=a.view, writer=w, say=speaker(not a.no_voice))
     rx = UdpReceiver(a.port)
     print(f'[svm] SVM TRAINING CAPTURE: guards {", ".join(guards)} x{a.reps}, hold {a.hold} s; listening on UDP '

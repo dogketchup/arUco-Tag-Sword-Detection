@@ -6,8 +6,9 @@
     make train-svm
 
 Features: the viewpoint-independent fencer-frame features (shinai/guard_features.py SVM_FEATURES: blade and spine
-direction vectors, hilt and tip position relative to the session's Langort hilt, speeds, tip velocity). Rows: measured frames labelled
-with a guard; 'transition' rows become the class 'none' (no guard), unless --no-none.
+direction vectors, hilt and tip position relative to the session's Langort hilt; --velocity adds speeds and the tip
+velocity, for cuts later). Rows: measured frames labelled
+with a guard. With --with-none, moving 'transition' rows become a class 'none' (needs --velocity to separate).
 
 Position features are only comparable across sessions and views when that session's Langort reference was set
 (ref_source == 'langort'). Rows without it are dropped, unless --orientation-only, which trains on the
@@ -31,7 +32,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from shinai.guard_features import SVM_FEATURES  # noqa: E402
+from shinai.guard_features import SVM_FEATURES, VELOCITY_FEATURES  # noqa: E402
 
 POSITION = {'hilt_x', 'hilt_y', 'hilt_z', 'tip_x', 'tip_y', 'tip_z'}
 NONE_MIN_SPEED = 0.5    # m/s: transition rows at least this fast become the 'none' class
@@ -41,7 +42,7 @@ class Rows(dict):
     """Column arrays (str) of the selected rows."""
 
 
-def load(paths, orientation_only, with_none):
+def load(paths, orientation_only, with_none, with_velocity=False):
     import csv
     rows, used = [], []
     for p in paths:
@@ -70,7 +71,8 @@ def load(paths, orientation_only, with_none):
         rows = [x for x in rows if x['ref_source'] == 'langort']
         if len(rows) < n0:
             print(f'dropped {n0 - len(rows)} rows without a Langort reference (use --orientation-only to keep them)')
-    feats = [k for k in SVM_FEATURES if not (orientation_only and k in POSITION)]
+    feats = [k for k in SVM_FEATURES + (VELOCITY_FEATURES if with_velocity else [])
+             if not (orientation_only and k in POSITION)]
     if not rows:
         sys.exit('no rows left to train on')
     X = np.array([[float(x['f_' + k]) for k in feats] for x in rows])
@@ -115,13 +117,15 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('csv', nargs='*')
     ap.add_argument('--orientation-only', action='store_true', help='no position features (no reference needed)')
-    ap.add_argument('--no-none', action='store_true', help="don't train a 'none' (transition) class")
+    ap.add_argument('--with-none', action='store_true',
+                    help="also train a 'none' class (moving between guards; needs --velocity to be separable)")
+    ap.add_argument('--velocity', action='store_true', help='add the velocity features (for cuts; off for guards)')
     ap.add_argument('--C', default='search', help="SVM C, or 'search' (picked by grouped cross-validation)")
     ap.add_argument('--gamma', default='search', help="RBF gamma (number, 'scale'), or 'search'")
     ap.add_argument('--out', default=os.path.join(ROOT, 'data', 'svm', 'models'))
     a = ap.parse_args()
     paths = a.csv or sorted(glob.glob(os.path.join(ROOT, 'data', 'svm', 'guards_*.csv')))
-    d, X, y, feats = load(paths, a.orientation_only, not a.no_none)
+    d, X, y, feats = load(paths, a.orientation_only, a.with_none, a.velocity)
     labels = sorted(set(y))
     print(f'{len(y)} rows from {len(set(d["session"]))} session(s); features: {", ".join(feats)}')
     print(table(d), '\n')

@@ -32,8 +32,11 @@ FEATURES = ['elev_deg', 'yaw_deg', 'roll_deg', 'hilt_x', 'hilt_y', 'hilt_z', 'ti
             'dir_x', 'dir_y', 'dir_z', 'spn_x', 'spn_y', 'spn_z']           # blade / spine unit vectors, fencer axes
 # What the SVM uses: orientation as unit vectors (yaw and roll angles wrap at +-180 deg, e.g. a blade up and back
 # reads -165 or +166 deg; the angles stay in the CSV for people and the sanity rules).
+# Guards are static poses, so the SVM uses pose only; the velocity features stay in the CSV (VELOCITY_FEATURES,
+# for cuts later).
 SVM_FEATURES = ['dir_x', 'dir_y', 'dir_z', 'spn_x', 'spn_y', 'spn_z', 'hilt_x', 'hilt_y', 'hilt_z',
-                'tip_x', 'tip_y', 'tip_z', 'tip_speed', 'base_speed', 'w', 'tip_vx', 'tip_vy', 'tip_vz']
+                'tip_x', 'tip_y', 'tip_z']
+VELOCITY_FEATURES = ['tip_speed', 'base_speed', 'w', 'tip_vx', 'tip_vy', 'tip_vz']
 _PLACE = re.compile(r'@place\(([^)]*)\)')
 
 

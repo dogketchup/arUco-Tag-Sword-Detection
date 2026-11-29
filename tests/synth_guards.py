@@ -46,7 +46,7 @@ def unit(v):
     return v / np.linalg.norm(v)
 
 
-def session(view, reps=2, fps=10.0, seed=0, guards=None):
+def session(view, reps=2, fps=10.0, seed=0, guards=None, depth_noise=0.0, angle_noise_deg=0.0, cam=None):
     """-> (csv text, GuardCapture)"""
     rng = np.random.default_rng(seed)
     fid, to_stream, Rot = VIEWS[view]
@@ -68,6 +68,13 @@ def session(view, reps=2, fps=10.0, seed=0, guards=None):
                 v2 = (q2 - prev[0][1]) * fps + rng.normal(0, 0.05, 3)
             prev[0] = (q1, q2)
             p1, p2 = q1 + rng.normal(0, 0.008, 3), q2 + rng.normal(0, 0.008, 3)
+            if depth_noise or angle_noise_deg:                 # a far, single-eye cube: the pose jumps along the
+                c = np.zeros(3) if cam is None else cam        # camera ray, and its orientation wobbles
+                ray = p1 - c
+                ray /= np.linalg.norm(ray)
+                p1 = p1 + rng.normal(0, depth_noise) * ray
+                dd = unit((p2 - q1) + rng.normal(0, math.radians(angle_noise_deg), 3) * L_BLADE)
+                p2 = p1 + L_BLADE * dd
             cap.feed({'head': {'t': t[0], 'frame': int(t[0] * fps), 'sword': 'sword_2', 'side': 'right',
                                'valid': True, 'source': 'mono', 'base_seen': True, 'tip_seen': False, 'n_tags': 2,
                                'frame_id': fid, 'spine': list(Rot @ unit(np.cross(d, [1, 0, 0]) + [0, 0, 1e-3])),
