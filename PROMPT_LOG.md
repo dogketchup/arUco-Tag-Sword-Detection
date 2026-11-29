@@ -1612,3 +1612,13 @@ Mid-turn:
   - The tracker's longest ghost is 7.98 s.
   - The frame that showed `GHOST 9.06s` now shows `sword_1: no data`.
 - Removed the old 9ecf675 video and updated `docs/DEMO_VIDEO.md` to match.
+
+## Prompt 59 — 2026-11-29
+> if i plug my depth stero camera in, will the correct calibration be applied?
+
+**Summary of what was done:** answered by checking the code, the calibration files and the attached devices; no changes made.
+- Yes for the 3D USB Camera: `make up` loads `calibration/stereo.json`, the latest refinement (1600x1200 per eye, 59.9 mm baseline, 1.52 px stereo RMS).
+- It captures at `SIZE=3200x1200` (2 x 1600), which matches the calibration. Any size mismatch exits with an error (`Tracker.check_size`); the calibration is never silently misapplied.
+- Caveat: the device number is fixed (`SOURCE=sbs:2`). Right now only the webcam is attached (video0/1), so the stereo camera should come up as /dev/video2. If it enumerates differently, pass `SOURCE=sbs:N`.
+- The calibration only fits that physical camera unit, unchanged.
+- The world frame still locks from the rig at start-up.
