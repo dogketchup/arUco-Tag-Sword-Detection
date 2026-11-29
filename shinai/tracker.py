@@ -162,6 +162,7 @@ class Tracker:
         self.blur = blur
         self.roi = roi
         self.roi_added = 0                          # tags found by ROI re-detection (total)
+        self.last_roi = []                          # this frame's ROI windows, for drawing
         self.exposure_ms = exposure_ms
         self._exp_samples = []
         self.exposure_est_ms = None
@@ -195,6 +196,7 @@ class Tracker:
         self.last_lines = []
         d1 = self.detect(f1)
         d2 = fut.result() if fut else {}
+        self.last_roi = []
         roi_new = self._roi_redetect(d1, d2, t) if self.roi else {}
         self.last_dets = (d1, d2)
         poses = {}
@@ -402,12 +404,16 @@ class Tracker:
                         continue
                     crop = cv2.resize(gray[y0:y1, x0:x1], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
                     found = self.detect(crop)
+                    got = []
                     for i, c in found.items():
                         if i in body.ids and i not in dets:
                             # cv2.resize aligns pixel CENTRES: crop pixel x' <-> image x = (x' + 0.5) / s - 0.5 + x0
                             dets[i] = (c + 0.5) / scale - 0.5 + np.array([x0, y0], float)
                             added[s.name] = added.get(s.name, 0) + 1
                             self.roi_added += 1
+                            got.append(i)
+                    self.last_roi.append({'eye': e, 'box': (x0, y0, x1, y1), 'scale': round(scale, 2), 'found': got,
+                                          'sword': s.name, 'cube': which})
         return added
 
     def set_noise(self, noise):
@@ -669,6 +675,19 @@ class Tracker:
                 for c, pts in self.last_lines:
                     if c == cam:
                         cv2.line(v, tuple(pts[0].astype(int)), tuple(pts[1].astype(int)), (0, 230, 255), 3)
+            for r in self.last_roi:                                  # ROI re-detection windows (raw-image pixels)
+                if r['eye'] != cam or self.view_maps is not None:
+                    continue
+                x0, y0, x1, y1 = r['box']
+                col = (0, 255, 255) if r['found'] else (150, 150, 150)
+                cv2.rectangle(v, (x0, y0), (x1, y1), col, 3 if r['found'] else 1)
+                lab = f"ROI x{r['scale']:.1f} " + (f"+{len(r['found'])} tags" if r['found'] else 'none')
+                cv2.putText(v, lab, (x0, max(18, y0 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, col, 2)
+                if r['found']:
+                    dts = self.last_dets[cam]
+                    for i in r['found']:
+                        if i in dts:
+                            cv2.polylines(v, [dts[i].astype(np.int32).reshape(-1, 1, 2)], True, (0, 255, 255), 3)
             for name, pr in self.last_poses.items():
                 T = pr.T if cam == 0 else self.cal.T21 @ pr.T
                 rv = cv2.Rodrigues(T[:3, :3])[0]

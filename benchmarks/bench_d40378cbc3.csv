@@ -1,0 +1,129 @@
+video,kind,config,sword,frames,coverage,measured,jit_med,jit_p90,jumps_100,len_spread,speed_p95,ghost,nis_med,blur_updates,roi_tags,fps,error
+IMG_7601,iPhone mono,points,sword_2,470,72.3,56.8,4.8,26.0,1.76,68.0,3.44,0.0,0.0,0,0,3.8,
+IMG_7601,iPhone mono,rigid+adapt,sword_2,470,72.3,56.8,6.3,34.1,1.18,0.0,2.25,27.7,0.08,0,0,3.9,
+IMG_7601,iPhone mono,rigid+lines,sword_2,470,78.1,56.8,8.4,57.4,4.36,0.0,3.16,21.9,0.09,0,0,3.4,
+IMG_7601,iPhone mono,points+roi,sword_2,470,72.3,56.8,4.8,27.6,1.76,68.3,3.44,0.0,0.0,0,1,3.2,
+IMG_7601,iPhone mono,rigid+adapt+roi,sword_2,470,72.3,56.8,6.3,34.9,1.18,0.0,2.25,27.7,0.08,0,2,3.5,
+IMG_7601,iPhone mono,rigid+lines+roi,sword_2,470,78.1,56.8,8.4,57.4,4.36,0.0,3.17,21.9,0.09,0,1,3.0,
+IMG_7602,iPhone mono,points,sword_2,682,55.6,43.8,5.1,30.3,2.11,171.0,6.14,0.0,0.0,0,0,3.9,
+IMG_7602,iPhone mono,rigid+adapt,sword_2,682,55.6,43.8,7.4,38.6,1.06,0.0,2.97,44.4,0.05,0,0,3.9,
+IMG_7602,iPhone mono,rigid+lines,sword_2,682,57.0,43.8,7.7,42.1,1.03,0.0,3.15,43.0,0.05,0,0,3.4,
+IMG_7602,iPhone mono,points+roi,sword_2,682,55.6,43.8,6.3,44.4,2.11,172.1,6.14,0.0,0.0,0,4,3.4,
+IMG_7602,iPhone mono,rigid+adapt+roi,sword_2,682,55.6,43.8,7.4,38.6,1.06,0.0,2.97,44.4,0.05,0,4,3.6,
+IMG_7602,iPhone mono,rigid+lines+roi,sword_2,682,57.0,43.8,7.7,42.1,1.03,0.0,3.15,43.0,0.05,0,4,3.3,
+IMG_7603,iPhone mono,points,,,,,,,,,,,,,,,no sword measured
+IMG_7603,iPhone mono,rigid+adapt,,,,,,,,,,,,,,,no sword measured
+IMG_7603,iPhone mono,rigid+lines,,,,,,,,,,,,,,,no sword measured
+IMG_7603,iPhone mono,points+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7603,iPhone mono,rigid+adapt+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7603,iPhone mono,rigid+lines+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7604,iPhone mono,points,,,,,,,,,,,,,,,no sword measured
+IMG_7604,iPhone mono,rigid+adapt,,,,,,,,,,,,,,,no sword measured
+IMG_7604,iPhone mono,rigid+lines,,,,,,,,,,,,,,,no sword measured
+IMG_7604,iPhone mono,points+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7604,iPhone mono,rigid+adapt+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7604,iPhone mono,rigid+lines+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7605,iPhone mono,points,,,,,,,,,,,,,,,no sword measured
+IMG_7605,iPhone mono,rigid+adapt,,,,,,,,,,,,,,,no sword measured
+IMG_7605,iPhone mono,rigid+lines,,,,,,,,,,,,,,,no sword measured
+IMG_7605,iPhone mono,points+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7605,iPhone mono,rigid+adapt+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7605,iPhone mono,rigid+lines+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7606,iPhone mono,points,sword_2,900,72.6,61.2,6.1,28.7,1.53,20.0,1.67,0.0,0.0,0,0,3.1,
+IMG_7606,iPhone mono,rigid+adapt,sword_2,900,72.6,61.2,5.8,30.3,1.23,0.0,1.48,26.3,0.065,0,0,3.2,
+IMG_7606,iPhone mono,rigid+lines,sword_2,900,74.6,61.2,6.7,32.2,1.34,0.0,1.52,24.3,0.08,0,0,2.8,
+IMG_7606,iPhone mono,points+roi,sword_2,900,72.6,61.2,6.1,29.8,1.53,21.3,1.75,0.0,0.0,0,1,2.8,
+IMG_7606,iPhone mono,rigid+adapt+roi,sword_2,900,72.6,61.2,5.8,30.3,1.23,0.0,1.48,26.3,0.065,0,1,3.0,
+IMG_7606,iPhone mono,rigid+lines+roi,sword_2,900,74.6,61.2,6.9,32.4,1.34,0.0,1.52,24.3,0.08,0,1,2.7,
+IMG_7607,iPhone mono,points,sword_2,900,71.2,60.8,8.2,33.4,1.25,19.9,2.71,0.0,0.0,0,0,3.4,
+IMG_7607,iPhone mono,rigid+adapt,sword_2,900,71.2,60.8,7.2,30.8,1.25,0.0,2.0,25.3,0.07,0,0,3.4,
+IMG_7607,iPhone mono,rigid+lines,sword_2,900,74.8,60.8,8.1,35.8,0.89,0.0,2.0,21.8,0.08,0,0,3.1,
+IMG_7607,iPhone mono,points+roi,sword_2,900,71.2,60.8,8.2,33.4,1.25,19.9,2.71,0.0,0.0,0,0,3.0,
+IMG_7607,iPhone mono,rigid+adapt+roi,sword_2,900,71.2,60.8,7.2,30.8,1.25,0.0,2.0,25.3,0.07,0,0,3.1,
+IMG_7607,iPhone mono,rigid+lines+roi,sword_2,900,74.8,60.8,8.1,35.8,0.89,0.0,2.0,21.8,0.08,0,0,2.8,
+IMG_7608,iPhone mono,points,sword_2,900,77.8,71.1,3.9,14.0,0.57,2.0,0.91,0.0,0.0,0,0,3.4,
+IMG_7608,iPhone mono,rigid+adapt,sword_2,900,77.8,71.1,2.9,12.6,0.29,0.0,0.8,16.8,0.05,0,0,3.4,
+IMG_7608,iPhone mono,rigid+lines,sword_2,900,81.4,71.1,3.3,13.8,0.27,0.0,0.91,13.1,0.08,0,0,2.9,
+IMG_7608,iPhone mono,points+roi,sword_2,900,77.8,71.1,3.9,14.0,0.57,2.0,0.91,0.0,0.0,0,0,2.8,
+IMG_7608,iPhone mono,rigid+adapt+roi,sword_2,900,77.8,71.1,2.9,12.6,0.29,0.0,0.8,16.8,0.05,0,0,3.1,
+IMG_7608,iPhone mono,rigid+lines+roi,sword_2,900,81.4,71.1,3.3,13.8,0.27,0.0,0.91,13.1,0.08,0,0,2.8,
+IMG_7609,iPhone mono,points,,,,,,,,,,,,,,,no sword measured
+IMG_7609,iPhone mono,rigid+adapt,,,,,,,,,,,,,,,no sword measured
+IMG_7609,iPhone mono,rigid+lines,,,,,,,,,,,,,,,no sword measured
+IMG_7609,iPhone mono,points+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7609,iPhone mono,rigid+adapt+roi,,,,,,,,,,,,,,,no sword measured
+IMG_7609,iPhone mono,rigid+lines+roi,,,,,,,,,,,,,,,no sword measured
+session_20261127_165235,stereo live,points,sword_1,900,50.1,42.0,23.8,101.3,0.0,13.3,1.71,0.0,0.0,0,0,3.9,
+session_20261127_165235,stereo live,rigid+adapt,sword_1,900,50.1,42.0,24.2,97.1,0.0,0.0,1.35,46.6,0.02,0,0,4.3,
+session_20261127_165235,stereo live,rigid+lines,sword_1,900,53.8,42.0,34.0,163.5,0.0,0.0,1.72,43.2,0.04,0,0,2.8,
+session_20261127_165235,stereo live,points+roi,sword_1,900,53.7,46.8,26.8,118.8,0.0,13.9,2.0,0.0,0.0,0,105,2.5,
+session_20261127_165235,stereo live,rigid+adapt+roi,sword_1,900,53.0,45.1,27.3,100.5,0.0,0.0,1.28,43.8,0.03,0,96,2.7,
+session_20261127_165235,stereo live,rigid+lines+roi,sword_1,900,55.7,46.2,34.5,131.3,0.0,0.0,1.73,41.3,0.05,0,99,2.1,
+session_20261127_165235,stereo live,points,sword_2,900,92.1,89.2,32.4,116.5,0.0,1.4,1.76,0.0,0.0,0,0,3.9,
+session_20261127_165235,stereo live,rigid+adapt,sword_2,900,92.1,89.2,31.8,98.7,0.0,0.0,1.43,7.8,0.03,0,0,4.3,
+session_20261127_165235,stereo live,rigid+lines,sword_2,900,93.9,89.2,32.4,99.6,0.0,0.0,1.45,6.0,0.03,0,0,2.8,
+session_20261127_165235,stereo live,points+roi,sword_2,900,92.2,89.4,40.9,132.5,0.0,23.3,1.85,0.0,0.0,0,147,2.5,
+session_20261127_165235,stereo live,rigid+adapt+roi,sword_2,900,92.1,89.3,31.8,98.7,0.0,0.0,1.35,7.8,0.03,0,144,2.7,
+session_20261127_165235,stereo live,rigid+lines+roi,sword_2,900,93.9,89.3,32.6,107.5,0.0,0.0,1.45,6.0,0.03,0,146,2.1,
+session_20261127_170748,stereo live,points,sword_1,733,53.3,46.4,45.0,162.4,0.0,5.4,1.45,0.0,0.0,0,0,5.7,
+session_20261127_170748,stereo live,rigid+adapt,sword_1,733,53.3,46.4,45.4,153.1,0.0,0.0,0.93,29.5,0.01,0,0,5.7,
+session_20261127_170748,stereo live,rigid+lines,sword_1,733,59.3,46.4,61.8,270.5,0.0,0.0,1.25,23.5,0.02,0,0,3.6,
+session_20261127_170748,stereo live,points+roi,sword_1,733,55.8,49.8,51.1,158.9,0.0,4.0,1.47,0.0,0.0,0,49,3.7,
+session_20261127_170748,stereo live,rigid+adapt+roi,sword_1,733,55.7,50.1,50.0,145.8,0.0,0.0,1.09,27.1,0.01,0,51,3.7,
+session_20261127_170748,stereo live,rigid+lines+roi,sword_1,733,60.0,50.8,54.3,189.2,0.0,0.0,1.24,22.8,0.02,0,57,2.7,
+session_20261127_170748,stereo live,points,sword_2,733,47.1,38.2,24.2,140.3,0.0,33.6,1.09,0.0,0.0,0,0,5.7,
+session_20261127_170748,stereo live,rigid+adapt,sword_2,733,47.1,38.2,27.3,131.3,0.0,0.0,0.66,41.7,0.01,0,0,5.7,
+session_20261127_170748,stereo live,rigid+lines,sword_2,733,52.1,38.2,31.5,179.9,0.0,0.0,0.9,36.7,0.01,0,0,3.6,
+session_20261127_170748,stereo live,points+roi,sword_2,733,49.2,41.9,27.5,147.5,0.0,14.9,1.34,0.0,0.0,0,33,3.7,
+session_20261127_170748,stereo live,rigid+adapt+roi,sword_2,733,48.8,41.7,29.1,143.3,0.0,0.0,0.77,40.0,0.01,0,33,3.7,
+session_20261127_170748,stereo live,rigid+lines+roi,sword_2,733,53.2,42.3,33.7,161.7,0.0,0.0,1.01,35.6,0.02,0,36,2.7,
+session_20261127_171339,stereo live,points,sword_1,679,91.2,85.0,49.8,169.7,0.0,1.0,1.73,0.0,0.0,0,0,5.3,
+session_20261127_171339,stereo live,rigid+adapt,sword_1,679,91.2,85.0,43.9,172.0,0.0,0.0,1.18,8.8,0.02,0,0,5.2,
+session_20261127_171339,stereo live,rigid+lines,sword_1,679,94.0,85.0,50.7,214.9,0.0,0.0,1.37,6.0,0.02,0,0,3.6,
+session_20261127_171339,stereo live,points+roi,sword_1,679,94.8,90.4,53.1,211.2,0.0,1.0,2.01,0.0,0.0,0,72,3.2,
+session_20261127_171339,stereo live,rigid+adapt+roi,sword_1,679,96.0,91.9,45.8,165.3,0.0,0.0,1.23,4.0,0.02,0,78,3.1,
+session_20261127_171339,stereo live,rigid+lines+roi,sword_1,679,95.3,89.1,46.4,177.7,0.0,0.0,1.33,4.7,0.02,0,59,2.6,
+session_20261127_171339,stereo live,points,sword_2,679,22.1,16.1,27.7,86.9,0.0,37.4,1.41,0.0,0.0,0,0,5.3,
+session_20261127_171339,stereo live,rigid+adapt,sword_2,679,22.1,16.1,28.2,95.6,0.0,0.0,0.74,65.4,0.01,0,0,5.2,
+session_20261127_171339,stereo live,rigid+lines,sword_2,679,25.8,16.1,45.0,337.3,0.0,0.0,1.19,61.7,0.02,0,0,3.6,
+session_20261127_171339,stereo live,points+roi,sword_2,679,24.3,18.4,30.3,93.9,0.0,48.7,1.35,0.0,0.0,0,27,3.2,
+session_20261127_171339,stereo live,rigid+adapt+roi,sword_2,679,24.7,18.7,28.5,119.8,0.0,0.0,0.73,62.7,0.01,0,31,3.1,
+session_20261127_171339,stereo live,rigid+lines+roi,sword_2,679,26.5,18.3,35.9,169.9,0.0,0.0,1.08,61.0,0.02,0,30,2.6,
+sword1_basecube,stereo take (stereo_v2.json),points,sword_1,900,100.0,100.0,9.8,35.0,0.33,1.0,1.3,0.0,0.01,0,0,4.5,
+sword1_basecube,stereo take (stereo_v2.json),rigid+adapt,sword_1,900,100.0,100.0,11.8,49.9,1.78,0.0,3.26,0.0,0.06,0,0,4.8,
+sword1_basecube,stereo take (stereo_v2.json),rigid+lines,sword_1,900,100.0,100.0,15.1,50.0,2.22,0.0,3.37,0.0,0.06,0,0,3.5,
+sword1_basecube,stereo take (stereo_v2.json),points+roi,sword_1,900,100.0,100.0,9.7,35.4,0.33,1.0,1.28,0.0,0.02,0,95,4.6,
+sword1_basecube,stereo take (stereo_v2.json),rigid+adapt+roi,sword_1,900,100.0,100.0,11.8,49.9,1.67,0.0,3.34,0.0,0.06,0,89,4.8,
+sword1_basecube,stereo take (stereo_v2.json),rigid+lines+roi,sword_1,900,100.0,100.0,15.3,52.2,2.11,0.0,3.42,0.0,0.05,0,91,3.5,
+sword1_tipcube,stereo take (stereo_v2.json),points,sword_1,900,99.4,89.4,6.4,51.0,1.01,12.1,2.64,0.0,0.06,0,0,5.5,
+sword1_tipcube,stereo take (stereo_v2.json),rigid+adapt,sword_1,900,99.4,89.4,4.2,41.2,0.56,0.0,1.38,0.0,0.41,0,0,6.1,
+sword1_tipcube,stereo take (stereo_v2.json),rigid+lines,sword_1,900,99.4,89.4,4.5,48.0,0.45,0.0,1.99,0.0,0.435,0,0,4.4,
+sword1_tipcube,stereo take (stereo_v2.json),points+roi,sword_1,900,99.4,96.3,5.6,53.1,0.56,8.6,2.72,0.0,0.06,0,170,4.6,
+sword1_tipcube,stereo take (stereo_v2.json),rigid+adapt+roi,sword_1,900,99.4,96.7,2.8,48.2,0.78,0.0,2.08,0.0,0.37,0,178,4.8,
+sword1_tipcube,stereo take (stereo_v2.json),rigid+lines+roi,sword_1,900,99.4,96.7,3.3,45.0,0.45,0.0,2.04,0.0,0.4,0,172,3.9,
+sword1_tipcube,stereo take (stereo_v2.json),rigid+adapt+roi,sword_2,900,4.6,0.6,0.3,11.0,0.0,0.0,0.45,51.6,0.005,0,2,4.8,
+sword1_tipcube,stereo take (stereo_v2.json),rigid+lines+roi,sword_2,900,4.6,0.6,0.3,11.0,0.0,0.0,0.45,51.6,0.005,0,2,3.9,
+sword1_tipcube_redo,stereo take (stereo_v2.json),points,sword_1,900,73.1,69.6,1.5,6.9,0.46,1.9,0.54,0.0,0.01,0,0,6.4,
+sword1_tipcube_redo,stereo take (stereo_v2.json),rigid+adapt,sword_1,900,73.1,69.6,1.0,5.8,0.3,0.0,0.49,4.3,0.2,0,0,6.9,
+sword1_tipcube_redo,stereo take (stereo_v2.json),rigid+lines,sword_1,900,73.1,69.6,1.0,6.8,0.61,0.0,0.72,4.3,0.195,0,0,6.7,
+sword1_tipcube_redo,stereo take (stereo_v2.json),points+roi,sword_1,900,73.1,70.1,1.6,7.2,0.0,2.1,0.57,0.0,0.01,0,15,5.5,
+sword1_tipcube_redo,stereo take (stereo_v2.json),rigid+adapt+roi,sword_1,900,73.1,70.3,1.0,6.6,0.0,0.0,0.52,4.3,0.19,0,15,6.2,
+sword1_tipcube_redo,stereo take (stereo_v2.json),rigid+lines+roi,sword_1,900,73.1,70.1,1.1,8.1,0.0,0.0,0.79,4.3,0.19,0,12,5.4,
+sword2_basecube,stereo take (stereo_v2.json),points,sword_2,900,100.0,100.0,11.6,68.3,2.89,1.9,3.22,0.0,0.02,0,0,5.3,
+sword2_basecube,stereo take (stereo_v2.json),rigid+adapt,sword_2,900,100.0,100.0,14.0,79.7,5.44,0.0,5.0,0.0,0.08,0,0,5.6,
+sword2_basecube,stereo take (stereo_v2.json),rigid+lines,sword_2,900,100.0,100.0,15.4,82.4,5.33,0.0,5.13,0.0,0.08,0,0,4.1,
+sword2_basecube,stereo take (stereo_v2.json),points+roi,sword_2,900,100.0,100.0,11.6,64.9,2.78,1.8,2.8,0.0,0.02,0,110,4.9,
+sword2_basecube,stereo take (stereo_v2.json),rigid+adapt+roi,sword_2,900,100.0,100.0,13.3,71.2,4.33,0.0,4.03,0.0,0.08,0,108,5.0,
+sword2_basecube,stereo take (stereo_v2.json),rigid+lines+roi,sword_2,900,100.0,100.0,15.3,77.1,4.11,0.0,4.68,0.0,0.08,0,109,3.9,
+sword2_tipcube,stereo take (stereo_v2.json),points,sword_2,900,100.0,94.7,6.4,32.7,1.56,8.2,1.65,0.0,0.05,0,0,6.5,
+sword2_tipcube,stereo take (stereo_v2.json),rigid+adapt,sword_2,900,100.0,94.7,8.2,48.1,4.33,0.0,3.33,0.0,0.15,0,0,6.4,
+sword2_tipcube,stereo take (stereo_v2.json),rigid+lines,sword_2,900,100.0,94.7,10.9,62.4,5.0,0.0,3.92,0.0,0.18,0,0,4.7,
+sword2_tipcube,stereo take (stereo_v2.json),points+roi,sword_2,900,100.0,97.9,4.7,25.1,0.44,5.1,1.4,0.0,0.03,0,173,5.0,
+sword2_tipcube,stereo take (stereo_v2.json),rigid+adapt+roi,sword_2,900,100.0,98.0,5.8,38.1,3.44,0.0,2.66,0.0,0.09,0,184,5.4,
+sword2_tipcube,stereo take (stereo_v2.json),rigid+lines+roi,sword_2,900,100.0,97.6,7.8,50.9,5.0,0.0,3.4,0.0,0.1,0,153,5.0,
+sword2_turnaround_full,stereo take (stereo_v2.json),points,sword_2,900,26.0,20.6,26.1,96.4,6.41,84.4,4.26,0.0,0.13,0,0,7.6,
+sword2_turnaround_full,stereo take (stereo_v2.json),rigid+adapt,sword_2,900,26.0,20.6,20.9,95.5,6.41,0.0,4.08,0.0,0.42,0,0,8.2,
+sword2_turnaround_full,stereo take (stereo_v2.json),rigid+lines,sword_2,900,26.0,20.6,27.9,175.7,13.25,0.0,10.39,0.0,0.56,0,0,9.4,
+sword2_turnaround_full,stereo take (stereo_v2.json),points+roi,sword_2,900,26.0,22.4,33.0,109.2,6.41,49.4,3.76,0.0,0.22,0,143,7.2,
+sword2_turnaround_full,stereo take (stereo_v2.json),rigid+adapt+roi,sword_2,900,26.0,24.1,28.5,119.9,8.12,0.0,5.85,0.0,0.575,0,141,8.8,
+sword2_turnaround_full,stereo take (stereo_v2.json),rigid+lines+roi,sword_2,900,26.0,22.7,29.4,161.7,13.25,0.0,8.58,0.0,0.59,0,119,9.6,

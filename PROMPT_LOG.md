@@ -1417,3 +1417,68 @@ Mid-turn:
   - Rigid + adaptive: mixed for far swords (sword_2 165235 p90 99 vs points 116; 171339 96 vs 87).
 - The limit is detection: the measured fraction is 13–39% for the far swords.
 - Real distance fixes: re-detect in an upscaled region around the predicted cube, tune the ArUco parameters for small markers, bigger tags or plates, higher resolution or a longer lens, cameras closer or FPV. Offered to implement ROI upscaled re-detection and benchmark it.
+
+## Prompt 48 — 2026-11-28
+> yes implement roi upscale redetection and benchmark it
+
+Mid-turn:
+> but new commit
+> also add ROI upscaling and cropping focus reigions(if thats how this work ) to docs explainng math and implementation in this project as a deep dive for dummies
+> does it not redetect every frame?
+
+**Summary of what was done:**
+
+**ROI re-detection** (`Tracker._roi_redetect`; `--roi`, `ROI=1`, web toggle, `head.flags.roi`, `head.roi_tags`)
+- Runs for every undecoded cube per eye, while the last measurement is under 0.5 s old.
+- Projects the predicted centre (rigid filter, point filters, or the last pose) with `projectPoints` (stereo eye 2 via T21).
+- Window = cube + 3σ of the filter's prediction in pixels (f σ / Z), clamped to 40–400 px.
+- Bicubic upscale to ~160 px per cube (max 4x; skipped if already big), detect, and map back with resize's centre alignment: (x' + 0.5)/s − 0.5 + x0. The naive x'/s + x0 is 0.375 px off at 4x; measured 0.07–0.25 vs 0.29–0.38 px.
+
+**Answer to "does it not redetect every frame?"**
+- It runs every frame for missed cubes while recent. Found cubes refresh the track, so it sustains itself.
+- The first synthetic test moved the sword at 7.5 m/s, which broke the chain; rewritten at 1 m/s: tracked to 3.03 m with ROI vs 1.57 m without; 32/40 vs 0/40 frames at 1.7–3 m.
+- Limit ~3 m: under 2 px per code cell, upscaling can't recover bits.
+
+**Also**
+- Fixed the point-filter restart crash (3x3 noise passed to a scalar reset; the benchmark crash on sword2_tipcube), with a regression test. 26 tests pass.
+- Quick real-data check on the sessions: measured +2.6 to +5.7 points and coverage +1.4 to +4.7 points on the far swords.
+
+**Commits and docs**
+- Committed `d40378c`, then benchmarked it (6 configs: points, rigid+adapt, rigid+lines, each with and without ROI).
+- New `docs/ROI_REDETECTION.md`, a deep dive: pinhole size table, where ArUco fails for small tags, projection, focus-region size from the covariance, bicubic upscaling and the information limit, half-pixel mapping derivation, cost vs whole-image upscaling, when it runs, results, usage.
+
+## (btw side question) — 2026-11-28, during Prompt 48
+> (question not visible in the main conversation; reconstructed from the answer) Is the ROI gain measured on real footage or only synthetic?
+
+**Summary of the answer** (pasted back with "btw added"):
+- Both, but the big number is synthetic.
+- Synthetic (`tests/test_roi.py`, idealised: sharp, no blur, easy prediction): range 1.57 → 3.03 m; 0/40 → 32/40 frames at 1.7–3 m.
+- Real footage (quick check on the 3 live sessions): far swords measured +2.6–5.7 points, coverage +1.4–4.7 points (171339 sword_1 92 → 96.5%, 170748 sword_1 59 → 63–64%); the close iPhone clip was unchanged.
+- So the real gain is modest: real far tags are blurred, unevenly lit and fast, and below ~2 px per cell nothing can be recovered.
+- The full benchmark at `d40378c` gives the definitive numbers.
+- The 26% bench speed-up was measured on real recordings (158 → 117 s, identical results).
+
+## (btw side question) — 2026-11-28, during Prompt 49
+> (question not visible in the main conversation; reconstructed from the answer) Does the benchmark measure real-time performance?
+
+**Summary of the answer** (pasted back with "btw added"):
+- Partly: `fps` per run = frames / wall time. At `aab47822d5`: ~6.0–6.3 for raw/points/rigid, ~4 with shaft lines, ~3.3–3.5 with blur (lines cost ~35%, blur ~45%).
+- These are relative costs, not real-time numbers: single-threaded runs, 12 sharing the machine, decoding included. The live tracker is multithreaded and does eye 2 in parallel (live sessions showed ~7.5–13 fps).
+- Missing: latency (frame → pose), dropped frames, real-time factor, and per-stage timing.
+- A real-time benchmark would add a single-job mode with threads on, per-stage timing, latency p50/p95, and the real-time factor against 30/60 fps.
+
+## Prompt 49 — 2026-11-28
+> is there annotated footage showing visually the 2 mm gain
+
+**Summary of what was done:** Interpreted as the ROI re-detection gain (none existed yet).
+- `Tracker.last_roi` records each frame's ROI windows; `draw()` shows them (yellow = found tags, with the recovered tags outlined; grey = nothing) with the upscale factor.
+- New `analysis/roi_demo.py`: side-by-side ROI off vs on on identical frames, with a status bar (MEASURED / predicted only, ROI tag count, running measured count) and a zoom inset of the raw image (green = normal detection, yellow = ROI-only).
+- Output in `export/roi_demo/`:
+  - synthetic walk-away: at 2.5 m, 18/46 vs 45/46 measured;
+  - session 170748 sword_1 (best 150 frames: 77 vs 89 measured; ROI mostly recovered blurred or hand-covered tags at mid distance);
+  - session 171339 sword_2 (+12).
+
+**ROI benchmark** (`benchmarks/BENCHMARK_d40378cbc3.md`, 108 runs)
+- Far session swords: coverage +1 to +5 points; with lines, p90 jitter −10 to −50% and jumps 0.61 → 0.36 per 100 frames.
+- iPhone: unchanged (ROI never triggers). Cost: ~30% lower single-thread fps. The sword2_tipcube crash is fixed (now scored).
+- `docs/ROI_REDETECTION.md` filled with the real results and the demo list.
