@@ -1763,3 +1763,18 @@ Mid-turn:
   - Synthetic result: CV 0.986; fpv->opponent 0.991; opponent->fpv 0.981.
 - Real FPV replay (IMG_7608): stream detected as `fpv`; speeds while still had a median of 0.01 m/s.
 - TUTORIAL 5e rewritten. 36 tests pass.
+
+## Prompt 69 — 2026-11-29
+> lower requirement to .3 m/s swing, and make the prompt window transparent so i could see the video behind it
+
+**Summary of what was done:**
+- `capture/svm_guards.py` thresholds:
+  - swing check `CUT_SPEED` 1.5 -> 0.3 m/s;
+  - cut segments: `CUT_MIN_PEAK` 1.5 -> 0.3 m/s, `CUT_START` 0.6 -> 0.2 m/s (rest jitter is ~0.1 m/s);
+  - velocity-check window `MIN_DISP` 0.25 -> 0.10 m, so slow swings can be compared.
+- Prompt window is see-through:
+  - `set_window_opacity()` sets `_NET_WM_WINDOW_OPACITY` with xprop and keeps it above with `wmctrl -b add,above`;
+  - default `--opacity 0.6`; `+` / `-` change it live.
+  - Verified live on this desktop (X11, Cinnamon): the property read back as 0.6 and the state as `_NET_WM_STATE_ABOVE`.
+- New test `test_slow_swing_and_cut` (0.4 m/s swings pass the check; a 0.43 m/s cut is labelled). 9 svm tests pass.
+- TUTORIAL 5e updated.

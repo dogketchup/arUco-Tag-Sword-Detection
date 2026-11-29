@@ -444,11 +444,13 @@ make train-svm              # one SVM on all captures, both views, with a cross-
 opens a big prompt window (`capture/svm_guards.py`):
 - a red **REC SVM TRAINING CAPTURE** banner;
 - the current step in huge letters;
-- each step called out loud (`spd-say`).
+- each step called out loud (`spd-say`);
+- the window is **semi-transparent and stays on top** (opacity 0.6; `+` / `-` change it, `--opacity` sets it), so
+  the camera video behind it stays visible. This needs X11 with a compositing window manager (Cinnamon, GNOME, KDE).
 
 **The steps.**
 1. **Swing check.** Three big cuts, to check that sword velocity is captured.
-   - The Kalman tip speed must pass 1.5 m/s.
+   - The Kalman tip speed must pass 0.3 m/s.
    - Over ~0.5 s windows of continuous tracking, its mean must match the measured motion across the view
      (ratio 0.5–2). Depth along the line of sight is the noisy axis and is ignored.
    - If depth jumps more than 15 cm per frame, the check says "too noisy, come closer" instead.
@@ -470,8 +472,8 @@ opens a big prompt window (`capture/svm_guards.py`):
      the timer; moving early restarts it.
 3. **Cuts**, labelled by velocity: `oberhau_right/left` and `unterhau_right/left`.
    - **GET READY**: hold still for 0.5 s, so the wind-up isn't taken as the cut.
-   - **CUT NOW**: the segment runs from the tip passing 0.6 m/s until 0.25 s below it. It is kept if it peaks above
-     1.5 m/s with the sword measured, and all its rows get the cut's label.
+   - **CUT NOW**: the segment runs from the tip passing 0.2 m/s until 0.25 s below it. It is kept if it peaks above
+     0.3 m/s with the sword measured, and all its rows get the cut's label.
    - Otherwise the window shows AGAIN with the reason.
 
 **Sanity rules only warn** (`rule_ok` column). The label always follows the prompt. The rules check:

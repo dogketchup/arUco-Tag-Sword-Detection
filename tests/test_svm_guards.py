@@ -178,3 +178,40 @@ def test_train_cross_view(tmp_path):
     assert set(rep['labels']) >= set(synth_guards.GUARD_POSE) | set(synth_guards.CUT_PATH)
     for k in ('fpv->opponent', 'opponent->fpv'):
         assert rep['cross_view'][k]['accuracy'] > 0.85, (k, rep['cross_view'][k]['accuracy'])
+
+
+def test_slow_swing_and_cut():
+    """0.3 m/s is enough: the swing check passes and a slow cut is labelled."""
+    cap = sg.GuardCapture(['oberhau_right'], reps=1)
+    t, z = 0.0, 1.6
+    for k in range(4):                                         # 4 slow swings, 0.4 m/s for 0.8 s (32 cm)
+        for _ in range(8):
+            m = msg(t, 0)
+            m['p2'] = [0.0, 0.7, z]
+            m['v2'] = [0, 0, -0.4 if k % 2 == 0 else 0.4]
+            cap.feed(m)
+            t += 0.1
+            z += -0.04 if k % 2 == 0 else 0.04
+        for _ in range(6):
+            m = msg(t, 0)
+            m['p2'] = [0.0, 0.7, z]
+            cap.feed(m)
+            t += 0.1
+    assert cap.check_result and cap.check_result['passed'], cap.check.result()
+    # the slow cut: ready (still), then the tip comes down and across at ~0.4 m/s
+    while cap.phase != 'armed':
+        cap.feed(msg(t, 30, p1=(0.0, 1.5, 1.2)))
+        t += 0.1
+    x, z = 0.0, 0.0
+    for _ in range(8):
+        m = msg(t, 30, p1=(0.0, 1.5, 1.2))
+        m['p2'] = [m['p2'][0] - x, m['p2'][1], m['p2'][2] - z]
+        m['v2'] = [0.25, 0, -0.35]                         # down and sideways, ~0.43 m/s
+        cap.feed(m)
+        t, x, z = t + 0.1, x + 0.025, z + 0.035
+    for _ in range(5):
+        m = msg(t, 30, p1=(0.0, 1.5, 1.2))
+        m['p2'] = [m['p2'][0] - x, m['p2'][1], m['p2'][2] - z]
+        cap.feed(m)
+        t += 0.1
+    assert cap.holds['oberhau_right'] == 1 and 0.3 < cap.last_cut['peak'] < 0.5

@@ -14,7 +14,7 @@ says each prompt out loud (spd-say).
      RIGHT and LEFT = the side of YOUR body the hilt is on; Alber and Langort are central. Take the guard and hold
      still: after --settle s still, the next --hold s are labelled with it.
   3. CUTS: Oberhau and Unterhau, from the RIGHT and LEFT. Motions, so labelled by velocity: one segment from the
-     tip passing 0.6 m/s until 0.25 s below it, kept if it peaked above 1.5 m/s with the sword measured.
+     tip passing 0.2 m/s until 0.25 s below it, kept if it peaked above 0.3 m/s with the sword measured.
 
 FPV vs opponent: every pose is mapped into the fencer frame of the sword's owner (shinai/guard_features.py: x = the
 fencer's right, y = toward the opponent, z = up, origin = the Langort hilt), detected per message, so captures
@@ -30,7 +30,8 @@ Output data/svm/guards_<time>.csv: the stream CSV columns plus
   f_*        the fencer-frame features (FEATURES)
 and guards_<time>.json: purpose svm_training, the prompts, holds, velocity check, reference, views, tracker flags.
 
-Keys (prompt window): SPACE = skip / continue, R = redo, B = back, F = full screen, Q / Esc = finish and save.
+Keys (prompt window): SPACE = skip / continue, R = redo, B = back, F = full screen, + / - = more / less opaque
+(the window is semi-transparent and stays on top: --opacity, X11 with a compositor), Q / Esc = finish and save.
 """
 import argparse
 import csv
@@ -64,8 +65,8 @@ CUTS = {
 }
 ALL = {**GUARDS, **CUTS}
 DEFAULT_CUTS = ['oberhau_right', 'oberhau_left', 'unterhau_right', 'unterhau_left']
-CUT_START = 0.6         # m/s: tip speed that starts / ends a cut segment
-CUT_MIN_PEAK = 1.5      # m/s: a cut must reach this tip speed
+CUT_START = 0.2         # m/s: tip speed that starts / ends a cut segment (above the ~0.1 m/s jitter at rest)
+CUT_MIN_PEAK = 0.3      # m/s: a cut must reach this tip speed
 CUT_END_QUIET = 0.25    # s below CUT_START that ends the segment
 CUT_MAX_LEN = 2.5       # s: longer than this is not one cut
 CUT_READY = 0.5         # s still before a cut ("GET READY" -> "CUT NOW")
@@ -123,7 +124,7 @@ EXTRA_FIELDS = (['measured', 'tip_speed', 'base_speed', 'w', 'elev_deg', 'toward
                  'rule_ok', 'view', 'ref_source'] + ['f_' + k for k in FEATURES])
 _COL = {k: len(CSV_FIELDS) + i for i, k in enumerate(EXTRA_FIELDS)}
 
-CUT_SPEED = 1.5         # m/s: a cut must reach this tip speed (Kalman) for the velocity check
+CUT_SPEED = 0.3         # m/s: a swing must reach this tip speed (Kalman) for the velocity check
 CHECK_CUTS = 3          # cuts needed
 CHECK_RATIO = (0.5, 2.0)  # median Kalman / measured across-view motion must lie in here
 NOISY_DEPTH = 0.15      # m: median frame-to-frame depth jump above which positions can't verify the velocity
@@ -171,7 +172,7 @@ class VelocityCheck:
     measured displacement / time (the integral of the velocity), so their ratio is ~1 when velocity is captured."""
 
     WIN = (0.3, 0.8)      # s: window length
-    MIN_DISP = 0.25       # m: across-view displacement needed to compare
+    MIN_DISP = 0.10       # m: across-view displacement needed to compare (slow 0.3 m/s swings allowed)
 
     def __init__(self):
         self.hist = []        # (t, p2, v2, measured) of valid frames
@@ -631,9 +632,27 @@ def render(cap, now, connected, W=1280, H=720):
         if not meas:
             text('SWORD NOT SEEN - face the camera, come closer (1-1.5 m), more light', 40, 675, 0.8,
                  (80, 80, 255), 2)
-    text(f'rows {cap.rows}    SPACE skip   R redo   B back   F fullscreen   Q save+quit', 40, H - 18, 0.7,
+    text(f'rows {cap.rows}    SPACE skip   R redo   B back   F fullscreen   +/- opacity   Q save+quit', 40, H - 18, 0.7,
          (150, 150, 150), 1)
     return img
+
+
+def set_window_opacity(title, alpha, on_top=True):
+    """See-through prompt window (X11 + a compositing window manager: Cinnamon, GNOME, KDE...): sets
+    _NET_WM_WINDOW_OPACITY with xprop, and keeps the window above the others with wmctrl. Returns True if set."""
+    if not (shutil.which('xprop') and shutil.which('wmctrl')) or not os.environ.get('DISPLAY'):
+        return False
+    try:
+        out = subprocess.run(['wmctrl', '-l'], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    ids = [ln.split()[0] for ln in out.splitlines() if ln.rstrip().endswith(title)]
+    for wid in ids:
+        subprocess.run(['xprop', '-id', wid, '-f', '_NET_WM_WINDOW_OPACITY', '32c', '-set', '_NET_WM_WINDOW_OPACITY',
+                        str(int(max(0.05, min(alpha, 1.0)) * 0xFFFFFFFF))], capture_output=True, timeout=2)
+        if on_top:
+            subprocess.run(['wmctrl', '-i', '-r', wid, '-b', 'add,above'], capture_output=True, timeout=2)
+    return bool(ids)
 
 
 def speaker(enabled):
@@ -666,6 +685,8 @@ def main():
     ap.add_argument('--no-voice', action='store_true')
     ap.add_argument('--no-window', action='store_true', help='terminal only')
     ap.add_argument('--fullscreen', action='store_true')
+    ap.add_argument('--opacity', type=float, default=0.6,
+                    help='prompt window opacity, 0.05-1 (see the video behind it; +/- keys change it)')
     a = ap.parse_args()
     guards = [g.strip() for g in (a.guards + ',' + a.cuts).split(',') if g.strip()]
     bad = [g for g in guards if not known_guard(g)]
@@ -695,6 +716,7 @@ def main():
     last_rx = 0.0
     last_print = ''
     full = a.fullscreen
+    opacity, opacity_set = a.opacity, False
     try:
         while True:
             msgs = rx.poll()
@@ -712,6 +734,11 @@ def main():
                 import cv2
                 cv2.imshow(win, render(cap, now, now - last_rx < 2.0))
                 k = cv2.waitKey(30) & 0xFF
+                if not opacity_set and now - t_start > 0.5:      # the window exists once it has been shown
+                    opacity_set = set_window_opacity(win, opacity) or now - t_start > 5.0
+                if k in (ord('+'), ord('='), ord('-')):
+                    opacity = min(1.0, opacity + 0.1) if k != ord('-') else max(0.2, opacity - 0.1)
+                    set_window_opacity(win, opacity, on_top=False)
                 if k in (ord('q'), 27):
                     break
                 if k == ord(' '):
