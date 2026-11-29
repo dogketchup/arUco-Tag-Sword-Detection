@@ -17,8 +17,9 @@ Per capture (data/svm/guards_<time>.csv / .json and its recording, see capture/s
 plus calibration/ (the camera calibrations used), model/swords.json (cubes, tags, sword geometry), README.md
 (labels, columns, how to train), manifest.json (files, sizes, sha256, per-capture summary, tracker commit).
 
---video h264 (default) re-encodes raw.avi losslessly-ish (x264 crf 16, every frame kept, timestamps in frames.csv)
-to ~1/5 of the size: fine for re-tracking; --video raw keeps the camera's MJPEG bit-exact.
+--video h264 (default) re-encodes raw.avi near-losslessly (x264 crf 16, every frame kept - checked - timestamps in
+frames.csv): fine for re-tracking. On dim, noisy footage that is only ~3/4 of the MJPEG size (2026-11-29: 564 -> 417
+and 1009 -> 763 MB); --crf 22 shrinks it further at some detection risk. --video raw keeps the camera's MJPEG bit-exact.
 GitHub: files in a repository must be < 100 MB (use --split-mb 95, or Git LFS); a release asset may be up to 2 GB,
 so the default single zip can be attached to a release. The videos show the people and rooms filmed - check
 that everyone in them agrees before publishing.

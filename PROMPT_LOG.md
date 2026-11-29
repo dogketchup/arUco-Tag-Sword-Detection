@@ -1959,3 +1959,5 @@ Mid-turn:
   - guard classification (guided capture, sparse-detection design, fencer frame, Langort calibration, plausibility, results table, findings on spine, head tilt, mirroring, velocity);
   - engineering notes; problems / solutions table; limitations and future work.
 - README links the PDF; LaTeX build files ignored. Committed and pushed `shinai-pipeline`.
+
+**Prompt 78 result (dataset build with video):** `export/dataset/shinai_guards_20261129.zip`, 1222 MB, 2 complete captures, 71 files (raw.mp4 417 + 763 MB, previews, retracked labels, stills, README, manifest). Fits one GitHub release asset (< 2 GB). The h264 crf 16 re-encode gave only ~3/4 of the MJPEG size, not the ~1/5 the docstring claimed; docstring corrected.
