@@ -223,7 +223,7 @@ class _MjOffscreen:
                 lv = self.last_valid.get(s.name)
                 t = m['head']['t'] if m else None
                 g = self.ghosts[s.name]
-                if lv is None or t is None or t - lv['head']['t'] > GHOST_MAX:
+                if lv is None or t is None or t - lv['head']['t'] + (lv['head'].get('ghost_age') or 0.0) > GHOST_MAX:
                     self.d.mocap_pos[ib] = self.d.mocap_pos[it] = [0, 0, -5]
                     continue
                 if g.t0 != lv['head']['t']:                   # data just disappeared: start the ghost

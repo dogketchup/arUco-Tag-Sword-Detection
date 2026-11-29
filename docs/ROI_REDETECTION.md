@@ -103,7 +103,7 @@ J = | f/Z   0    −f·X/Z² |          Σ_img = J · C · Jᵀ           (2 × 
 
 The eigenvectors of `Σ_img` are the ellipse's axes, and the square roots of the eigenvalues are its 1-σ radii. The
 search window is the box around the **3σ ellipse** plus the cube: long in the direction the filter is unsure about
-(often along the motion), tight across it. The demo videos draw this ellipse in orange. For the rigid filter, the
+(often along the motion), tight across it. The demo videos draw this ellipse in light blue. For the rigid filter, the
 tip cube's covariance includes the lever arm: `C_tip = J_t P J_tᵀ` with `J_t = [I, −[R t_tip]×, 0, 0]`, so an
 orientation doubt becomes a position doubt at the tip, 0.8 m away.
 

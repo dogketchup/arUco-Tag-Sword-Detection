@@ -353,7 +353,7 @@ class Viewer:
             else:
                 lv = self.last_valid.get(s.name)
                 g = self.ghosts[s.name]
-                if not lv or now - lv[1] > GHOST_MAX:
+                if not lv or now - lv[1] + (lv[0]['head'].get('ghost_age') or 0.0) > GHOST_MAX:   # total time without data
                     self.d.mocap_pos[ib] = self.d.mocap_pos[it] = [0, 0, -5]
                     continue
                 lm, lt = lv

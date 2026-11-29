@@ -160,7 +160,7 @@ def main():
     if roi:
         p = os.path.join(tmp, '04a_card.mp4')
         card(p, [('ROI re-detection: off vs on', True), ('the Kalman prediction aims an upscaled search window', False)],
-             seconds=3, sub=['yellow box = window that found tags (zoom factor), orange ellipse = predicted 3-sigma',
+             seconds=3, sub=['yellow box = window that found tags (zoom factor), light-blue ellipse = predicted 3-sigma',
                              'zoom inset: green = normal detection, yellow = recovered only by ROI'])
         parts.append(p)
         p = os.path.join(tmp, '04b_clip.mp4')
@@ -173,7 +173,7 @@ def main():
         'yellow bubbles = 2-sigma of each end; green / red arrows = base / tip velocity; magenta = spin',
         'cyan / blue / orange ellipsoids = cube measurements from stereo tags / mono tags / box contours',
         'green slab = shaft-line plane (RANSAC); red = rejected by the gate',
-        'camera view: tag outlines + ids, cube axes, yellow lines = shaft lines, yellow box = ROI window',
+        'camera view: tag outlines + ids, cube axes, yellow lines = shaft lines, yellow box = ROI window, light-blue ellipse = predicted 3-sigma',
         f'benchmarks: benchmarks/BENCHMARK_<commit>.md   docs: docs/RIGID_BODY_FILTER.md, docs/ROI_REDETECTION.md'])
     parts.append(p)
     lst = os.path.join(tmp, 'list.txt')
