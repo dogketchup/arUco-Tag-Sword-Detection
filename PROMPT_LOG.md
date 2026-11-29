@@ -2021,3 +2021,17 @@ Mid-turn:
 > push
 
 **Summary:** pushed `shinai-pipeline` (README dataset section + logs).
+
+## Prompt 87 — 2026-11-29
+> alternatively could we use the white markers like mocap markers and the steoro camera footage as lighthouses, and fuse that it? or would that be exacly what the contour detector does
+
+**Summary of the answer (no code):**
+- Not the same as the contour detector. `match_contours` reuses ArUco's REJECTED square candidates (quads >= 6 px a side that failed decoding), matched to the tags' predicted positions. It needs a prior pose, square outlines, and the same light / size as the tags.
+- Mocap-style markers are point features (blobs): detectable at 2–4 px, sub-pixel centroids, no decoding. Identity comes from geometry (asymmetric spacing) plus the filter's prediction.
+- The win comes with retroreflective markers + an IR (or visible) light ring at the camera, which beats the dim-room limit. Plain white dots under room light help little.
+- Fusion fits the existing rigid-body filter:
+  - stereo-triangulated points as lever-arm position updates (same H as a cube centre);
+  - or a single-eye 2D bearing update.
+  - Collinear markers on the blade give the axis only (5 DOF); the cubes keep roll and identity.
+- Caveats: the camera's IR-cut filter (test with a TV remote); marker occlusion and identity swaps; it pairs well with the 125 fps / low-res raw mode.
+- Offered a prototype: blob detection, epipolar matching, gated assignment, point updates, benchmark.
