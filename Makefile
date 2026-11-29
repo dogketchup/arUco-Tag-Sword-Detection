@@ -12,7 +12,9 @@
 #   make calibrate          automatic stereo calibration: move the rig around, pairs are captured on their own
 #   make down               stop everything (tmux session + ROS bridge container)
 #   make attach             re-attach to the running session
-#   make help               all targets and variables
+#   make help               all targets and variables, plus the filter flags and which ones to use
+#
+# Filters default to RIGID=1 ROI=1 LINES=1 (blur off); turn one off with e.g. `make up ROI=0`.
 #
 # Inside the session: Ctrl-b + arrow keys = move between panes, Ctrl-b d = detach (keeps running),
 # `make down` (from any shell) = stop. Keep the calibration rig in view for ~2 s when the tracker starts.
@@ -36,10 +38,11 @@ RECORD     ?= 0
 UNDISTORT  ?= 0
 KALMAN     ?= 1
 CONTOURS   ?= 1
-LINES      ?= 0
-RIGID      ?= 0
+# filter defaults = the best benchmarked combination (benchmarks/BENCHMARK_837d00db00.md); see `make help`
+LINES      ?= 1
+RIGID      ?= 1
 BLUR       ?= 0
-ROI        ?= 0
+ROI        ?= 1
 EXPOSURE_MS ?=
 NOISE      ?= adaptive
 CAL_PAIRS  ?= 25
@@ -104,6 +107,23 @@ help:            ## show this help
 	@echo "  variables: SOURCE=$(SOURCE) SIZE=$(SIZE) WEB=$(WEB) UDP=$(UDP) ROS=$(ROS) MY_SWORD=$(MY_SWORD)"
 	@echo "             REPLAY=<video.avi> RELOCATE=$(RELOCATE) SHOW=$(SHOW) ATTACH=$(ATTACH) RECORD=$(RECORD) UNDISTORT=$(UNDISTORT) TRACK_ARGS='...'"
 	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) ROI=$(ROI) BLUR=$(BLUR) EXPOSURE_MS=$(EXPOSURE_MS) NOISE=$(NOISE)"
+	@echo ""
+	@echo "  filter flags (for up, record-all, tracker, fpv; set on the command line, e.g. make up ROI=0 LINES=0):"
+	@echo "    flag            default what it does                                             recommendation"
+	@echo "    KALMAN=1        on      fuse over time: coverage 61 -> 73%, jitter ~halved      keep on"
+	@echo "    CONTOURS=1      on      pose from box outlines when tags don't decode            keep on (off costs coverage)"
+	@echo "    RIGID=1         on      one rigid-body filter per sword: exact length,           keep on (best p90 tip error);"
+	@echo "                            arc-shaped gaps, ghost prediction while lost             needed for BLUR"
+	@echo "    NOISE=adaptive  on      confidences from distance / reprojection / tag count     keep (NOISE=fixed only for A/B)"
+	@echo "    ROI=1           on      re-detect in an upscaled window aimed by the prediction  keep on: +1-5 pts on far swords,"
+	@echo "                                                                                     ~free on near ones"
+	@echo "    LINES=1         on      shaft-edge lines constrain the blade direction           on for far / side-on blades (+2-3 pts);"
+	@echo "                                                                                     LINES=0 for less jitter"
+	@echo "    BLUR=0          off     blade velocity from motion-blur width (needs RIGID=1)    leave off: currently worse"
+	@echo "    EXPOSURE_MS=    learnt  exposure for BLUR (learnt from tracked frames if empty)  only with BLUR=1"
+	@echo "    recommended:  make up   (= RIGID=1 ROI=1 LINES=1, blur off)    near-only / lowest jitter: make up LINES=0"
+	@echo "    fpv uses FPV_LINES (default 1) instead of LINES.   numbers: benchmarks/BENCHMARK_837d00db00.md, make bench"
+	@echo ""
 	@echo "  fpv:       FPV1=$(FPV1) CALIB1=$(CALIB1) SWORD1=$(SWORD1)   FPV2=$(FPV2) CALIB2=$(CALIB2) SWORD2=$(SWORD2)"
 	@echo "             FPV_SIZE=$(FPV_SIZE) FPV_GAP=$(FPV_GAP) m FPV_HEIGHT=$(FPV_HEIGHT) m FPV_LINES=$(FPV_LINES) WEB2=$(WEB2)"
 	@echo "             calibrate-fpv: CAM=$(CAM) OUT=$(OUT) SWORD1=$(SWORD1) CAL_SECS=$(CAL_SECS)"

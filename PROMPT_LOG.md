@@ -1588,3 +1588,15 @@ Mid-turn:
   - Both swords are valid together in only 23–49% of frames; sword_1 is not yet measured.
 - Recommended settings: `RIGID=1 ROI=1`, plus `LINES=1` for range; no blur.
 - A real jump in range needs a higher frame rate or resolution, bigger tags, or first-person cameras.
+
+## Prompt 57 — 2026-11-29
+> make rigid roi lines default in make up, and add to the help how to use the flags with recomendations for which ones to use
+
+**Summary of what was done:**
+- Makefile: `RIGID ?= 1`, `ROI ?= 1`, `LINES ?= 1` (blur stays 0).
+  - Applies to `make up`, `record-all`, `tracker` and `fpv` (fpv uses `FPV_LINES`, already 1).
+  - Checked with `make -n tracker`: it now passes `--shaft-lines --rigid --roi`.
+- `make help` now has a filter-flag table: each flag, its default, what it does, and a benchmark-based recommendation.
+  It also gives the recommended command (`make up`, or `make up LINES=0` for less jitter) and points to the benchmark file.
+- TUTORIAL.md: the toggle table gains `make` default vs CLI default columns and rows for the rigid filter and ROI.
+  It notes that `python -m shinai track` keeps its CLI defaults (all off).

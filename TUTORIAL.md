@@ -225,11 +225,17 @@ pose fit and every triangulation. Ways to also straighten the images:
 
 ### Pose-source toggles
 
-| source | default | flag | Makefile | web UI |
-|---|---|---|---|---|
-| ArUco + Kalman fusion | on | `--no-kalman` (raw per-frame poses, velocity by differencing) | `KALMAN=0` | checkbox |
-| box contours (undecoded tag outlines) | on | `--no-contours` | `CONTOURS=0` | checkbox |
-| shaft/blade lines (RANSAC) | off | `--shaft-lines` | `LINES=1` | checkbox |
+| source | `make` default | CLI default | flag | Makefile | web UI |
+|---|---|---|---|---|---|
+| ArUco + Kalman fusion | on | on | `--no-kalman` (raw per-frame poses, velocity by differencing) | `KALMAN=0` | checkbox |
+| box contours (undecoded tag outlines) | on | on | `--no-contours` | `CONTOURS=0` | checkbox |
+| shaft/blade lines (RANSAC) | **on** | off | `--shaft-lines` | `LINES=0` turns off | checkbox |
+| rigid-body filter (section 5b2) | **on** | off | `--rigid` | `RIGID=0` turns off | checkbox |
+| ROI re-detection (`docs/ROI_REDETECTION.md`) | **on** | off | `--roi` | `ROI=0` turns off | checkbox |
+
+`make up`, `make record-all`, `make tracker` and `make fpv` default to the best benchmarked combination:
+`RIGID=1 ROI=1 LINES=1`, with blur off. `make help` lists every flag with a recommendation. Running
+`python -m shinai track` directly keeps the conservative CLI defaults, so pass the flags yourself.
 
 The web checkboxes switch these live, while tracking.
 
@@ -354,8 +360,9 @@ everything except `/shinai/tag_points`.
   |---|---|---|---|
   | Kalman fusion | `--no-kalman` | `KALMAN=0` | yes |
   | box contours | `--no-contours` | `CONTOURS=0` | yes |
-  | shaft lines | `--shaft-lines` | `LINES=1` | yes |
-  | rigid filter | `--rigid` | `RIGID=1` | yes |
+  | shaft lines | `--shaft-lines` | `LINES=1` (make default) | yes |
+  | rigid filter | `--rigid` | `RIGID=1` (make default) | yes |
+  | ROI re-detection | `--roi` | `ROI=1` (make default) | yes |
   | adaptive confidences | `--fixed-noise` (turns them off) | `NOISE=fixed` | yes |
   | motion-blur velocity | `--blur [--exposure-ms 8]` | `BLUR=1 EXPOSURE_MS=8` | yes |
 
