@@ -1374,3 +1374,33 @@ Mid-turn:
 - **Fix:** one thread per job. BLAS/OpenMP env vars, `cv2.setNumThreads`, and `OPENCV_FFMPEG_CAPTURE_OPTIONS=threads;1` for the HEVC decoder. Selectable with `--threads-per-job` (0 = library defaults). `BENCH_JOBS` now defaults to `nproc` (12).
 - **A/B test** (same 24 runs, 200 frames): defaults 158 s vs one thread per job **117 s (26% faster)**, with identical results except the fps column. Kept and committed; the first full run (stopped partway) was discarded and re-run on the new commit.
 - A `pkill -f` pattern matched its own shell once more (the same command line contained the pattern); no harm done.
+
+## (btw side question) — 2026-11-28, during Prompt 46
+> (question not visible in the main conversation; reconstructed from the answer) What does oversubscription mean, and why does it slow the benchmark down?
+
+**Summary of the answer** (pasted back with "btw allow"):
+- Oversubscription means more runnable threads than cores. Here: 10 workers × (OpenCV pool + OpenBLAS/OpenMP + FFmpeg decoder + the tracker's eye-2 thread) ≈ 130–240 threads on 12 cores; load average 135.
+- It's slower because of context switching, cache thrashing, synchronisation stalls in thread-split OpenCV/BLAS work, and memory-bandwidth saturation.
+- Fix: one thread per worker, one worker per core; the parallelism comes from processes. A/B: 158 → 117 s (26% faster), identical results.
+- Check while running: `uptime` load average should sit near the core count (~12).
+
+## Prompt 46 — 2026-11-28
+> show me the benchmark results when done
+
+**Summary of what was done:**
+- Full benchmark at `aab47822d5`: 162 runs (18 videos x 9 configs, 900 frames each, 12 jobs) in 46.8 min.
+- Wrote `benchmarks/BENCHMARK_aab47822d5.md` and `bench_aab47822d5.csv`.
+
+**Findings** (medians over 17 video x sword pairs)
+- Kalman vs raw: coverage 61 → 73%, jitter 16.8 → 9.8 mm, jumps 1.00 → 0.57 per 100 frames. A clear win.
+- Rigid vs points: same coverage, exact length, jitter median 11.1 vs 9.8 mm. rigid+adapt has the best p90 (49.9 mm).
+- Adaptive confidences: no effect with the point filters (their Q isn't adaptive); for rigid, p90 63 → 50 mm.
+- Shaft lines: +2–3 points of coverage, but jitter rises (the extra frames are the hard ones; jitter is over different frame sets).
+- Blur: no coverage gain and worse p90 / jumps (62 → 82 mm, 0.61 → 0.91), worst on close stereo cube takes (sword2_tipcube p90 349 mm). It hurts as implemented; keep it off.
+- No contours: jitter doubles (p90 152 mm). Contours matter.
+- Speed: about 6 fps per single-threaded run; lines and blur cost about 35–45%.
+
+**Not scored**
+- IMG_7598–7600 (4:3 1440x1920, no calibration).
+- IMG_7603–7605 and 7609 (no sword measured: third-person clips).
+- points+lines crashed on sword2_tipcube (ValueError: inhomogeneous array). Bug to fix.
