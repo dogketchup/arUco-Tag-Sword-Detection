@@ -1881,3 +1881,18 @@ Mid-turn:
   - chest mount (or a steady head) for FPV;
   - gravity from the room's vertical lines as a possible fix;
   - re-track the opponent capture with the fixed tracker and train both views together.
+
+## Prompt 76 — 2026-11-29
+> how much do i need to redo opponent training data, would inverting pose points to otherside work
+
+**Summary so far (in progress):**
+- Mirror test on the FPV capture: right guards flipped across the fencer's centre line (x -> -x for hilt, tip, blade, spine; `_right` <-> `_left`).
+  - Trained on flipped right -> real left: 0.84. Trained on flipped left -> real right: 0.88. Real both sides: 0.915.
+  - The gap is edge orientation (spine): single-handed Messer left/right guards are not mirror images (spine differences up to 1.3 between right and mirrored left for Pflug).
+  - Verdict: good for bootstrapping a missing side, not a replacement.
+- Opponent capture being re-tracked with the fixed tracker (`analysis/retrack_svm.py`) to see which guards still need redoing.
+
+## Prompt 77 — 2026-11-29
+> also are prompts being logged in prompt log?
+
+**Summary of what was done:** checked `PROMPT_LOG.md`: entries up to Prompt 75 were present and committed. Prompts 76 and 77 were appended now; 76's final summary follows when the re-track finishes.
