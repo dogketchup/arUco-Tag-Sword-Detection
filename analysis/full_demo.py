@@ -69,6 +69,30 @@ def norm(src, dst, start=0.0, dur=None, in_fps=None, label=None):
         sh(cmd)
 
 
+def iphone_layout(src, dst, start, dur):
+    """The slow-mo render is one wide strip (title bar over footage | MuJoCo camera | MuJoCo orbit, 3 equal
+    panels). Re-lay it for 16:9: footage large on the left, the two MuJoCo views stacked on the right, the title bar
+    on top."""
+    w, h = (int(v) for v in subprocess.check_output(
+        ['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', src],
+        text=True).strip().split(','))
+    pw = w // 3
+    bar = 70
+    ph = h - bar
+    big_w = 1280
+    big_h = int(round(ph * big_w / pw / 2) * 2)
+    sm_w, sm_h = W - big_w, big_h // 2
+    fc = (f"[0:v]split=4[a][b][c][d];"
+          f"[a]crop={W}:{bar}:0:0[bar];"
+          f"[b]crop={pw}:{ph}:0:{bar},scale={big_w}:{big_h}[cam];"
+          f"[c]crop={pw}:{ph}:{pw}:{bar},scale={sm_w}:{sm_h}[mj1];"
+          f"[d]crop={pw}:{ph}:{2 * pw}:{bar},scale={sm_w}:{sm_h}[mj2];"
+          f"[mj1][mj2]vstack[mj];[cam][mj]hstack[row];[bar][row]vstack,"
+          f"pad={W}:{H}:0:(oh-ih)/2:color=0x141618,fps={FPS}[out]")
+    sh(['ffmpeg', '-y', '-v', 'error', '-ss', f'{start:.2f}', '-t', f'{dur:.2f}', '-i', src, '-filter_complex', fc,
+        '-map', '[out]', '-c:v', 'libx264', '-crf', '22', '-pix_fmt', 'yuv420p', '-an', dst])
+
+
 def real_fps(session_dir):
     import json
     ts = [json.loads(l)['head']['t'] for l in open(os.path.join(session_dir, 'stream.jsonl')) if '"head"' in l]
@@ -80,7 +104,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--flags', default='--rigid --roi --shaft-lines')
     ap.add_argument('--seconds', type=float, default=25.0, help='length of each live-session segment')
-    ap.add_argument('--skip-render', action='store_true', help='reuse renders from a previous run')
+    ap.add_argument('--skip-render', action='store_true', help='reuse the latest renders (only when the tracker code is '
+                    'unchanged since they were made)')
     a = ap.parse_args()
     sha = subprocess.check_output(['git', 'rev-parse', '--short=7', 'HEAD'], cwd=ROOT, text=True).strip()
     os.makedirs(OUT, exist_ok=True)
@@ -90,9 +115,14 @@ def main():
     sessions = [('session_20261127_171339', 'Live stereo, session 171339: both fencers'),
                 ('session_20261127_165235', 'Live stereo, session 165235: sword_2 tracked for 50 s')]
     # ---- renders
+    rdirs = {}
     for sname, _ in sessions:
         d = os.path.join(ROOT, 'recordings', sname)
         rd = os.path.join(d, f'demo_{sha}')
+        prev = sorted(glob.glob(os.path.join(d, 'demo_*', 'combined.avi')), key=os.path.getmtime)
+        if a.skip_render and prev:                           # reuse the latest render (tracker code unchanged)
+            rd = os.path.dirname(prev[-1])
+        rdirs[sname] = rd
         if not (a.skip_render and os.path.exists(os.path.join(rd, 'combined.avi'))):
             shutil.rmtree(rd, ignore_errors=True)
             sh([PY, '-m', 'shinai', 'track', '--source', f'video:{d}/raw.avi,sbs', '--calib', 'calibration/stereo.json',
@@ -111,7 +141,7 @@ def main():
               'top: annotated camera(s)   bottom-left: MuJoCo from the camera pose   bottom-right: MuJoCo orbit view'])
     parts.append(p)
     for k, (sname, title) in enumerate(sessions):
-        d = os.path.join(ROOT, 'recordings', sname, f'demo_{sha}')
+        d = rdirs[sname]
         p = os.path.join(tmp, f'{k + 1:02d}a_card.mp4')
         card(p, [(title, True), (f'replayed from the raw stereo video at real speed, {a.flags}', False)], seconds=3)
         parts.append(p)
@@ -124,7 +154,7 @@ def main():
                          'ellipsoids = cube measurements (cyan stereo, blue mono, orange contours), green slab = shaft line'])
     parts.append(p)
     p = os.path.join(tmp, '03b_clip.mp4')
-    norm(iph, p, start=46.0, dur=30.0, label='IMG_7608 (0.25x)')                # the 5.7 s stable cut sequence
+    iphone_layout(iph, p, start=46.0, dur=30.0)                                   # the 5.7 s stable cut sequence
     parts.append(p)
     roi = sorted(glob.glob(os.path.join(ROOT, 'export', 'roi_demo', 'session_20261127_170748_sword_1_roi_off_vs_on.mp4')))
     if roi:
