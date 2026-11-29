@@ -1942,3 +1942,20 @@ Mid-turn:
   8. troubleshooting.
 - `make help` capture-svm text: "guards + cuts" -> "Messer guards".
 - Pushed branch `shinai-pipeline` to origin for the user's PR. The pre-existing `analysis/out/` modifications were left uncommitted.
+
+## Prompt 81 — 2026-11-29
+> create a LaTeX white paper describing technical detail of the progress so far, problems faced, what was solved
+
+### Mid-turn addition
+> then commit and push
+
+**Summary of what was done:**
+- New `docs/whitepaper/shinai_whitepaper.tex`, compiled to `shinai_whitepaper.pdf` (10 pages, latexmk/pdflatex, no undefined references or overfull boxes). Sections:
+  - abstract; goals and setting (hardware, tag sizes checked against swords.json: base 16 x 24 mm, tip 4 x 17.5 mm);
+  - system overview (TikZ data-flow figure);
+  - tags to poses (stereo / IPPE / SQPnP / contours / lines; the planar ambiguity: three real failure modes and their fixes);
+  - filtering (rigid-body ESKF with state, error state, innovation, lever-arm Jacobian, gates, adaptive R/Q, coasting / ghost, sword measurement);
+  - ROI re-detection (math and results); benchmarks (table from BENCHMARK_aab47822d5 / 837d00db00; the negative motion-blur result);
+  - guard classification (guided capture, sparse-detection design, fencer frame, Langort calibration, plausibility, results table, findings on spine, head tilt, mirroring, velocity);
+  - engineering notes; problems / solutions table; limitations and future work.
+- README links the PDF; LaTeX build files ignored. Committed and pushed `shinai-pipeline`.

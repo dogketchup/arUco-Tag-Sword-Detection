@@ -13,7 +13,7 @@ camera (stereo or worn) -> ArUco detection -> cube pose (stereo / single-eye, + 
    -> MuJoCo viewer (5005) | web UI (:8080) | ROS 2 bridge (5006) | SVM guard prompter (5007) | recordings
 ```
 
-More: [TUTORIAL.md](TUTORIAL.md) (every option in depth) · [docs/](docs/) (filter, ROI and demo write-ups) ·
+More: [TUTORIAL.md](TUTORIAL.md) (every option in depth) · [white paper](docs/whitepaper/shinai_whitepaper.pdf) (technical report) · [docs/](docs/) (filter, ROI and demo write-ups) ·
 the web UI's `/tutorial` page (the math) · [PROMPT_LOG.md](PROMPT_LOG.md) (work log) · [Prompt.txt](Prompt.txt) (spec).
 
 ## 1. Setup
