@@ -1600,3 +1600,15 @@ Mid-turn:
   It also gives the recommended command (`make up`, or `make up LINES=0` for less jitter) and points to the benchmark file.
 - TUTORIAL.md: the toggle table gains `make` default vs CLI default columns and rows for the rigid filter and ROI.
   It notes that `python -m shinai track` keeps its CLI defaults (all off).
+
+## Prompt 58 — 2026-11-29
+> fix mistakes
+
+**Summary of what was done:**
+- The renderer (`shinai/record_all.py`) and the live viewer (`viz/mujoco_viewer.py`) now limit the fallback ghost by total time without data: time since the last message plus that message's `ghost_age`. Before, a ghost could be shown for up to 16 s.
+- The predicted ellipse is now called light blue, not orange, in the `analysis/full_demo.py` ROI card and legend and in `docs/ROI_REDETECTION.md`.
+- Commit 6627287; 26 tests pass.
+- Re-rendered the full demo: `export/full_demo/shinai_full_demo_6627287.mp4` (116 s).
+  - The tracker's longest ghost is 7.98 s.
+  - The frame that showed `GHOST 9.06s` now shows `sword_1: no data`.
+- Removed the old 9ecf675 video and updated `docs/DEMO_VIDEO.md` to match.

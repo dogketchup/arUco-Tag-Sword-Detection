@@ -1,7 +1,7 @@
 # What's in the demo video
 
-File: `export/full_demo/shinai_full_demo_9ecf675.mp4`. It is 1920×1080, 1 min 56 s long and not in git. It was built by
-`python analysis/full_demo.py` at commit 9ecf675.
+File: `export/full_demo/shinai_full_demo_6627287.mp4`. It is 1920×1080, 1 min 56 s long and not in git. It was built by
+`python analysis/full_demo.py` at commit 6627287.
 
 **Tracker settings.** The tracker ran with `--rigid --roi --shaft-lines`:
 - the rigid-body Kalman filter,
@@ -123,14 +123,12 @@ segment is mainly a demonstration of the ghost.
 - After a short measured stretch, the filter coasts.
 - Velocity is damped, so the ghost slows and stops instead of flying off.
 - The 2σ bubbles keep growing.
-- By about 0:42 the readout says `GHOST 9.06s ... sig tip 1383 mm`: the filter is honestly reporting that it no longer
-  knows where the tip is.
+- Toward 8 s the readout shows a tip σ above a metre: the filter is honestly reporting that it no longer knows where
+  the tip is.
+- At 8 s without data (`GHOST_MAX`), the ghost is dropped and the readout changes to `sword_1: no data` (around 0:42).
 
-That is the intended behaviour: the ghost is a best guess with an explicit confidence, not a claim.
-
-> Note: the tracker stops sending ghost poses after 8 s (`GHOST_MAX`). The 9.06 s shown comes from the renderer's own
-> fallback ghost, which keeps going from the last ghost message. It is cosmetic, but the two limits should be made to
-> agree.
+That is the intended behaviour: the ghost is a best guess with an explicit confidence, not a claim, and it has a hard
+time limit.
 
 ### 3. iPhone first person, IMG_7608 (0:59–1:32)
 
@@ -181,8 +179,14 @@ This is the legend from the tables above, plus pointers to `docs/RIGID_BODY_FILT
 
 ## Known issues visible in the video
 
-- **Wrong colour name on the cards.** The ROI title card and `docs/ROI_REDETECTION.md` call the predicted ellipse
-  "orange", but it is drawn light blue (`(255,160,0)` is BGR). Orange in the video means contour measurements in MuJoCo.
+Fixed in this version (`6627287`, compared with the first cut `9ecf675`):
+- The ROI card and `docs/ROI_REDETECTION.md` called the predicted ellipse orange; it is light blue. In the video,
+  orange only means contour measurements in MuJoCo.
+- The renderer's fallback ghost could outlive the tracker's 8 s limit (the first cut showed `GHOST 9.06s`). Both the
+  renderer and the live viewer now count the total time without data.
+
+Still open:
+
 - **sword_1 calibration is assumed.** Its length (880 mm) and tip-cube twist are not measured; only sword_2 has been
   calibrated (810.3 ± 2.4 mm). So sword_1's tip is less trustworthy than sword_2's.
 - **Two swords are tracked at the same time only part of the time.** Across the full sessions, both are valid in 23–49%
