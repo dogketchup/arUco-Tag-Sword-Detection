@@ -38,6 +38,10 @@ SVM_REPS   ?= 3
 SVM_HOLD   ?= 3
 SVM_GUARDS ?=
 SVM_CUTS   ?=
+DATASET_VIDEO ?= h264
+RAW_FPS    ?= 125
+DURATION   ?=
+DATASET_SPLIT_MB ?=
 RECORD_DIR ?=
 WORLD      ?=
 REPLAY     ?=
@@ -118,7 +122,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: capture-svm capture-svm-fpv train-svm svm-snapshots svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -261,6 +265,9 @@ capture-svm-fpv: ## SVM TRAINING capture, first-person camera ON you (FPV1=..., 
 	@$(MAKE) --no-print-directory svm-intro VIEW_NAME="fpv view: the camera is worn by you (FPV1=$(FPV1))"
 	$(MAKE) fpv SVM=1 RECORD_DIR=recordings/svm_guards_fpv_$$(date +%Y%m%d_%H%M%S)
 
+dataset:         ## zip all SVM captures + recordings for sharing (export/dataset/; DATASET_VIDEO=h264|raw|none DATASET_SPLIT_MB=95)
+	$(PY) analysis/package_dataset.py --video $(DATASET_VIDEO) $(if $(DATASET_SPLIT_MB),--split-mb $(DATASET_SPLIT_MB),)
+
 svm-snapshots:   ## pictures of the captured poses: one still per hold + contact sheet (latest capture, or CSV=...)
 	$(PY) analysis/svm_snapshots.py $(CSV)
 
@@ -305,6 +312,10 @@ rviz:            ## RViz with the shinai config (needs ROS 2 Jazzy on the host)
 
 web:             ## open the web UI in the browser
 	xdg-open http://localhost:$(WEB) >/dev/null 2>&1 || echo "open http://localhost:$(WEB)"
+
+record-fast:     ## RAW take for annotating later: no detection/annotation, the largest mode at RAW_FPS (125) fps (NAME=... DURATION=s)
+	$(PY) capture/record.py --raw --size auto --fps $(RAW_FPS) $(if $(NAME),--name $(NAME),--name raw$(RAW_FPS)) \
+	    $(if $(DURATION),--duration $(DURATION),)
 
 record:          ## record a stereo take (NAME=sword1_tipcube)
 	$(PY) capture/record.py $(if $(NAME),--name $(NAME),)

@@ -295,6 +295,7 @@ class GuardCapture:
         self.views = {}                                # rows per view
         self.hold_hilts = []
         self.hold_dirs = []
+        self.hold_spines = []
         self.reference = None
         self.cut = None                                # the cut segment being recorded
         self.cut_buf = []                              # its rows, written once the cut is judged
@@ -405,11 +406,13 @@ class GuardCapture:
         self.holds[g] += 1
         self.phase, self.t_phase = 'done', t
         if split_guard(g)[0] == 'langort' and len(self.hold_hilts) >= 3:
-            self.frame.set_reference(self.hold_hilts, view, self.hold_dirs)   # fencer-frame origin (+ axes)
+            self.frame.set_reference(self.hold_hilts, view, self.hold_dirs, self.hold_spines)   # origin, axes, roll
             self.reference = {'source': 'langort', 'view': view,
                               'hilt': [round(float(v), 4) for v in self.frame.ref],
                               'axes': None if self.frame.ref_axes is None else
-                              [[round(float(v), 4) for v in r] for r in self.frame.ref_axes]}
+                              [[round(float(v), 4) for v in r] for r in self.frame.ref_axes],
+                              'roll_deg': None if self.frame.roll_ref is None else
+                              round(math.degrees(self.frame.roll_ref), 1)}
 
     def _cut_step(self, m, t, measured, tip_s, f, g):
         """Cuts are labelled by velocity: a segment starts when the tip passes CUT_START m/s and ends after
@@ -518,6 +521,7 @@ class GuardCapture:
                 self.hold_hilts.append(np.asarray(m['p1'], float))
                 d = np.asarray(m['p2'], float) - np.asarray(m['p1'], float)
                 self.hold_dirs.append(d / max(np.linalg.norm(d), 1e-9))
+                self.hold_spines.append(np.asarray(m['head'].get('spine', [0, 0, 1]), float))
                 if not plausible(f, src)[0]:
                     self.implausible[g] += 1
                 if not ok:
@@ -544,7 +548,7 @@ class GuardCapture:
             self.phase = 'settle'
             if t - self.still_since >= self.settle and self.settle_n >= 2:
                 self.phase, self.t_phase, self.hold_t, self.hold_n = 'hold', t, 0.0, 0
-                self.hold_hilts, self.hold_dirs = [], []
+                self.hold_hilts, self.hold_dirs, self.hold_spines = [], [], []
         elif moving:
             self.still_since = None
             if self.phase == 'settle':

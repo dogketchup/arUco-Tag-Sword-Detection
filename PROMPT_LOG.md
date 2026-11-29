@@ -1896,3 +1896,33 @@ Mid-turn:
 > also are prompts being logged in prompt log?
 
 **Summary of what was done:** checked `PROMPT_LOG.md`: entries up to Prompt 75 were present and committed. Prompts 76 and 77 were appended now; 76's final summary follows when the re-track finishes.
+
+**Prompt 76 result** ("how much do i need to redo opponent training data, would inverting pose points to otherside work"):
+- Re-tracking the opponent capture with the fixed tracker rescued it. Plausible frames: Ochs L 11/31 -> 30/30, Ochs R 11/28 -> 27/27, Pflug L 9/22 -> 19/21.
+- The spine (edge) features did not transfer between sessions/swords, with inconsistent per-guard differences (+40°, -120°). A Langort roll reference (`FencerFrame.roll_ref`, tested with a synthetic 70° tag twist) did not fix it, so spine is now opt-in (`--spine`; `SPINE_FEATURES`). The pose-only default is blade direction, hilt, tip.
+- Both captures re-tracked, pose features:
+  - fpv -> opponent 0.89: Langort/Ochs 1.00, Pflug R 0.94, Vom Tag 0.89–0.91, Pflug L 0.74, Alber 0.63;
+  - opponent -> fpv 0.73: the fpv misses are head-pitch guards (Alber, Ochs L -> Alber, Ochs R -> Pflug R).
+- Answer: no full redo. Recapture only Alber and Pflug left in the opponent view (Langort first). Mirroring is fine for bootstrapping a missing side (0.84–0.88), not a replacement.
+
+## Prompt 78 — 2026-11-29
+> create a script that pulls all training data/ record videos into a zip that can be hosted on github for others to train with
+
+**Summary of what was done:**
+- New `analysis/package_dataset.py` / `make dataset` (`DATASET_VIDEO=h264|raw|none`, `DATASET_SPLIT_MB=95`).
+  - Packs each COMPLETE capture: labels.csv/json, labels_retracked (when both files exist), stills, and the recording (raw re-encoded x264 crf 16 with every frame kept, frame-count checked; or MJPEG raw; preview.mp4; frames.csv; stream.jsonl; meta.json).
+  - Also calibration/, model/swords.json, README.md (labels, columns, frame conventions, training snippet, by-session evaluation advice, privacy note), and manifest.json (sha256, sizes, per-capture summary, tracker commit).
+  - Absolute local paths are scrubbed. `zip -s` split for repo-size parts. Warns about the GitHub limits (100 MB in-repo, 2 GB release asset) and about consent for faces and rooms in the videos.
+- Test without video: 2 complete captures, 65 files, 21 MB zip; the aborted 01:38 FPV run was skipped as incomplete.
+- `retrack_svm.py` accepts raw.mp4.
+
+## Prompt 79 — 2026-11-29
+> add one raw capture option for straight recording at th 125 fps frames per second supported with no infrence or annotation so it can be annotated later
+
+**Summary of what was done:**
+- `capture/record.py`:
+  - `--size auto` picks the largest MJPEG mode supporting `--fps` (parsed from `v4l2-ctl --list-formats-ext`; warns and takes the fastest if none reaches it).
+  - `--raw` now stamps frames with wall-clock times (`-use_wallclock_as_timestamps`) and writes frames.csv from the packet times, so the tracker can annotate the take later.
+  - meta.json gets fps_measured, frames and max gap; a note when the size is not the calibrated 3200x1200.
+- `make record-fast` (`RAW_FPS=125`, `NAME`, `DURATION`).
+- The parser was tested on a SAMPLE mode table only: the camera was unplugged, so its real 125 fps modes are unverified.

@@ -240,8 +240,8 @@ def test_sparse_detections_still_hold():
 def test_tilted_worn_camera_matches_opponent(tmp_path):
     """A worn camera looking 35 deg down: once the Langort hold sets level, its features match the opponent view
     (a model trained on one works on the other)."""
-    for view, seed in (('fpv_tilted', 4), ('opponent', 5)):
-        text, cap = synth_guards.session(view, reps=2, seed=seed, guards=sg.DEFAULT_GUARDS)
+    for view, seed, twist in (('fpv_tilted', 4, 0.0), ('opponent', 5, 70.0)):   # and a different sword (tag twist)
+        text, cap = synth_guards.session(view, reps=2, seed=seed, guards=sg.DEFAULT_GUARDS, twist_deg=twist)
         assert cap.reference and cap.reference['axes'] is not None
         assert sum(cap.rule_misses.values()) <= 3, cap.rule_misses
         (tmp_path / f'guards_{view}.csv').write_text(text)

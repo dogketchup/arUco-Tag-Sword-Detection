@@ -4,6 +4,7 @@
     python capture/record.py                         # preview; R starts/stops a take, Q quits
     python capture/record.py --name sword1_turnaround --duration 40      # starts recording at once, stops after 40 s
     python capture/record.py --raw --name take1 --duration 30            # ffmpeg only (video.mkv): no preview, no Python
+    python capture/record.py --raw --size auto --fps 125 --name fast     # the largest mode that does 125 fps (make record-fast)
 
 Each take is written to recordings/<name>_<time>/:
     video.avi     side-by-side stereo (left | right): the camera's own MJPEG frames, copied without re-encoding
@@ -172,26 +173,90 @@ class Recorder:
         return self.dir
 
 
+def mjpeg_modes(device):
+    """[(w, h, [fps, ...])] of the camera's MJPEG modes (v4l2-ctl --list-formats-ext)."""
+    try:
+        out = subprocess.run(['v4l2-ctl', '-d', f'/dev/video{device}', '--list-formats-ext'], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    modes, fmt, cur = [], None, None
+    for line in out.splitlines():
+        s = line.strip()
+        if s.startswith('[') and "'" in s:
+            fmt = s.split("'")[1]
+        elif s.startswith('Size:') and fmt == 'MJPG':
+            w, h = (int(v) for v in s.split()[-1].split('x'))
+            cur = (w, h, [])
+            modes.append(cur)
+        elif s.startswith('Interval:') and fmt == 'MJPG' and cur is not None and '(' in s:
+            cur[2].append(float(s.split('(')[1].split()[0]))
+    return modes
+
+
+def pick_mode(device, fps):
+    """The largest MJPEG size that runs at >= fps (else the fastest mode, with a warning). -> ((w, h), fps)"""
+    modes = mjpeg_modes(device)
+    if not modes:
+        sys.exit(f'cannot list the modes of /dev/video{device} (v4l2-ctl missing, or camera busy/unplugged); '
+                 'pass --size WxH')
+    for w, h, rates in modes:
+        print(f'  mode {w}x{h}: {", ".join(f"{r:g}" for r in sorted(rates, reverse=True))} fps')
+    ok = [(w * h, (w, h), max(r for r in rates if r >= fps - 0.5))
+          for w, h, rates in modes if any(r >= fps - 0.5 for r in rates)]
+    if ok:
+        _, size, rate = max(ok)
+        return size, rate
+    w, h, rates = max(modes, key=lambda m: max(m[2] or [0]))
+    print(f'WARNING: no mode reaches {fps} fps; fastest is {w}x{h} at {max(rates):g} fps')
+    return (w, h), max(rates)
+
+
 def record_raw(a, size):
-    """ffmpeg stream copy of the camera's MJPEG: exact frames, no re-encoding, no preview."""
+    """ffmpeg stream copy of the camera's MJPEG: exact frames, no re-encoding, no preview, no detection or
+    annotation - for annotating / tracking later. Every frame is stamped with its capture (wall clock) time; after
+    the take frames.csv (frame, t) is written from those stamps, which the tracker's video source uses."""
     if not shutil.which('ffmpeg'):
         sys.exit('ffmpeg not found (sudo apt install ffmpeg) - or drop --raw')
     stamp = time.strftime('%Y%m%d_%H%M%S')
     d = os.path.join(a.out, f'{a.name}_{stamp}' if a.name else stamp)
     os.makedirs(d, exist_ok=True)
+    video = os.path.join(d, 'video.mkv')
     cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'warning', '-f', 'v4l2', '-input_format', 'mjpeg',
-           '-video_size', f'{size[0]}x{size[1]}', '-framerate', str(a.fps), '-i', f'/dev/video{a.device}',
-           '-c:v', 'copy'] + (['-t', str(a.duration)] if a.duration else []) + [os.path.join(d, 'video.mkv')]
+           '-video_size', f'{size[0]}x{size[1]}', '-framerate', f'{a.fps:g}', '-use_wallclock_as_timestamps', '1',
+           '-thread_queue_size', '1024', '-i', f'/dev/video{a.device}',
+           '-c:v', 'copy'] + (['-t', str(a.duration)] if a.duration else []) + [video]
     print('recording (Ctrl+C to stop):', ' '.join(cmd))
     t0 = time.time()
     try:
         subprocess.run(cmd, check=False)
     except KeyboardInterrupt:
         pass
+    stamps = []
+    if os.path.exists(video) and shutil.which('ffprobe'):
+        out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time',
+                              '-of', 'csv=p=0', video], capture_output=True, text=True).stdout
+        stamps = [float(x) for x in out.split() if x.strip() not in ('', 'N/A')]
+    if stamps:
+        base = stamps[0] if stamps[0] < 1e8 else 0.0          # wall clock stamps are unix times; else relative
+        with open(os.path.join(d, 'frames.csv'), 'w', newline='') as fh:
+            w = csv.writer(fh)
+            w.writerow(['frame', 't'])
+            for k, s in enumerate(stamps):
+                w.writerow([k, f'{s - base + (t0 if base else 0.0):.6f}'])
+    dt = np.diff(stamps) if len(stamps) > 1 else np.array([])
+    fps_meas = round(float(1 / np.median(dt)), 2) if len(dt) else None
+    meta = {'device': a.device, 'size': list(size), 'fps_requested': a.fps, 'fps_measured': fps_meas,
+            'frames': len(stamps), 'max_gap_ms': round(float(dt.max()) * 1000, 1) if len(dt) else None,
+            'calibration': a.calib, 'mode': 'ffmpeg -c:v copy (raw MJPEG, no detection / inference / annotation)',
+            'layout': 'side-by-side: left half = camera 1, right half = camera 2', 'duration_s': round(time.time() - t0, 2)}
     with open(os.path.join(d, 'meta.json'), 'w') as fh:
-        json.dump({'device': a.device, 'size': list(size), 'fps_requested': a.fps, 'calibration': a.calib, 'mode': 'ffmpeg -c:v copy',
-                   'layout': 'side-by-side: left half = camera 1, right half = camera 2', 'duration_s': round(time.time() - t0, 2)}, fh, indent=1)
-    print('wrote', d)
+        json.dump(meta, fh, indent=1)
+    print(f'wrote {d}: {len(stamps)} frames, measured {fps_meas} fps (requested {a.fps:g}), '
+          f'longest gap {meta["max_gap_ms"]} ms')
+    if list(size) != [3200, 1200]:
+        print(f'note: {size[0]}x{size[1]} is not the calibrated size (3200x1200) - tracking this take later needs a '
+              f'calibration at this size (make calibrate SIZE={size[0]}x{size[1]})')
 
 
 
@@ -206,8 +271,9 @@ def _resolve_device(arg):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--device', default='auto')
-    ap.add_argument('--size', default='3200x1200', help='full side-by-side frame size (match the calibration)')
-    ap.add_argument('--fps', type=int, default=60)
+    ap.add_argument('--size', default='3200x1200', help="full side-by-side frame size (match the calibration); 'auto' = "
+                    'the largest MJPEG mode that runs at --fps')
+    ap.add_argument('--fps', type=float, default=60)
     ap.add_argument('--out', default=os.path.join(ROOT, 'recordings'))
     ap.add_argument('--name', default='', help='take name, e.g. sword1_turnaround')
     ap.add_argument('--duration', type=float, default=0, help='seconds; with it the take starts at once (no keypress)')
@@ -217,7 +283,12 @@ def main():
     ap.add_argument('--headless', action='store_true', help='no window (use with --duration)')
     a = ap.parse_args()
     a.device = _resolve_device(a.device)             # 'auto' = the 3D USB Camera by USB id, or N, or vid:pid
-    size = tuple(int(v) for v in a.size.lower().split('x'))
+    if a.size == 'auto':
+        size, rate = pick_mode(a.device, a.fps)
+        a.fps = rate
+        print(f'using {size[0]}x{size[1]} at {rate:g} fps')
+    else:
+        size = tuple(int(v) for v in a.size.lower().split('x'))
     if a.raw:
         return record_raw(a, size)
 

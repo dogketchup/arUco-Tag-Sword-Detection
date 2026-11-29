@@ -45,12 +45,25 @@ VIEWS = {   # view: (frame_id, fencer frame -> stream point, fencer axes -> stre
 }
 
 
+def spine_of(d, twist_deg=0.0):
+    """The edge held 'spine up across the blade' (fencer frame), turned twist_deg about the blade: a sword whose
+    cube is mounted at a different twist reports its spine rotated by that constant angle."""
+    d = unit(d)
+    up = np.array([0, 0, 1.0]) - d[2] * d
+    if np.linalg.norm(up) < 0.2:
+        up = np.array([0, 1.0, 0]) - d[1] * d
+    up = unit(up)
+    th = math.radians(twist_deg)
+    return up * math.cos(th) + np.cross(d, up) * math.sin(th)
+
+
 def unit(v):
     v = np.asarray(v, float)
     return v / np.linalg.norm(v)
 
 
-def session(view, reps=2, fps=10.0, seed=0, guards=None, depth_noise=0.0, angle_noise_deg=0.0, cam=None):
+def session(view, reps=2, fps=10.0, seed=0, guards=None, depth_noise=0.0, angle_noise_deg=0.0, cam=None,
+            twist_deg=0.0):
     """-> (csv text, GuardCapture)"""
     rng = np.random.default_rng(seed)
     fid, to_stream, Rot = VIEWS[view]
@@ -81,7 +94,7 @@ def session(view, reps=2, fps=10.0, seed=0, guards=None, depth_noise=0.0, angle_
                 p2 = p1 + L_BLADE * dd
             cap.feed({'head': {'t': t[0], 'frame': int(t[0] * fps), 'sword': 'sword_2', 'side': 'right',
                                'valid': True, 'source': 'mono', 'base_seen': True, 'tip_seen': False, 'n_tags': 2,
-                               'frame_id': fid, 'spine': list(Rot @ unit(np.cross(d, [1, 0, 0]) + [0, 0, 1e-3])),
+                               'frame_id': fid, 'spine': list(Rot @ spine_of(d, twist_deg)),
                                'kf': {'w': [0, 0, 0]}},
                       'p1': list(p1), 'p2': list(p2), 'v1': list(v1), 'v2': list(v2)})
             t[0] += 1 / fps

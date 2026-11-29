@@ -32,7 +32,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from shinai.guard_features import SVM_FEATURES, VELOCITY_FEATURES, plausible_row  # noqa: E402
+from shinai.guard_features import SPINE_FEATURES, SVM_FEATURES, VELOCITY_FEATURES, plausible_row  # noqa: E402
 
 POSITION = {'hilt_x', 'hilt_y', 'hilt_z', 'tip_x', 'tip_y', 'tip_z'}
 NONE_MIN_SPEED = 0.5    # m/s: transition rows at least this fast become the 'none' class
@@ -42,7 +42,7 @@ class Rows(dict):
     """Column arrays (str) of the selected rows."""
 
 
-def load(paths, orientation_only, with_none, with_velocity=False, keep_implausible=False):
+def load(paths, orientation_only, with_none, with_velocity=False, keep_implausible=False, with_spine=False):
     import csv
     rows, used = [], []
     for p in paths:
@@ -78,8 +78,8 @@ def load(paths, orientation_only, with_none, with_velocity=False, keep_implausib
         rows = [x for x in rows if x['ref_source'] == 'langort']
         if len(rows) < n0:
             print(f'dropped {n0 - len(rows)} rows without a Langort reference (use --orientation-only to keep them)')
-    feats = [k for k in SVM_FEATURES + (VELOCITY_FEATURES if with_velocity else [])
-             if not (orientation_only and k in POSITION)]
+    pool = SVM_FEATURES + (SPINE_FEATURES if with_spine else []) + (VELOCITY_FEATURES if with_velocity else [])
+    feats = [k for k in pool if not (orientation_only and k in POSITION)]
     if not rows:
         sys.exit('no rows left to train on')
     X = np.array([[float(x['f_' + k]) for k in feats] for x in rows])
@@ -127,13 +127,14 @@ def main():
                     help="also train a 'none' class (moving between guards; needs --velocity to be separable)")
     ap.add_argument('--keep-implausible', action='store_true',
                     help='keep poses that fail the plausibility check (shinai/guard_features.py plausible)')
+    ap.add_argument('--spine', action='store_true', help='add the edge (spine) direction features')
     ap.add_argument('--velocity', action='store_true', help='add the velocity features (for cuts; off for guards)')
     ap.add_argument('--C', default='search', help="SVM C, or 'search' (picked by grouped cross-validation)")
     ap.add_argument('--gamma', default='search', help="RBF gamma (number, 'scale'), or 'search'")
     ap.add_argument('--out', default=os.path.join(ROOT, 'data', 'svm', 'models'))
     a = ap.parse_args()
     paths = a.csv or sorted(glob.glob(os.path.join(ROOT, 'data', 'svm', 'guards_*.csv')))
-    d, X, y, feats = load(paths, a.orientation_only, a.with_none, a.velocity, a.keep_implausible)
+    d, X, y, feats = load(paths, a.orientation_only, a.with_none, a.velocity, a.keep_implausible, a.spine)
     labels = sorted(set(y))
     print(f'{len(y)} rows from {len(set(d["session"]))} session(s); features: {", ".join(feats)}')
     print(table(d), '\n')

@@ -68,7 +68,8 @@ def main():
         c, sn = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
         tr.world.T = np.array([[c, -sn, 0, x], [sn, c, 0, y], [0, 0, 1, z], [0, 0, 0, 1.0]]) @ tr.world.T
         tr.world.name = fid
-    raw = os.path.join(sess, 'raw.avi')
+    raw = next((q for q in (os.path.join(sess, 'raw.avi'), os.path.join(sess, 'raw.mp4')) if os.path.exists(q)),
+               os.path.join(sess, 'raw.avi'))                  # raw.mp4: a packaged dataset (package_dataset.py)
     src = Source(f'video:{raw}' + (',sbs' if cal.stereo else ''))
     frame_fr = FencerFrame(view='auto')
     os.makedirs(a.out, exist_ok=True)
@@ -76,7 +77,7 @@ def main():
     fh = open(out, 'w', newline='')
     w = csv.writer(fh)
     w.writerow(CSV_FIELDS + sg.EXTRA_FIELDS)
-    hold_hilts, hold_dirs, cur_hold, n, n_lab = [], [], None, 0, 0
+    hold_hilts, hold_dirs, hold_spines, cur_hold, n, n_lab = [], [], [], None, 0, 0
     mirror = {}
     t0 = time.time()
     while True:
@@ -94,8 +95,8 @@ def main():
             hold = (label, o['rep']) if o and label not in ('', 'transition', 'cut_check') else None
             if cur_hold and hold != cur_hold:                      # a hold ended: Langort resets the reference
                 if cur_hold[0] == 'langort' and len(hold_hilts) >= 3:
-                    frame_fr.set_reference(hold_hilts, frame_fr.view_of(m), hold_dirs)
-                hold_hilts, hold_dirs = [], []
+                    frame_fr.set_reference(hold_hilts, frame_fr.view_of(m), hold_dirs, hold_spines)
+                hold_hilts, hold_dirs, hold_spines = [], [], []
             cur_hold = hold
             h = m['head']
             measured = bool(h['base_seen'] or h['tip_seen'])
@@ -105,6 +106,7 @@ def main():
                     hold_hilts.append(np.asarray(m['p1'], float))
                     dd = np.asarray(m['p2'], float) - np.asarray(m['p1'], float)
                     hold_dirs.append(dd / max(np.linalg.norm(dd), 1e-9))
+                    hold_spines.append(np.asarray(h.get('spine', [0, 0, 1]), float))
             view, srcf, f = frame_fr.features(m)
             wv = (h.get('kf') or {}).get('w')
             ok = sg.rule_ok(label, f['elev_deg'], sg.toward_of(f), f['hilt_x'] if srcf == 'langort' else None,

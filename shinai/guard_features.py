@@ -34,8 +34,11 @@ FEATURES = ['elev_deg', 'yaw_deg', 'roll_deg', 'hilt_x', 'hilt_y', 'hilt_z', 'ti
 # reads -165 or +166 deg; the angles stay in the CSV for people and the sanity rules).
 # Guards are static poses, so the SVM uses pose only; the velocity features stay in the CSV (VELOCITY_FEATURES,
 # for cuts later).
-SVM_FEATURES = ['dir_x', 'dir_y', 'dir_z', 'spn_x', 'spn_y', 'spn_z', 'hilt_x', 'hilt_y', 'hilt_z',
-                'tip_x', 'tip_y', 'tip_z']
+# The edge (spine) direction is left out by default: between sessions / swords / views it differed by inconsistent
+# angles (+40 deg in one guard, -120 in another, 2026-11-29 captures) - genuine grip variation or the least
+# reliable thing a small cube measures - and dropping it raised cross-view accuracy. SPINE_FEATURES (--spine) adds it.
+SVM_FEATURES = ['dir_x', 'dir_y', 'dir_z', 'hilt_x', 'hilt_y', 'hilt_z', 'tip_x', 'tip_y', 'tip_z']
+SPINE_FEATURES = ['spn_x', 'spn_y', 'spn_z']
 VELOCITY_FEATURES = ['tip_speed', 'base_speed', 'w', 'tip_vx', 'tip_vy', 'tip_vz']
 _PLACE = re.compile(r'@place\(([^)]*)\)')
 
@@ -49,6 +52,17 @@ def parse_place(frame_id):
     return np.array([x, y, z]), yaw
 
 
+def blade_roll(d, s):
+    """Roll (rad) of the spine s about the blade d, from 'up across the blade' (forward if the blade is vertical);
+    returns (roll, that up vector)."""
+    d = np.asarray(d, float) / max(np.linalg.norm(d), 1e-9)
+    up = np.array([0, 0, 1.0]) - d[2] * d
+    if np.linalg.norm(up) < 0.2:
+        up = np.array([0, 1.0, 0]) - d[1] * d
+    up /= np.linalg.norm(up)
+    return math.atan2(np.cross(d, up) @ s, up @ s), up
+
+
 def heading(yaw_deg):
     a = math.radians(yaw_deg)
     return np.array([-math.sin(a), math.cos(a), 0.0])        # +y rotated by yaw about z
@@ -60,6 +74,7 @@ class FencerFrame:
         self.view_arg = view
         self.ref = None                 # reference hilt position in the stream's frame
         self.ref_axes = None            # fencer axes (rows: right, forward, up) from the Langort blade, if given
+        self.roll_ref = None            # rad: the Langort spine's roll about the blade (removes the sword's tag twist)
         self.ref_view = None
         self.ref_source = None
         self.recent = deque(maxlen=running_n)
@@ -79,7 +94,7 @@ class FencerFrame:
         pl = parse_place(m['head'].get('frame_id'))
         return (pl[0], pl[1]) if pl else (np.zeros(3), 0.0)  # upright camera frame: camera at the origin, yaw 0
 
-    def set_reference(self, hilts, view, dirs=None):
+    def set_reference(self, hilts, view, dirs=None, spines=None):
         """The fencer's Langort hilt positions (stream frame) -> the session's origin. dirs: the Langort blade
         directions -> the fencer axes too: forward = the Langort blade, LEVEL by definition (a worn camera looks down
         at the hands, so its 'up' is tilted: a level Langort reads ~35 deg up; this removes that), up = the camera's
@@ -96,6 +111,14 @@ class FencerFrame:
             if np.linalg.norm(up) > 0.3:
                 up /= np.linalg.norm(up)
                 self.ref_axes = np.stack([np.cross(f, up), f, up])
+        # Edge roll: each sword's cube is mounted at its own twist about the blade, so the measured spine of two
+        # swords in the same guard differs by a constant rotation about the blade. In Langort the edge is held the
+        # same way every time: its roll becomes zero, for every sword.
+        self.roll_ref = None
+        if dirs is not None and spines is not None and len(dirs) >= 3 and len(dirs) == len(spines):
+            R = self.ref_axes if self.ref_axes is not None else np.eye(3)
+            rolls = [blade_roll(R @ np.asarray(d, float), R @ np.asarray(s, float))[0] for d, s in zip(dirs, spines)]
+            self.roll_ref = math.atan2(np.mean(np.sin(rolls)), np.mean(np.cos(rolls)))
 
     def axes_origin(self, m, view):
         cam, yaw = self.camera(m)
@@ -142,11 +165,11 @@ class FencerFrame:
         elev = math.degrees(math.asin(max(-1.0, min(1.0, d[2]))))
         yaw = math.degrees(math.atan2(d[0], d[1]))            # 0 = straight forward, + = toward the fencer's right
         s = R @ np.asarray(m['head'].get('spine', [0, 0, 1]), float)
-        up = np.array([0, 0, 1.0]) - d[2] * d                 # "up" across the blade (forward if the blade is vertical)
-        if np.linalg.norm(up) < 0.2:
-            up = np.array([0, 1.0, 0]) - d[1] * d
-        up /= np.linalg.norm(up)
-        roll = math.degrees(math.atan2(np.cross(d, up) @ s, up @ s))   # 0 = spine (back edge) up
+        if self.roll_ref is not None and src == 'langort':     # undo the sword's twist: Langort's edge roll = 0
+            th = -self.roll_ref
+            s = s * math.cos(th) + np.cross(d, s) * math.sin(th) + d * (d @ s) * (1 - math.cos(th))
+        roll_r, up = blade_roll(d, s)
+        roll = math.degrees(roll_r)                            # 0 = spine (back edge) up / as in Langort
         hilt = R @ (p1 - origin)
         tip = R @ (p2 - origin)
         wv = (m['head'].get('kf') or {}).get('w')
