@@ -1532,3 +1532,9 @@ Mid-turn:
 - rigid+lines+roi: 74.7 → 74.9%, 11.9/54.8 → 11.8/59.0 mm, jumps 0.36 → 0.58, fps 2.9 → 3.3 (+14%).
 - Far swords: 171339 sword_2 with lines 26 → 30% (best gain); others within ±2 points.
 - Net: about the same coverage and median jitter, ~15% faster, a few more impossible jumps (worth checking: likely lower zoom on uncertain windows giving noisier corners).
+
+**Result (Prompt 51):**
+- Wrote `export/full_demo/shinai_full_demo_9ecf675.mp4` (116 s, 30 MB, 1920x1080; not in git).
+- Contents: title card; live stereo 171339 and 165235 (25 s each at real speed, `--rigid --roi --shaft-lines`); iPhone IMG_7608 at 0.25x re-laid out for 16:9 (footage left, MuJoCo camera and orbit views stacked right); ROI off vs on (170748); legend card.
+- Checked frames from every segment. The first assembly letterboxed the 5118 px iPhone strip unreadably small, hence the new layout.
+- `--skip-render` reuses the latest renders (tracker code unchanged since `508bc0b`; the `shinai/` diff is empty). The outdated 508bc0b/93a375a files were removed.
