@@ -62,6 +62,7 @@ LINES      ?= 1
 RIGID      ?= 1
 BLUR       ?= 0
 ROI        ?= 1
+TEXTURE    ?= 0
 EXPOSURE_MS ?=
 NOISE      ?= adaptive
 CAL_PAIRS  ?= 25
@@ -91,7 +92,7 @@ BENCH_CONFIGS ?= all
 BENCH_VIDEOS ?= all
 
 # filter flags shared by every tracker launch (BLUR needs RIGID=1)
-FLAG_ARGS := $(if $(filter 1,$(ROI)),--roi,) $(if $(filter 1,$(BLUR)),--blur,) $(if $(EXPOSURE_MS),--exposure-ms $(EXPOSURE_MS),) \
+FLAG_ARGS := $(if $(filter 1,$(TEXTURE)),--texture,) $(if $(filter 1,$(ROI)),--roi,) $(if $(filter 1,$(BLUR)),--blur,) $(if $(EXPOSURE_MS),--exposure-ms $(EXPOSURE_MS),) \
              $(if $(filter fixed,$(NOISE)),--fixed-noise,)
 
 ifneq ($(REPLAY),)
@@ -132,7 +133,7 @@ help:            ## show this help
 	@echo ""
 	@echo "  variables: SOURCE=$(SOURCE) SIZE=$(SIZE) WEB=$(WEB) UDP=$(UDP) ROS=$(ROS) MY_SWORD=$(MY_SWORD)"
 	@echo "             REPLAY=<video.avi> RELOCATE=$(RELOCATE) SHOW=$(SHOW) ATTACH=$(ATTACH) RECORD=$(RECORD) UNDISTORT=$(UNDISTORT) TRACK_ARGS='...'"
-	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) ROI=$(ROI) BLUR=$(BLUR) EXPOSURE_MS=$(EXPOSURE_MS) NOISE=$(NOISE)"
+	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) ROI=$(ROI) TEXTURE=$(TEXTURE) BLUR=$(BLUR) EXPOSURE_MS=$(EXPOSURE_MS) NOISE=$(NOISE)"
 	@echo ""
 	@echo "  filter flags (for up, record-all, tracker, fpv; set on the command line, e.g. make up ROI=0 LINES=0):"
 	@echo "    flag            default what it does                                             recommendation"
@@ -145,6 +146,8 @@ help:            ## show this help
 	@echo "                                                                                     ~free on near ones"
 	@echo "    LINES=1         on      shaft-edge lines constrain the blade direction           on for far / side-on blades (+2-3 pts);"
 	@echo "                                                                                     LINES=0 for less jitter"
+	@echo "    TEXTURE=0       off     undecoded cubes found by black/white texture (gaps only) on for far / gappy swords: +6.5 pts"
+	@echo "                                                                                     coverage, but jumps 0.53 -> 0.72 /100"
 	@echo "    BLUR=0          off     blade velocity from motion-blur width (needs RIGID=1)    leave off: currently worse"
 	@echo "    EXPOSURE_MS=    learnt  exposure for BLUR (learnt from tracked frames if empty)  only with BLUR=1"
 	@echo "    recommended:  make up   (= RIGID=1 ROI=1 LINES=1, blur off)    near-only / lowest jitter: make up LINES=0"

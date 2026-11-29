@@ -2073,3 +2073,18 @@ Mid-turn:
   - Bench config `rigid+lines+roi+tex`.
 - `tests/test_texture.py` (numerical Jacobian, sideways pull, gate, staleness).
 - Smoke test on 171339: sword_2 kept by texture in 48/250 frames. Benchmark run started.
+
+## Prompt 90 — 2026-11-29
+> if improvement in benchmark add to the pipeline
+
+**Summary of what was done:**
+- Benchmark `3906ff2` (texture on every frame) vs the default `rigid+lines+roi`, all recordings, 900 frames:
+  - coverage 74.4 -> 80.9%; jitter median 24.1 -> 16.4 mm; p90 113 -> 114 mm; ghost 21.5 -> 13.0%;
+  - jumps/100 0.53 -> 1.00 (worse); per-pair p90 jitter worse in 13/19 pairs.
+  - Cause: texture bearings in frames where the other cube decoded.
+- Variant `95f1740`, texture as a gap filler only (no update when a cube decoded):
+  - coverage 80.9%; jitter median 16.5 mm; p90 112.6 mm; ghost 13.0%;
+  - jumps 0.72/100 (still +36%, mostly the iPhone clips).
+- Decision: not a clean improvement (more glitches), so added to the pipeline as an OPT-IN switch, not a default:
+  - Makefile `TEXTURE ?= 0` -> `--texture` via FLAG_ARGS (up, record-all, tracker, fpv);
+  - `make help` row with the trade-off; README filter table row with the numbers and report link.

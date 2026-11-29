@@ -85,6 +85,7 @@ python -m shinai track --source "video:recordings/<take>/raw.avi,sbs" --world ca
 | `NOISE=adaptive` | on | measurement confidence from distance, reprojection and tag count | keep (`fixed` only for A/B) |
 | `ROI=1` | on | re-detect in an upscaled window aimed by the prediction (small / far tags) | keep on |
 | `LINES=1` | on | shaft-edge lines constrain the blade direction | on; `LINES=0` for less jitter up close |
+| `TEXTURE=0` | off | in frames where no cube decodes, find the cubes by their black/white tag texture near the prediction -> weak single-eye direction updates | `TEXTURE=1` for far or poorly lit swords: +6.5 points coverage, but impossible jumps 0.53 -> 0.72 per 100 frames (`benchmarks/BENCHMARK_95f17403ea-dirty.md`) |
 | `BLUR=0` | off | blade velocity from motion-blur width | leave off (currently worse) |
 | `ROS=0` | off | ROS 2 bridge (Docker) and the pose stream to UDP 5006 | `ROS=1` when you need ROS |
 
