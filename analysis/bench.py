@@ -34,7 +34,15 @@ import sys
 import time
 from multiprocessing import Pool
 
-import numpy as np
+# Threads per worker (--threads-per-job, read before numpy/cv2 load): 1 = each run is one process on one core;
+# 0 = library defaults (every worker also starts ~12 OpenCV / BLAS / decoder threads -> oversubscription).
+_TPJ = next((sys.argv[i + 1] for i, x in enumerate(sys.argv[:-1]) if x == '--threads-per-job'), '1')
+if _TPJ != '0':
+    for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+        os.environ.setdefault(_v, _TPJ)
+    os.environ.setdefault('OPENCV_FFMPEG_CAPTURE_OPTIONS', f'threads;{_TPJ}')   # video decoder (HEVC iPhone clips)
+
+import numpy as np  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -100,6 +108,12 @@ def discover():
         vids.append({'name': os.path.basename(d).rsplit('_', 2)[0], 'kind': f'stereo take ({cal})',
                      'spec': f'video:{f},sbs', 'calib': os.path.join(ROOT, 'calibration', cal), 'frames': None})
     return vids, skipped
+
+
+def _worker_init():
+    if _TPJ != '0':
+        import cv2
+        cv2.setNumThreads(int(_TPJ))
 
 
 def run_one(job):
@@ -244,10 +258,11 @@ def report(rows, skipped, sha, dirty, subj, a, elapsed, path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--frames', type=int, default=600, help='frames per video (from the start)')
-    ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument('--jobs', type=int, default=os.cpu_count() or 2, help='parallel runs (one per core)')
     ap.add_argument('--configs', default='all', help='all or comma list of ' + ', '.join(CONFIGS))
     ap.add_argument('--videos', default='all', help='all or comma list of substrings of video names')
     ap.add_argument('--out', default=os.path.join(ROOT, 'benchmarks'))
+    ap.add_argument('--threads-per-job', default='1', help='threads per run: 1 (default) or 0 = library defaults')
     a = ap.parse_args()
     cfgs = list(CONFIGS) if a.configs == 'all' else [c.strip() for c in a.configs.split(',')]
     vids, skipped = discover()
@@ -260,7 +275,7 @@ def main():
           f'{a.frames} frames each, {a.jobs} jobs')
     t0 = time.time()
     rows = []
-    with Pool(a.jobs) as pool:
+    with Pool(a.jobs, initializer=_worker_init) as pool:
         for k, res in enumerate(pool.imap_unordered(run_one, jobs), 1):
             rows += res
             if k % 10 == 0 or k == len(jobs):

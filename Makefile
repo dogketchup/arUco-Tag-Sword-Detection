@@ -62,7 +62,7 @@ VIDEO      ?=
 CAL        ?= calibration/stereo.json
 WRITE      ?= 0
 BENCH_FRAMES ?= 900
-BENCH_JOBS ?= 10
+BENCH_JOBS ?= $(shell nproc)
 BENCH_CONFIGS ?= all
 BENCH_VIDEOS ?= all
 

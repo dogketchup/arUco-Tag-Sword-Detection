@@ -1341,3 +1341,36 @@ Mid-turn:
 - Tracking metrics essentially unchanged (only 5 cube-less frames used blur; the prediction is usually too far off by then). One cut peak 7.5 → 4.5 m/s.
 
 **Docs:** `RIGID_BODY_FILTER.md` section 1.5b; `TUTORIAL.md` switch table. Not committed yet.
+
+## Prompt 44 — 2026-11-28
+> yes add make bench and commit, test pipeline on all videos wether iphone or stereo camera, create a benchmarkmd file tied to the commit sha number
+
+**Summary of what was done:**
+
+**`analysis/bench.py` and `make bench`** (`BENCH_FRAMES` 900, `BENCH_JOBS` 10, `BENCH_CONFIGS`, `BENCH_VIDEOS`)
+- Discovers all recordings:
+  - 12 iPhone clips, calibration chosen from the frame shape (IMG_7598 is 1440x1920 4:3: no calibration, reported as skipped);
+  - 3 live stereo sessions (`stereo.json`);
+  - 6 stereo cube/turnaround takes (recorded before the camera switch, so `stereo_v2.json`).
+- Runs 9 switch configurations: raw, points, points+adapt, points+lines, rigid, rigid+adapt, rigid+lines, rigid+lines+blur, rigid+lines+blur-contours.
+- Uses a multiprocessing pool; each run scores every measured sword.
+- Metrics: coverage, measured, jitter median/p90, impossible jumps per 100 frames, length spread, tip-speed p95, ghost %, NIS, blur updates, fps.
+
+**Output**
+- `benchmarks/BENCHMARK_<sha>.md` and `bench_<sha>.csv`, tagged `-dirty` if the tree has uncommitted changes.
+- Contents: configuration table, per-config summary, per-camera-type tables, unscored list, and definitions.
+
+**Commit and run**
+- Committed the code first as `cf3217f` (blur, adaptive confidences, flags, bench; 23 tests pass), then ran the full benchmark on that clean commit.
+
+## Prompt 45 — 2026-11-28
+> only one cpu core is being used can the bench mark do parralel runs on diffrent cores?
+
+Mid-turn:
+> only do this fix if it maximizes cpu effiency to run the full benchmarking faster
+
+**Summary of what was done:**
+- **Diagnosis:** the benchmark was already parallel (10 worker processes at ~110% CPU each), but every worker also started its own OpenCV, BLAS and video-decoder threads (13–24 per process). The load average was 135 on 12 cores, so the machine was badly oversubscribed.
+- **Fix:** one thread per job. BLAS/OpenMP env vars, `cv2.setNumThreads`, and `OPENCV_FFMPEG_CAPTURE_OPTIONS=threads;1` for the HEVC decoder. Selectable with `--threads-per-job` (0 = library defaults). `BENCH_JOBS` now defaults to `nproc` (12).
+- **A/B test** (same 24 runs, 200 frames): defaults 158 s vs one thread per job **117 s (26% faster)**, with identical results except the fps column. Kept and committed; the first full run (stopped partway) was discarded and re-run on the new commit.
+- A `pkill -f` pattern matched its own shell once more (the same command line contained the pattern); no harm done.
