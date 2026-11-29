@@ -212,6 +212,56 @@ def pick_mode(device, fps):
     return (w, h), max(rates)
 
 
+def dejitter(stamps, win=61):
+    """Even capture times from bursty wall-clock arrival stamps.
+
+    USB delivers the 3D USB Camera's 120 fps frames in bursts and the stamps tick in ~10 ms steps: a 119 fps take
+    had 19% of frames 0 ms after the previous one and others 20 ms (players show two frames then stall; the
+    filter sees dt = 0 / 21 ms). The camera's own clock is regular, so frame k is at t0 + k/f (f = the mean rate)
+    plus the running median of the arrival lag (keeps real drops / stalls longer than ~0.25 s)."""
+    t = np.asarray(stamps, float)
+    if len(t) < 3 or t[-1] <= t[0]:
+        return t
+    f = (len(t) - 1) / (t[-1] - t[0])
+    ideal = t[0] + np.arange(len(t)) / f
+    r = t - ideal
+    h = win // 2
+    pad = np.pad(r, h, mode='edge')
+    med = np.array([np.median(pad[k:k + win]) for k in range(len(t))])
+    out = ideal + med
+    return np.maximum.accumulate(out + np.arange(len(t)) * 1e-6) - np.arange(len(t)) * 1e-6
+
+
+def retime(d, wall=None):
+    """frames.csv (frame, t = de-jittered time, t_wall = arrival stamp) and video.mkv remuxed (stream copy) with
+    evenly spaced timestamps at the measured rate, so it plays smoothly. Also fixes takes recorded before this."""
+    fcsv, video = os.path.join(d, 'frames.csv'), os.path.join(d, 'video.mkv')
+    if wall is None:
+        with open(fcsv, newline='') as fh:
+            rows = list(csv.DictReader(fh))
+        wall = [float(r.get('t_wall') or r['t']) for r in rows]
+    t = dejitter(wall)
+    with open(fcsv, 'w', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow(['frame', 't', 't_wall'])
+        for k, (a, b) in enumerate(zip(t, wall)):
+            w.writerow([k, f'{a:.6f}', f'{b:.6f}'])
+    if len(t) > 2 and os.path.exists(video) and shutil.which('ffmpeg'):
+        f = (len(t) - 1) / (t[-1] - t[0])
+        tmp = video[:-4] + '.retime.mkv'
+        r = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', video, '-c:v', 'copy',
+                            '-bsf:v', f'setts=ts=N/({f:.6f}*TB)', tmp])
+        if r.returncode == 0 and os.path.getsize(tmp) > 0.95 * os.path.getsize(video):
+            os.replace(tmp, video)
+        elif os.path.exists(tmp):
+            os.remove(tmp)
+            print('warning: remux with even timestamps failed; video.mkv keeps the arrival stamps', file=sys.stderr)
+    jit = np.diff(t) * 1000
+    print(f'{d}: {len(t)} frames re-timed, interval {jit.min():.1f}-{jit.max():.1f} ms '
+          f'(arrival stamps {np.diff(wall).min() * 1000:.0f}-{np.diff(wall).max() * 1000:.0f} ms)')
+    return t
+
+
 def record_raw(a, size):
     """ffmpeg stream copy of the camera's MJPEG: exact frames, no re-encoding, no preview, no detection or
     annotation - for annotating / tracking later. Every frame is stamped with its capture (wall clock) time; after
@@ -239,13 +289,12 @@ def record_raw(a, size):
         stamps = [float(x) for x in out.split() if x.strip() not in ('', 'N/A')]
     if stamps:
         base = stamps[0] if stamps[0] < 1e8 else 0.0          # wall clock stamps are unix times; else relative
-        with open(os.path.join(d, 'frames.csv'), 'w', newline='') as fh:
-            w = csv.writer(fh)
-            w.writerow(['frame', 't'])
-            for k, s in enumerate(stamps):
-                w.writerow([k, f'{s - base + (t0 if base else 0.0):.6f}'])
+        stamps = [s - base + (t0 if base else 0.0) for s in stamps]
     dt = np.diff(stamps) if len(stamps) > 1 else np.array([])
-    fps_meas = round(float(1 / np.median(dt)), 2) if len(dt) else None
+    # mean rate: wall-clock stamps are ms-quantised, so the median interval of a 119 fps stream reads 10 ms (100 fps)
+    fps_meas = round(float(len(dt) / (stamps[-1] - stamps[0])), 2) if len(dt) and stamps[-1] > stamps[0] else None
+    if stamps:
+        retime(d, stamps)
     meta = {'device': a.device, 'size': list(size), 'fps_requested': a.fps, 'fps_measured': fps_meas,
             'frames': len(stamps), 'max_gap_ms': round(float(dt.max()) * 1000, 1) if len(dt) else None,
             'calibration': a.calib, 'mode': 'ffmpeg -c:v copy (raw MJPEG, no detection / inference / annotation)',
@@ -279,9 +328,15 @@ def main():
     ap.add_argument('--duration', type=float, default=0, help='seconds; with it the take starts at once (no keypress)')
     ap.add_argument('--calib', default='calibration/stereo.json', help='recorded in meta.json for later processing')
     ap.add_argument('--raw', action='store_true', help='ffmpeg stream copy (no preview, no re-encode)')
+    ap.add_argument('--retime', nargs='+', metavar='TAKE_DIR', help='only re-time existing --raw takes (even frame '
+                    'times in frames.csv + smooth-playing video.mkv) and exit')
     ap.add_argument('--no-detect', action='store_true', help='preview without tag detection')
     ap.add_argument('--headless', action='store_true', help='no window (use with --duration)')
     a = ap.parse_args()
+    if a.retime:
+        for d in a.retime:
+            retime(d.rstrip("/"))
+        return
     a.device = _resolve_device(a.device)             # 'auto' = the 3D USB Camera by USB id, or N, or vid:pid
     if a.size == 'auto':
         size, rate = pick_mode(a.device, a.fps)

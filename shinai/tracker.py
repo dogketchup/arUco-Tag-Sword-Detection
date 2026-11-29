@@ -6,6 +6,7 @@
 import copy
 import json
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -193,6 +194,15 @@ class Tracker:
     def check_size(self, f1):
         h, w = f1.shape[:2]
         cw, ch = self.cal.size[0]
+        s = w / cw
+        if (w, h) != (cw, ch) and s < 1 and abs(h / ch - s) < 1e-6 and self.maps is None:
+            # same aspect, smaller: a binned high-fps mode (1600x600 @120 fps of the 3200x1200 camera)
+            print(f'[tracker] image {w}x{h} per eye = calibrated {cw}x{ch} x{s:g}: scaling the calibration '
+                  f'(higher fps, but tags have {s:g}x the pixels - far tags decode less)', file=sys.stderr)
+            self.cal = self.raw_cal = self.cal.scaled(s)
+            if self.view_maps is not None:
+                self.view_cal, self.view_maps = self.cal.undistorted(self.view_cal.undistort_alpha)
+            return
         if (w, h) != (cw, ch):
             raise SystemExit(f'camera image is {w}x{h} per eye but {self.cal.path} was calibrated at {cw}x{ch}: '
                              f'capture at the calibrated size (sbs: --size {2 * cw}x{ch}) or recalibrate at this size')

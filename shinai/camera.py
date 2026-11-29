@@ -78,6 +78,21 @@ class Calibration:
         new.undistort_alpha = alpha
         return new, maps
 
+    def scaled(self, s):
+        """The same calibration for a camera mode that scales the whole image by s (e.g. the 3D USB Camera's
+        1600x600 @120 fps side-by-side mode = the 3200x1200 sensor binned by 0.5: same field of view, so the focal
+        lengths and principal point scale; distortion and extrinsics do not). Checked on a 125 fps take: tag-corner
+        epipolar error 0.63% of the width vs 0.65-0.69% at full size."""
+        import copy
+        new = copy.copy(self)
+        new.K = [np.vstack([K[:2] * s, K[2:]]) for K in self.K]
+        new.size = [(int(round(w * s)), int(round(h * s))) for w, h in self.size]
+        if self.stereo:
+            new.P1 = np.vstack([self.P1[:2] * s, self.P1[2:]])
+            new.P2 = np.vstack([self.P2[:2] * s, self.P2[2:]])
+        new.path = f'{self.path} (scaled x{s:g})'
+        return new
+
     def rectify_maps(self):
         """Maps that undistort AND rectify the stereo pair: a scene point lands on the same row in both eyes."""
         size = tuple(self.size[0])

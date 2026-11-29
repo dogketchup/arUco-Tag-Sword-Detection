@@ -2088,3 +2088,48 @@ Mid-turn:
 - Decision: not a clean improvement (more glitches), so added to the pipeline as an OPT-IN switch, not a default:
   - Makefile `TEXTURE ?= 0` -> `--texture` via FLAG_ARGS (up, record-all, tracker, fpv);
   - `make help` row with the trade-off; README filter table row with the numbers and report link.
+
+## Prompt 91 — 2026-11-29
+
+> just did 3 fast records, see that they are there then run pipeline on last one and see how much coverage we got
+
+**Summary of what was done:** Found 6 `recordings/raw125_*` takes (1600x600 = 800x600 per eye, ~119 fps). The
+tracker refused the size; a 0.5-scaled stereo.json matches (tag-corner epipolar error 0.63% of width vs
+0.65-0.69% at full size), so `Calibration.scaled()` + `Tracker.check_size` now scale the calibration
+automatically for a same-aspect smaller mode. `fps_measured` used the median of ms-quantised stamps (100 fps):
+now the mean rate (meta.json of the takes fixed). Last take (133231), rigid+lines+roi: coverage 48.8%, cube
+measured 27%; tags decode 60-70% of frames for 4 s then ~0 (own cube out of view / edge-on; opponent tags
+40-43 too few pixels at half resolution: opponent sword never tracked).
+
+## (btw side question) — 2026-11-29
+
+> (pasted answer to a btw question about whether the 125 fps takes are usable) add to btw
+
+Question reconstructed: whether the 125 fps raw takes are usable / need re-recording. **Answer summary:** usable
+without recalibration (exact 0.5 downscale, now auto-scaled); real rate ~119 fps (100 fps was a measurement
+bug); 48.8% coverage on the last take is a resolution/framing limit, not the filter: keep 120 fps takes for
+close fast cuts of your own sword, re-record the opponent at full resolution (3200x1200); guard SVM data advice
+unchanged (recapture Alber + Pflug-left opponent view).
+
+## Prompt 92 — 2026-11-29
+
+> took a slower take analyze if slowing down was enough
+
+**Summary of what was done:** Take raw125_20261129_133809 (53 s, 6269 frames). Own sword: cube measured
+27 -> 38% of frames, coverage 49 -> 52%. Opponent sword now tracked but only 12% coverage (tags 40-43 in 5% of
+frames, only when held close / face-on). Slowing down helps a little; the limit is pixels on the opponent's
+tags at 800x600 per eye, not motion blur.
+
+## Prompt 93 — 2026-11-29
+
+> ]footage looks too chopy and grainy can we autoscale the camera based on specs or hardware acceleration
+
+**Summary of what was done:** Choppy = timestamps, not dropped frames: no duplicate frames, but USB delivers
+the 120 fps stream in bursts and the wall-clock stamps tick in ~10 ms steps (19% of frames 0 ms after the
+previous, others 20 ms) -> players stutter and the filter got dt = 0 / 21 ms. `capture/record.py`: `dejitter()`
++ `retime()` (frames.csv t = even capture times, t_wall = arrival; video.mkv stream-copied with even
+timestamps), run after every --raw take; `--retime DIR...` fixes old takes (all 7 raw125 takes re-timed: 7.8-9.4
+ms steps). Tracker on re-timed takes: jitter median 42 -> 29 / 34 -> 28 mm, jumps 33 -> 26 / 26 -> 22 per 100.
+Grain: noise is the same as the 60 fps full-res sessions (hf noise 1.13 vs 1.34), no light flicker (0.5%
+ripple); it is the camera's 800x600 binned mode + MJPEG in dim light - hardware acceleration only speeds up
+decoding, it cannot add image detail. Camera anti-flicker is set to 50 Hz (US mains 60 Hz) - not changed.
