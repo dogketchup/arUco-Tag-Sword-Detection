@@ -1538,3 +1538,10 @@ Mid-turn:
 - Contents: title card; live stereo 171339 and 165235 (25 s each at real speed, `--rigid --roi --shaft-lines`); iPhone IMG_7608 at 0.25x re-laid out for 16:9 (footage left, MuJoCo camera and orbit views stacked right); ROI off vs on (170748); legend card.
 - Checked frames from every segment. The first assembly letterboxed the 5118 px iPhone strip unreadably small, hence the new layout.
 - `--skip-render` reuses the latest renders (tracker code unchanged since `508bc0b`; the `shinai/` diff is empty). The outdated 508bc0b/93a375a files were removed.
+
+## Prompt 53 — 2026-11-28
+> did video finish
+
+**Summary of what was done:**
+- Confirmed `export/full_demo/shinai_full_demo_9ecf675.mp4` exists (1920x1080, 116.4 s, 30 MB).
+- Stopped a leftover background waiter that was polling for a benchmark report that will never be written (`BENCHMARK_cf3217f*`).
