@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Set up a downloaded guard dataset (made by analysis/package_dataset.py / make dataset) for training.
 
-    python analysis/setup_dataset.py shinai_guards_20261129.zip           # a zip, or the .zip of a split archive
+    python analysis/setup_dataset.py shinai_guards_20261129.zip           # a zip, or <name>.zip.001 of a split set
     python analysis/setup_dataset.py https://github.com/<owner>/<repo>/releases/download/<tag>/shinai_guards_20261129.zip
     make setup-dataset DATASET=<zip path or URL>
     make train-svm SVM_CSV="data/datasets/<name>/captures/*/labels_retracked.csv"
 
-1. A URL is downloaded to data/datasets/_downloads/; for a split archive the parts <name>.z01, .z02, ... next to it
-   are fetched too, until one is missing.
-2. A split archive (<name>.z01 ... + <name>.zip) is joined (zip -s 0) and unpacked into data/datasets/<name>/.
+1. A URL is downloaded to data/datasets/_downloads/; for a split dataset (<name>.zip.001, .002, ... made by
+   --split-mb) every part and <name>.zip.sha256 are fetched, until a part is missing.
+2. Parts are joined by concatenation and checked against <name>.zip.sha256, then unpacked into
+   data/datasets/<name>/.
 3. Every file is checked against manifest.json (size + sha256).
 4. Each capture's labels*.json gets session_dir = its unpacked recording/ folder, so
    analysis/retrack_svm.py and analysis/svm_snapshots.py work on the dataset as on a local capture.
@@ -46,20 +47,24 @@ def download(url, dst):
 
 
 def fetch(url):
-    """URL of <name>.zip -> local path (with any split parts <name>.z01.. downloaded next to it)."""
+    """URL of <name>.zip (or <name>.zip.001) -> local path of <name>.zip or its first part, with every part
+    <name>.zip.001, .002, ... and <name>.zip.sha256 downloaded next to it."""
     os.makedirs(os.path.join(DEST, '_downloads'), exist_ok=True)
-    name = url.rstrip('/').rsplit('/', 1)[1]
+    base = url[:-4] if url.endswith('.001') else url                 # .../<name>.zip
+    name = base.rstrip('/').rsplit('/', 1)[1]
     local = os.path.join(DEST, '_downloads', name)
-    if not os.path.exists(local) and not download(url, local):
-        sys.exit(f'not found: {url}')
-    base = url[:-4]
+    if not url.endswith('.001') and (os.path.exists(local) or download(base, local)):
+        return local                                                  # a single zip
     k = 1
     while True:
-        part = os.path.join(DEST, '_downloads', f'{name[:-4]}.z{k:02d}')
-        if not os.path.exists(part) and not download(f'{base}.z{k:02d}', part):
+        part = f'{local}.{k:03d}'
+        if not os.path.exists(part) and not download(f'{base}.{k:03d}', part):
             break
         k += 1
-    return local
+    if k == 1:
+        sys.exit(f'not found: {base} (nor {base}.001)')
+    download(base + '.sha256', local + '.sha256')
+    return local + '.001'
 
 
 def sha256(path):
@@ -82,8 +87,11 @@ def main():
         if not shutil.which(tool):
             sys.exit(f'{tool} not found (sudo apt install zip unzip)')
     zp = fetch(a.dataset) if a.dataset.startswith(('http://', 'https://')) else os.path.abspath(a.dataset)
-    if not zp.endswith('.zip') or not os.path.exists(zp):
-        sys.exit(f'{zp}: expected an existing <name>.zip')
+    if zp.endswith('.001'):
+        zp = zp[:-4]                                                  # <name>.zip, from its parts
+    parts = sorted(glob.glob(zp + '.[0-9][0-9][0-9]'))
+    if not zp.endswith('.zip') or not (os.path.exists(zp) or parts):
+        sys.exit(f'{zp}: expected an existing <name>.zip or <name>.zip.001, .002, ...')
     name = os.path.basename(zp)[:-4]
     out = os.path.join(a.dest, name)
     if os.path.exists(out):
@@ -91,13 +99,22 @@ def main():
             sys.exit(f'{out} exists (--force replaces it)')
         shutil.rmtree(out)
     os.makedirs(a.dest, exist_ok=True)
-    parts = sorted(glob.glob(zp[:-4] + '.z[0-9][0-9]'))
     src = zp
     joined = None
-    if parts:
-        print(f'joining {len(parts) + 1} parts ...', flush=True)
+    if not os.path.exists(zp):
+        print(f'joining {len(parts)} parts ...', flush=True)
         joined = os.path.join(a.dest, f'_{name}_joined.zip')
-        subprocess.run(['zip', '-q', '-s', '0', zp, '--out', joined], check=True)
+        with open(joined, 'wb') as out_fh:
+            for q in parts:
+                with open(q, 'rb') as fh:
+                    shutil.copyfileobj(fh, out_fh, 1 << 20)
+        sums = zp + '.sha256'
+        if os.path.exists(sums):
+            want = open(sums).read().split()[0]
+            if sha256(joined) != want:
+                os.remove(joined)
+                sys.exit(f'joined archive does not match {os.path.basename(sums)}: a part is missing or corrupt')
+            print('joined archive checksum OK')
         src = joined
     print(f'unpacking into {os.path.relpath(out, ROOT)} ...', flush=True)
     subprocess.run(['unzip', '-q', src, '-d', a.dest], check=True)

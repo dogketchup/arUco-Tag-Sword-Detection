@@ -4,7 +4,7 @@
     python analysis/package_dataset.py                          # every COMPLETE capture (all prompts done)
     python analysis/package_dataset.py --video raw              # original MJPEG raw.avi (large, bit-exact)
     python analysis/package_dataset.py --video none             # labels + features + stills only (small)
-    python analysis/package_dataset.py --split-mb 95            # split zip in <= 95 MB parts (git / LFS-free)
+    python analysis/package_dataset.py --split-mb 95            # <name>.zip.001, .002 ... of <= 95 MB (git / LFS-free)
     make dataset [DATASET_VIDEO=h264|raw|none] [DATASET_SPLIT_MB=95]
 
 Per capture (data/svm/guards_<time>.csv / .json and its recording, see capture/svm_guards.py):
@@ -156,7 +156,8 @@ def main():
     ap.add_argument('--video', choices=['h264', 'raw', 'none'], default='h264')
     ap.add_argument('--crf', type=int, default=16, help='x264 quality for --video h264 (lower = better, bigger)')
     ap.add_argument('--no-preview', action='store_true', help='skip the annotated preview video')
-    ap.add_argument('--split-mb', type=int, default=0, help='split the zip into parts of this many MB (zip -s)')
+    ap.add_argument('--split-mb', type=int, default=0,
+                    help='cut the zip into <name>.zip.001, .002, ... of this many MB (+ <name>.zip.sha256)')
     ap.add_argument('--name', default=None, help='dataset name (default shinai_guards_<date>)')
     ap.add_argument('--out', default=OUT)
     ap.add_argument('--keep-staging', action='store_true')
@@ -256,11 +257,29 @@ def main():
     zp = os.path.join(a.out, name + '.zip')
     for old in glob.glob(os.path.join(a.out, name + '.z*')):
         os.remove(old)
-    cmd = ['zip', '-r', '-q', '-n', '.mp4:.avi:.jpg:.png'] + (['-s', f'{a.split_mb}m'] if a.split_mb else []) + \
-          [os.path.basename(zp), name]
-    subprocess.run(cmd, cwd=a.out, check=True)
+    subprocess.run(['zip', '-r', '-q', '-n', '.mp4:.avi:.jpg:.png', os.path.basename(zp), name], cwd=a.out,
+                   check=True)
     if not a.keep_staging:
         shutil.rmtree(stage)
+    if a.split_mb:
+        # Plain byte chunks of the finished zip (<name>.zip.001, .002, ...) + a checksum file, joined again by
+        # concatenation. (zip -s split archives were tried first: zip -s 0 rejoined them CORRUPTED - bad CRC,
+        # "overlapped components" - with these large stored videos.)
+        whole = sha256(zp)
+        chunk, k, sums = a.split_mb * 1_000_000, 0, []
+        with open(zp, 'rb') as fh:
+            while True:
+                b = fh.read(chunk)
+                if not b:
+                    break
+                k += 1
+                pp = f'{zp}.{k:03d}'
+                with open(pp, 'wb') as po:
+                    po.write(b)
+                sums.append(f'{hashlib.sha256(b).hexdigest()}  {os.path.basename(pp)}')
+        with open(zp + '.sha256', 'w') as fh:
+            fh.write('\n'.join([f'{whole}  {os.path.basename(zp)}'] + sums) + '\n')
+        os.remove(zp)
     parts = sorted(glob.glob(os.path.join(a.out, name + '.z*')))
     print(f'\n{len(caps)} captures, {len(manifest["files"])} files, {total / 1e6:.0f} MB staged')
     for q in parts:
@@ -272,7 +291,8 @@ def main():
         print('GitHub: attach to a release (assets up to 2 GB); in a repository files must be < 100 MB '
               '(--split-mb 95, or Git LFS)')
     if a.split_mb:
-        print(f'split archive: download every part, then  zip -s 0 {name}.zip --out full.zip && unzip full.zip')
+        print(f'split: upload every {name}.zip.NNN + {name}.zip.sha256. Rejoin: make setup-dataset '
+              f'DATASET={name}.zip.001  (or: cat {name}.zip.0* > {name}.zip && sha256sum -c {name}.zip.sha256)')
     print('The videos show the people and rooms filmed: check everyone agrees before publishing.')
 
 

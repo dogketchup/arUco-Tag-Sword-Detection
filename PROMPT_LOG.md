@@ -1992,3 +1992,11 @@ Mid-turn:
 > commit and push
 
 **Summary:** committed the above and pushed `shinai-pipeline`.
+
+**Prompt 82/83 follow-up (split archive bug):**
+- The `make dataset DATASET_SPLIT_MB=95` build gave 13 parts (`.z01`–`.z12` x 100 MB + `.zip` 26 MB). The setup-dataset round trip FAILED: Info-ZIP `zip -s 0` rejoined them corrupted (406 MB out of 1.23 GB; "bad CRC", "overlapped components").
+- Replaced zip's split format:
+  - `--split-mb` now builds the normal zip and cuts it into byte chunks `<name>.zip.001, .002 ...` plus `<name>.zip.sha256` (whole + per part);
+  - setup_dataset joins by concatenation, checks the sha256, fetches `.001...` and `.sha256` from a URL, and accepts `<name>.zip.001` as input.
+- Round trip tested (video-free dataset, 5 MB parts): 5 parts joined, checksum OK, 67 files verified, session_dir rewritten. A corrupted part is detected.
+- Full split rebuild started.

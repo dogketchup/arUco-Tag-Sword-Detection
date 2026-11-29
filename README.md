@@ -162,7 +162,7 @@ zip up to 2 GB can be a release asset). The videos show the people and rooms fil
 **Use a downloaded dataset:**
 
 ```bash
-make setup-dataset DATASET=shinai_guards_20261129.zip          # or the .zip of a split set (.z01 ... next to it)
+make setup-dataset DATASET=shinai_guards_20261129.zip          # or <name>.zip.001 of a split set (.002 ... next to it)
 make setup-dataset DATASET=https://github.com/<owner>/<repo>/releases/download/<tag>/shinai_guards_20261129.zip
 make train-svm SVM_CSV="data/datasets/shinai_guards_20261129/captures/*/labels_retracked.csv"
 ```
