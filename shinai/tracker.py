@@ -256,7 +256,9 @@ class Tracker:
                 if self.blur and rk.ok and t - max(tr.t_base, tr.t_tip) <= LINE_MAX_AGE:
                     self._blur_update(tr, d1, d2, t, measured=bool(pb or pt))
                 tex_used = 0
-                if self.texture and rk.ok and t - max(tr.t_base, tr.t_tip) <= TEX_MAX_AGE:
+                # gap filler only: in a frame where a cube DID decode, a 40 px texture bearing on the other cube just
+                # adds noise (benchmark 3906ff2: jumps 0.53 -> 1.00 / 100 frames with texture on every frame)
+                if self.texture and rk.ok and not (pb or pt) and t - max(tr.t_base, tr.t_tip) <= TEX_MAX_AGE:
                     tex_used = self._texture_update(tr, f1, f2, t, base=not pb, tip=not pt)
                 rk.predict(t)
                 st = rk.state(t)
