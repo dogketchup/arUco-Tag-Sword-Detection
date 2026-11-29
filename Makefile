@@ -116,7 +116,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: capture-svm capture-svm-fpv train-svm svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: capture-svm capture-svm-fpv train-svm svm-snapshots svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -247,7 +247,7 @@ svm-intro:
 	@echo "      If the sword drops out, keep holding: missing frames pause the timer, only real movement resets it."
 	@echo "   The big see-through prompt window names each guard (and says it out loud); labels are automatic."
 	@echo "   Keys there: SPACE skip  R redo  B back  F fullscreen  +/- opacity  Q save.   Stop everything: make down"
-	@echo "   Then: make train-svm"
+	@echo "   Then: make down, make svm-snapshots (pictures of each hold), make train-svm"
 	@echo "  ============================================================================="
 	@echo ""
 
@@ -258,6 +258,9 @@ capture-svm:     ## SVM TRAINING capture, camera FACING you (opponent view): gua
 capture-svm-fpv: ## SVM TRAINING capture, first-person camera ON you (FPV1=..., fpv view): same prompts and labels
 	@$(MAKE) --no-print-directory svm-intro VIEW_NAME="fpv view: the camera is worn by you (FPV1=$(FPV1))"
 	$(MAKE) fpv SVM=1 RECORD_DIR=recordings/svm_guards_fpv_$$(date +%Y%m%d_%H%M%S)
+
+svm-snapshots:   ## pictures of the captured poses: one still per hold + contact sheet (latest capture, or CSV=...)
+	$(PY) analysis/svm_snapshots.py $(CSV)
 
 train-svm:       ## train the guard/cut SVM on every data/svm/guards_*.csv (fpv + opponent together, cross-view check)
 	$(PY) analysis/train_guard_svm.py

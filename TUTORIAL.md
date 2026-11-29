@@ -500,11 +500,30 @@ trainer drops those rows unless `--orientation-only`.
   and the `f_*` features.
 - `.json`: purpose `svm_training`, holds, velocity check, reference, views, tracker flags.
 
+**Pictures: `make svm-snapshots`** (after `make down`): one still per hold from the session video,
+`data/svm/guards_<time>_frames/<guard>_rep<k>.jpg` plus `contact_sheet.jpg` (rows = guards, columns = reps). Each is
+captioned with the cube seen, the sanity rule and the pose plausibility.
+
+**Plausibility (`shinai/guard_features.py plausible`).** With the blade pointing at the camera (Langort, Pflug,
+Ochs) often only the TIP cube is seen, and the hilt is extrapolated along that one cube's orientation. A small cube
+seen by one eye has a two-fold orientation ambiguity: the mirrored solution draws the same 2D line but puts the hilt in
+front of you, next to the lens.
+- Rule: the hilt may not be more than 35 cm in front of the Langort hilt, nor more than 1.1 m from it.
+- The prompt window warns live ("mirrored pose: turn so the hilt cube shows"), and the trainer drops such frames
+  (`--keep-implausible` keeps them).
+- First real capture (2026-11-29, living room, ~1 m, kneeling): Langort, Vom Tag, Alber and Pflug right were all
+  plausible. Ochs right/left and Pflug left were ~60% mirrored.
+- Trained by rep (train on two reps, test on the third): 0.75 overall. Vom Tag 1.00, Langort 0.96, Pflug right 0.91,
+  Alber 0.68. Ochs 0.00 and Pflug left 0.33: their hilt positions are unreliable.
+- For those guards, turn ~30–45° so the hilt cube faces the camera, or capture them first-person
+  (`make capture-svm-fpv`, where the hilt cube is close and large). Recapture just them with
+  `make capture-svm SVM_GUARDS=langort,ochs_right,ochs_left,pflug_left` (Langort first, for the reference).
+
 **Training: `analysis/train_guard_svm.py`.**
 - Features: pose only (blade and spine directions, hilt and tip relative to the Langort hilt). `--velocity` adds the
   speeds for cuts later.
 - Model: StandardScaler + RBF SVC (balanced).
-- C and gamma are picked by cross-validation grouped by session.
+- C and gamma are picked by cross-validation grouped by session (one session: grouped by rep).
 - Guards only by default. `--with-none` adds a `none` class (moving between guards, ≥ 0.5 m/s), which needs
   `--velocity` to be separable.
 - It reports cross-validation by session and the **cross-view** score: train on fpv, test on opponent, and back.

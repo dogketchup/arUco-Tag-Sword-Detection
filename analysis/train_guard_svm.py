@@ -32,7 +32,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from shinai.guard_features import SVM_FEATURES, VELOCITY_FEATURES  # noqa: E402
+from shinai.guard_features import SVM_FEATURES, VELOCITY_FEATURES, plausible_row  # noqa: E402
 
 POSITION = {'hilt_x', 'hilt_y', 'hilt_z', 'tip_x', 'tip_y', 'tip_z'}
 NONE_MIN_SPEED = 0.5    # m/s: transition rows at least this fast become the 'none' class
@@ -42,7 +42,7 @@ class Rows(dict):
     """Column arrays (str) of the selected rows."""
 
 
-def load(paths, orientation_only, with_none, with_velocity=False):
+def load(paths, orientation_only, with_none, with_velocity=False, keep_implausible=False):
     import csv
     rows, used = [], []
     for p in paths:
@@ -66,6 +66,13 @@ def load(paths, orientation_only, with_none, with_velocity=False):
             x['label'] = 'none'
     if not with_none:
         rows = [x for x in rows if x['label'] != 'none']
+    if not keep_implausible:                    # mirrored single-cube poses (hilt in front of the fencer)
+        bad = [x for x in rows if not plausible_row(x)[0]]
+        if bad:
+            from collections import Counter
+            print(f'dropped {len(bad)} implausible poses (--keep-implausible keeps them): '
+                  + ', '.join(f'{k} {v}' for k, v in sorted(Counter(x["label"] for x in bad).items())))
+        rows = [x for x in rows if plausible_row(x)[0]]
     if not orientation_only:
         n0 = len(rows)
         rows = [x for x in rows if x['ref_source'] == 'langort']
@@ -76,7 +83,7 @@ def load(paths, orientation_only, with_none, with_velocity=False):
     if not rows:
         sys.exit('no rows left to train on')
     X = np.array([[float(x['f_' + k]) for k in feats] for x in rows])
-    d = Rows({c: np.array([x[c] for x in rows]) for c in ('label', 'view', 'session')})
+    d = Rows({c: np.array([x[c] for x in rows]) for c in ('label', 'view', 'session', 'rep')})
     return d, X, d['label'], feats
 
 
@@ -88,12 +95,11 @@ def table(d):
     return '\n'.join(out)
 
 
-def model(C, gamma, probability=True):
+def model(C, gamma):
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
     from sklearn.svm import SVC
-    return make_pipeline(StandardScaler(), SVC(C=C, gamma=gamma, kernel='rbf', class_weight='balanced',
-                                               probability=probability))
+    return make_pipeline(StandardScaler(), SVC(C=C, gamma=gamma, kernel='rbf', class_weight='balanced'))
 
 
 def score(y, p, labels):
@@ -119,13 +125,15 @@ def main():
     ap.add_argument('--orientation-only', action='store_true', help='no position features (no reference needed)')
     ap.add_argument('--with-none', action='store_true',
                     help="also train a 'none' class (moving between guards; needs --velocity to be separable)")
+    ap.add_argument('--keep-implausible', action='store_true',
+                    help='keep poses that fail the plausibility check (shinai/guard_features.py plausible)')
     ap.add_argument('--velocity', action='store_true', help='add the velocity features (for cuts; off for guards)')
     ap.add_argument('--C', default='search', help="SVM C, or 'search' (picked by grouped cross-validation)")
     ap.add_argument('--gamma', default='search', help="RBF gamma (number, 'scale'), or 'search'")
     ap.add_argument('--out', default=os.path.join(ROOT, 'data', 'svm', 'models'))
     a = ap.parse_args()
     paths = a.csv or sorted(glob.glob(os.path.join(ROOT, 'data', 'svm', 'guards_*.csv')))
-    d, X, y, feats = load(paths, a.orientation_only, a.with_none, a.velocity)
+    d, X, y, feats = load(paths, a.orientation_only, a.with_none, a.velocity, a.keep_implausible)
     labels = sorted(set(y))
     print(f'{len(y)} rows from {len(set(d["session"]))} session(s); features: {", ".join(feats)}')
     print(table(d), '\n')
@@ -134,14 +142,16 @@ def main():
     # ---- C and gamma: grouped CV search (one hold's frames are near-identical, so groups = sessions when there
     # are several; small gamma = smooth boundaries, which generalise across reps and views)
     from sklearn.model_selection import GridSearchCV, GroupKFold, StratifiedKFold
-    groups0 = d['session']
+    # groups: sessions; with one session, its reps (train on some reps, test on another: frames within one hold are
+    # near-identical, so a random split would be far too optimistic)
+    groups0 = d['session'] if len(set(d['session'])) >= 2 else np.char.add('rep', d['rep'])
     grid_cv = (GroupKFold(n_splits=min(5, len(set(groups0)))) if len(set(groups0)) >= 2
                else StratifiedKFold(5, shuffle=True, random_state=0))
     grid = {'svc__C': [1.0, 10.0, 100.0] if a.C == 'search' else [float(a.C)],
             'svc__gamma': ([0.002, 0.005, 0.01, 0.02, 0.05, 'scale'] if a.gamma == 'search' else
                            [a.gamma if a.gamma in ('scale', 'auto') else float(a.gamma)])}
     if len(grid['svc__C']) * len(grid['svc__gamma']) > 1:
-        gs = GridSearchCV(model(1.0, 'scale', probability=False), grid, cv=grid_cv, n_jobs=-1)
+        gs = GridSearchCV(model(1.0, 'scale'), grid, cv=grid_cv, n_jobs=-1)
         gs.fit(X, y, groups=groups0 if len(set(groups0)) >= 2 else None)
         C, gamma = gs.best_params_['svc__C'], gs.best_params_['svc__gamma']
         print(f'picked C={C}, gamma={gamma} (grouped CV {gs.best_score_:.3f})')
@@ -156,9 +166,10 @@ def main():
 
     # ---- by-session cross-validation
     from sklearn.model_selection import cross_val_predict
-    groups = d['session']
+    groups = groups0
     if len(set(groups)) >= 2:
-        cv, how = GroupKFold(n_splits=min(5, len(set(groups)))), 'by session (GroupKFold)'
+        cv = GroupKFold(n_splits=min(5, len(set(groups))))
+        how = 'by session (GroupKFold)' if len(set(d['session'])) >= 2 else 'by rep within the session (GroupKFold)'
         p = cross_val_predict(model(a.C, a.gamma), X, y, cv=cv, groups=groups)
     else:
         cv, how = StratifiedKFold(5, shuffle=True, random_state=0), 'random 5-fold - ONE session only: optimistic'

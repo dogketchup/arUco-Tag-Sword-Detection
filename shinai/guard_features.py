@@ -145,3 +145,29 @@ class FencerFrame:
         sn = sn / np.linalg.norm(sn) if np.linalg.norm(sn) > 1e-6 else up
         f.update(spn_x=sn[0], spn_y=sn[1], spn_z=sn[2])
         return view, src, f
+
+
+# ---- physical plausibility (catches mirrored single-cube poses)
+# Langort is already arms-extended, so the hands (hilt) can't be much further forward than its reference hilt, and
+# can't be further than arm's reach from it. A single small cube seen by one eye has a two-fold orientation
+# ambiguity; when only the TIP cube is seen (blade pointing at the camera: Langort, Pflug, Ochs) the hilt is
+# extrapolated along that orientation, and the mirrored solution puts it in front of the fencer, next to the lens.
+MAX_HILT_FORWARD = 0.35     # m in front of the Langort hilt
+MAX_HILT_REACH = 1.10       # m from the Langort hilt (Vom Tag above / behind the head is ~0.8 m)
+
+
+def plausible(f, ref_source):
+    """(ok, reason) for fencer-frame features f. Without a Langort reference nothing can be checked (ok)."""
+    if ref_source != 'langort':
+        return True, ''
+    hilt = np.array([f['hilt_x'], f['hilt_y'], f['hilt_z']], float)
+    if hilt[1] > MAX_HILT_FORWARD:
+        return False, f'hilt {100 * hilt[1]:.0f} cm in front of Langort'
+    if np.linalg.norm(hilt) > MAX_HILT_REACH:
+        return False, f'hilt {100 * np.linalg.norm(hilt):.0f} cm from Langort'
+    return True, ''
+
+
+def plausible_row(row):
+    """plausible() for a capture CSV row (f_* columns, strings)."""
+    return plausible({k: float(row['f_' + k]) for k in ('hilt_x', 'hilt_y', 'hilt_z')}, row.get('ref_source'))

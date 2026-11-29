@@ -1798,3 +1798,26 @@ Mid-turn:
 - Tests: new `test_sparse_detections_still_hold`; the trainer test is guards only and checks the features are pose only. 10 svm tests pass.
 - `synth_guards.session` gained `depth_noise` / `angle_noise_deg`. With 7–15 cm depth jitter and 4–8° wobble (opponent view, 3 sessions), guard CV was 1.000 / 1.000 / 0.999.
 - Docs updated: TUTORIAL 5e, docstrings.
+
+## Prompt 71 — 2026-11-29
+> just captured check data looks fine, and are pictures of the poses stored as well?
+
+**Summary of what was done:**
+- Checked `data/svm/guards_20261129_011824` (recording `recordings/svm_guards_20261129_011821`).
+  - All 8 guards x 3 holds completed in 318 s; opponent view; Langort reference set (fencer ~1 m from the camera, kneeling).
+  - 223 measured labelled frames (21–37 per guard).
+- Problem found: in Langort, Pflug and Ochs only the TIP cube is visible. The hilt is extrapolated from that cube's mono orientation, and the mirrored solution of the two-fold ambiguity puts it in front of the fencer, next to the lens. Ochs and Pflug left were ~60% mirrored.
+- Pictures: the session video was already recorded; there were no per-pose stills. New `analysis/svm_snapshots.py` / `make svm-snapshots`:
+  - one still per hold (middle measured frame) from combined.avi (or `--raw`), plus `contact_sheet.jpg`, in `data/svm/guards_<time>_frames/`;
+  - captions: cube seen, rule, plausibility.
+  - Extracted 24 stills for this capture. ochs_right rep 2 shows a correct 2D line but a mirrored depth.
+- New `plausible()` / `plausible_row()` in `shinai/guard_features.py`: hilt no more than 35 cm in front of the Langort hilt, and no more than 1.1 m from it (0.8 m was too tight for Vom Tag).
+  - This capture: 172/223 plausible; Ochs R 11/28, Ochs L 11/31, Pflug L 9/22, one 3 m Vom Tag glitch.
+  - The capture window warns live; the summary gets `implausible_rows`; the trainer drops them (`--keep-implausible`).
+- Trainer changes:
+  - single session -> grouped by rep;
+  - `SVC(probability=...)` removed (deprecated in sklearn 1.9, flooded warnings).
+- First real model: CV by rep 0.755 — Vom Tag L/R 1.00, Langort 0.96, Pflug R 0.91, Alber 0.68, Pflug L 0.33, Ochs L/R 0.00 (read as Alber / Pflug R).
+- Advice: turn ~30–45° so the hilt cube faces the camera for Ochs and Pflug, or use FPV capture; recapture only those with `SVM_GUARDS=langort,ochs_right,ochs_left,pflug_left`.
+- Possible tracker fix offered: block re-anchoring to implausible mirrored poses.
+- TUTORIAL 5e updated; 10 svm tests pass.

@@ -48,7 +48,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from shinai.guard_features import FEATURES, FencerFrame  # noqa: E402
+from shinai.guard_features import FEATURES, FencerFrame, plausible  # noqa: E402
 from shinai.stream import CSV_FIELDS, UdpReceiver, to_row  # noqa: E402
 
 # id: (display name, English, how to stand, (elev_min, elev_max) of the blade in degrees, must point forward)
@@ -280,6 +280,7 @@ class GuardCapture:
         self.counts = {g: 0 for g in guards}           # labelled rows per guard
         self.holds = {g: 0 for g in guards}            # completed holds per guard
         self.rule_misses = {g: 0 for g in guards}
+        self.implausible = {g: 0 for g in guards}    # held frames whose pose fails the plausibility check
         self.rest_speeds = []                          # tip speed while held still (velocity sanity at rest)
         self.seen = {}                                 # sword -> last measured time (auto sword choice)
         self.last = None                               # last message of the chosen sword
@@ -508,6 +509,8 @@ class GuardCapture:
                 self.counts[g] += 1
                 self.rest_speeds.append(tip_s)
                 self.hold_hilts.append(np.asarray(m['p1'], float))
+                if not plausible(f, src)[0]:
+                    self.implausible[g] += 1
                 if not ok:
                     self.rule_misses[g] += 1
                 if self.hold_t >= self.hold and self.hold_n >= HOLD_MIN_MEAS:
@@ -542,6 +545,7 @@ class GuardCapture:
     def summary(self):
         rs = np.array(self.rest_speeds) if self.rest_speeds else None
         return {'holds': self.holds, 'labelled_rows': self.counts, 'rule_misses': self.rule_misses,
+                'implausible_rows': self.implausible,
                 'views': self.views, 'reference': self.reference,
                 'velocity_check': self.check_result or self.check.result(),
                 'tip_speed_at_rest_mps': None if rs is None else
@@ -625,8 +629,13 @@ def render(cap, now, connected, W=1280, H=720):
         if not cut and cap.feats and cap.phase in ('settle', 'hold'):
             view, src, f = cap.feats
             why = rule_reason(g, f, src)
+            bad, reason = plausible(f, src)
+            if not bad:
+                why = (f'{reason}: mirrored pose (only the tip cube seen) - turn so the hilt cube shows'
+                       if 'front' in reason else reason)
             if why:
-                text(f'check: {why} - does not look like {name}', 0, 500, 0.9, (80, 160, 255), 2, center=True)
+                text(f'check: {why}' + ('' if 'mirrored' in why else f' - does not look like {name}'), 0, 500, 0.85,
+                     (80, 160, 255), 2, center=True)
     # checklist
     for k, g in enumerate(cap.guards):
         done = cap.holds[g]
