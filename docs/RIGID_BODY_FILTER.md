@@ -225,6 +225,53 @@ the chi-square limit for 6 numbers at p = 0.001. If that happens four times in a
 so the filter restarts from the measurement. If nothing has been measured for 0.25 s, the next measurement also
 restarts it.
 
+### 1.4b How confident is each measurement, and how confident is the prediction?
+
+The first version used one fixed number per pose type (stereo 3 mm, mono 12 mm) and process noise sized for the
+hardest cut. Real footage showed this was badly balanced. The **normalised innovation squared**
+`NIS = yᵀ S⁻¹ y` of a 3-number measurement should average about 3 (median 2.37) in a consistent filter. It was
+about **0.00**: the filter was so unsure of its own prediction that it accepted every detection almost blindly,
+good and bad alike. Two changes (`noise='adaptive'`, the default; `--fixed-noise` gives the old behaviour):
+
+**1. Each detection gets its own covariance, from how it was seen** (`Tracker._meas_noise`):
+
+```
+s_px  = max(0.5, reprojection rms of the cube fit) / sqrt(tags in the fit / 2)
+sideways  σ_lat = Z s_px / f                                  (a pixel at distance Z)
+depth     mono:   Z² s_px / (f · cube size)                   (from the cube's apparent size)
+          stereo: combined with  Z² s_px / (f · baseline)     (from disparity)
+R = σ_lat² I + (σ_depth² − σ_lat²) ℓ ℓᵀ                       (ℓ = line of sight: an ellipsoid)
+orientation σ_θ = s_px Z / (f · cube size)
+```
+
+So a close, sharp, multi-tag stereo cube gets a ~1 mm ball, and a far mono cube gets a long needle along the line of
+sight. The viewers draw exactly these ellipsoids.
+
+**2. Adaptive process noise.** `q_a`, `q_α` are now the **maximum** (a hard cut). A scale in [0.0005, 1] follows the
+innovations after each accepted cube measurement, using the larger of the position and orientation NIS:
+`scale ← scale · (NIS/2.37)^0.8` when it is above target (rise fast: a cut spinning up), `^0.15` below it (settle
+slowly). If a measurement fails the gate while the scale is low (a cut just started), the withheld process noise is
+put back, the scale goes to 1, and the update is retried once. That's the "maneuver" counter in `head.kf`, next to
+`q_scale`. (A symmetric `^0.3` with the low floor lagged a continuously accelerating synthetic cut: tip 9 → 29 mm.
+The asymmetric rule brings it back to 9.4 mm.)
+
+Measured on 800 frames each (`--rigid --shaft-lines`, tip second difference, median / p90):
+
+| source | fixed noise | adaptive (default) |
+|---|---|---|
+| iPhone 7608 (mono, close) | 4.6 / 20.0 mm, 78% tracked | **3.4 / 15.6 mm**, 79% |
+| iPhone 7606 (mono, close) | 7.8 / 42.9 mm | 6.8 / 47.6 mm |
+| session 171339 sword_1 (stereo) | 55.5 / 253 mm | 51.5 / 225 mm |
+| session 171339 sword_2 (far) | 67.2 / 554 mm | 70.3 / 455 mm |
+| session 165235 sword_1 | 31.6 / 286 mm | 39.1 / 265 mm |
+| session 165235 sword_2 | 33.6 / 113 mm | 32.5 / 102 mm |
+
+Mostly better, especially the spikes (p90), but not everywhere: medians got worse on session 165235 sword_1 and the
+p90 on iPhone 7606. The median NIS rose from about 0.00 to 0.07–0.08 on the iPhone clips and stays about 0.02–0.03
+on the live sessions. So the filter is still cautious: at 30 fps the velocity can't be pinned down better. On the
+sessions the remaining jumps come from track restarts and far-away orientation, not from the noise balance.
+`analysis/tune_noise.py` prints the NIS by detection type and distance for any footage.
+
 ### 1.5 Update with a shaft line (partial measurement)
 
 The shaft-line RANSAC (`shinai/lines.py`) finds the bamboo's centreline in an image. A line in an image is a
@@ -238,6 +285,53 @@ h = n · (p + R s e_z) + d = 0          H = [ nᵀ,  −nᵀ [R s e_z]× , 0, 0 
 This pins the sword **sideways** in that view. It says nothing about where the sword is along the line of sight,
 along the blade, or how much it has rolled. The rigid state keeps everything else consistent while the line holds
 the sideways part.
+
+### 1.5b Motion blur as a velocity measurement (`--blur`, `BLUR=1`)
+
+When the sword moves fast, the tags blur and stop decoding, but the blur itself measures the speed. During the
+exposure `t_exp`, a point moving across the image at `u` px/s smears into a streak `L = u · t_exp` px long. So:
+
+```
+speed across the line of sight = L / t_exp · Z / f          (m/s)
+```
+
+**Measuring L** (`shinai/lines.measure_blur`): brightness profiles are taken across the shaft at 9 points along it,
+on the shaft found by the line finder or, if a blurred shaft has no crisp edges, the predicted one. A band of
+width D (the bamboo, `2 f r / Z` px) smeared by a box of length L has two regimes:
+- **L < D:** the two edges become ramps. Each ramp's gradient is a box of width L, and its equivalent width
+  (Σ|g| / peak|g|) is `√(L² + w0²)`, where w0 ≈ 2.5 px is a sharp edge's own width.
+- **L > D:** the edges merge into one smeared band. Its area (contrast × D) is conserved while its peak drops by
+  D/L, so area / peak = **L exactly**.
+
+A straight-line fit `L(s) = a + b·s` along the blade separates the two ends. Different blur at the base and the
+tip means spin.
+
+**The measurement.** Only motion **across** the shaft blurs it, and in 3-D that direction is the normal `n` of the
+plane through the camera and the shaft. For the blade point `s` metres from the origin:
+
+```
+h = n · (v + ω × R s e_z)          H_v = nᵀ,  H_ω = −nᵀ [R s e_z]×          (one number per point, 2 points per eye)
+```
+
+Blur has no arrow on it, so the direction comes from the filter's prediction. If the blur says "fast" but the
+prediction is near zero, the measurement is skipped. A velocity update stops the coasting brake (the filter is
+still seeing motion), but it is not a position fix, so the sword can still be reported as lost.
+
+**Exposure.** Use `--exposure-ms` if known; for example, set it fixed on the USB camera with v4l2
+`exposure_time_absolute`. Otherwise it is **learnt**: on frames where a cube was measured and a blade point clearly
+moves (> 0.8 m/s), `t_exp = L Z / (f |predicted velocity|)`, and the median of the last 60 is used. This also
+absorbs any constant bias of the blur estimate. On iPhone clip IMG_7608 it learnt **26.4 ms**, plausible for indoor
+30 fps (1/30–1/40 s).
+
+**Tested** (`tests/test_blur.py`, frames that integrate the whole exposure):
+- blur length within 25% from 1 to 8 m/s (4.6 / 4.3 px at 1 m/s, 13.8 / 17.0 at 4 m/s, 33.5 / 34.1 at 8 m/s);
+- 0.3 s with no position: with blur the speed stays at 2.00 m/s, without it the coasting model brakes to 0.38;
+- in the tracker, 32 measurements read 0.77 of the true velocity along `n` (a scale that the learnt exposure
+  absorbs).
+
+**On real footage (IMG_7608) the effect is small so far:** 85 blur updates, but only 5 in frames with no cube.
+When the cubes are lost here, the prediction is usually already too far off to find the shaft. It matters most
+for stereo or fixed cameras with a known exposure, and for short dropouts in the middle of a cut.
 
 ### 1.6 Outputs
 

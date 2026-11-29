@@ -1249,3 +1249,95 @@ Mid-turn:
 > commit current changes and attempt to tweak confidences based on best detection
 
 **Summary of what was done:** see below.
+
+**Summary of what was done (Prompt 42):**
+
+**Commit**
+- Committed and pushed `9885470` (ghost from the filter's predict, update-step uncertainty visuals, Kalman readouts).
+
+**Confidence tuning**
+- Detection-based measurement noise (`Tracker._meas_noise`, default `noise='adaptive'`, `--fixed-noise` for the old table):
+  - per detection: distance, reprojection rms, tag count, stereo baseline and cube size;
+  - an anisotropic covariance stretched along the line of sight, plus an orientation sigma;
+  - `PointKF.update` and `RigidBodyKF.update_cube` accept a 3x3 R.
+- New `analysis/tune_noise.py`: a NIS-based consistency tuner per detection family and distance.
+  - First run: NIS ~0.00 for every family regardless of R. The prediction P dominated: Q was sized for a peak cut at every frame, so R tuning was meaningless.
+- Adaptive process noise in `RigidBodyKF`:
+  - q_scale in [0.0005, 1] follows NIS^0.3 toward chi2(3)'s median;
+  - a gate failure at low q puts the withheld Q back and retries (maneuver counter);
+  - `head.kf` now carries `q_scale` and `maneuvers`.
+  - At a 0.01 floor the diagnostic showed innovation 1.3 mm vs predicted 8 mm vs R 1.8 mm, so the floor was lowered to 0.0005.
+- That symmetric version lagged the synthetic fast swing (tip 9 → 29 mm). Final rule is asymmetric: rise ^0.8, fall ^0.15, using max(position, orientation NIS); swing back to 9.4 mm.
+- Final results (800 frames each, tip jitter median / p90, fixed → adaptive):
+  - iPhone 7608: 4.6 / 20.0 → 3.4 / 15.6 mm.
+  - iPhone 7606: 7.8 / 42.9 → 6.8 / 47.6 mm.
+  - session 171339 sword_1: 55.5 / 253 → 51.5 / 225 mm; sword_2: 67 / 554 → 70 / 455 mm.
+  - session 165235 sword_1: 31.6 / 286 → 39.1 / 265 mm; sword_2: 33.6 / 113 → 32.5 / 102 mm.
+  - Mostly better (especially p90), with two regressions. Median NIS 0.07–0.08 on the iPhone clips, ~0.02–0.03 on the sessions.
+- Cube measurements are drawn as line-of-sight ellipsoids.
+- Docs: `RIGID_BODY_FILTER.md` section 1.4b. 20 tests pass. Not committed yet.
+
+## (btw side question) — 2026-11-28, during Prompt 42
+> is there a way to use the porportionality of motion blur to estimate visual velocity of position is uncertain
+
+**Summary of the answer:**
+- Yes. Blur streak length = image velocity × exposure time, so v_img = L_px / t_exp, and the speed across the line of sight is v = v_img · Z / f.
+- Blur is strongest exactly when tags fail to decode, so it complements them. Sources: blur kernel of the cube square or tag edges (edge-profile width), the shaft's smeared width and direction, or spectral/cepstral blur estimation.
+- Limits:
+  - sign ambiguity (the Kalman prediction picks the direction);
+  - only the component across the line of sight;
+  - needs the exposure time (fix it on the USB camera with v4l2 `exposure_time_absolute`; iPhone footage varies);
+  - rolling shutter adds skew, which itself encodes velocity.
+- As a filter measurement: H on v at a point (base and tip separately give w via the lever arm); about 0.2 m/s per pixel at 2 m with 8 ms exposure.
+- Offered to implement it as a velocity update.
+
+## (btw side question) — 2026-11-28, during Prompt 43
+> (question not visible in the main conversation; reconstructed from the answer) Are the camera calibrations saved somewhere, and which ones exist?
+
+**Summary of the answer** (pasted back with "add btw"):
+- All in `calibration/`:
+  - `stereo.json` / `.yaml`: current USB stereo camera, 1600x1200 per eye, f ≈ 1070, baseline 59.9 mm, 0.62 px epipolar.
+  - `stereo_v2.json`: previous camera, f ≈ 871 (for old takes such as the turnaround); `stereo_v1.json`.
+  - `stereo_before_*`: automatic backups.
+  - `iphone15pro_landscape.json`: f ≈ 887, 1.43 px; `iphone15pro_portrait.json`: f ≈ 926, 1.35 px; both self-calibrated from the base cube.
+  - `world_v1_stale.json`: stale world lock.
+- Not saved yet: the /dev/video0 mono webcam (`make calibrate-fpv`), `fpv2.json`, a current `world.json`.
+- The iPhone profiles are only valid for the 1x lens at the same resolution and orientation.
+
+## Prompt 43 — 2026-11-28
+> yes implement
+
+Mid-turn:
+> yes implement but also have this as a field , I want to do a turn on and off filters and flags for benchmarking after this
+
+**Summary of what was done:**
+
+**Motion blur → velocity** (`--blur`, `BLUR=1`, needs `--rigid`)
+- `lines.measure_blur`: profiles across the shaft at 9 points, with two physics regimes.
+  - Edges apart: equivalent width of each edge gradient = sqrt(L² + w0²).
+  - Edges merged: band area / peak = L exactly.
+  - Uses the found shaft line, or the predicted one when blur hides the edges.
+- `RigidBodyKF.update_velocity`: h = n · (v + w × R s e_z), with the plane normal as the direction and the sign from the prediction (skipped if ambiguous). Velocity updates stop the coasting brake (`t_vel`) but are not position fixes.
+- Exposure: `--exposure-ms` / `EXPOSURE_MS`, or learnt from tracked frames (median of L Z / (f |v|)). IMG_7608 learnt 26.4 ms.
+- Display: a pink arrow plus a ±2σ band in both viewers and the renderer; legend updated.
+
+**Flags field for benchmarking**
+- `Tracker.flags()` goes into every message as `head.flags`: kalman, rigid, noise, contours, shaft_lines, blur, exposure_ms.
+- Toggles everywhere:
+  - CLI: `--blur`, `--exposure-ms`, `--fixed-noise`;
+  - Makefile: `BLUR`, `EXPOSURE_MS`, `NOISE` (shared `FLAG_ARGS`);
+  - web UI: rigid, adaptive confidences and blur checkboxes, plus a live flags line (`/api/options` accepts rigid, adaptive_noise, blur; `set_noise()`);
+  - `sword_analysis.py`: `--blur`, `--exposure-ms`, `--fixed-noise`.
+
+**Tests** (`tests/test_blur.py`, real integrated-exposure synthetic blur)
+- Blur length within 25% at 1, 4 and 8 m/s.
+- 0.3 s gap: 2.00 m/s with blur vs 0.38 without.
+- Tracker: 32 measurements at 0.77 of the truth.
+- 23 tests pass.
+- Along the way: fixed a broken `app.js` edit, and corrected two wrong test expectations (along-n vs vertical components, slanted shaft).
+
+**Real footage (IMG_7608)**
+- 88 blur measurements (85 used, 46 edge / 42 band regime, up to 76 px).
+- Tracking metrics essentially unchanged (only 5 cube-less frames used blur; the prediction is usually too far off by then). One cut peak 7.5 → 4.5 m/s.
+
+**Docs:** `RIGID_BODY_FILTER.md` section 1.5b; `TUTORIAL.md` switch table. Not committed yet.

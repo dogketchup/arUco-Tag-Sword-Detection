@@ -38,6 +38,9 @@ KALMAN     ?= 1
 CONTOURS   ?= 1
 LINES      ?= 0
 RIGID      ?= 0
+BLUR       ?= 0
+EXPOSURE_MS ?=
+NOISE      ?= adaptive
 CAL_PAIRS  ?= 25
 # FPV mode (make fpv): one mono camera per fencer, worn on the head/chest, each tracking its own sword
 FPV1       ?= mono:0
@@ -58,6 +61,14 @@ SWORD      ?= sword_1
 VIDEO      ?=
 CAL        ?= calibration/stereo.json
 WRITE      ?= 0
+BENCH_FRAMES ?= 900
+BENCH_JOBS ?= 10
+BENCH_CONFIGS ?= all
+BENCH_VIDEOS ?= all
+
+# filter flags shared by every tracker launch (BLUR needs RIGID=1)
+FLAG_ARGS := $(if $(filter 1,$(BLUR)),--blur,) $(if $(EXPOSURE_MS),--exposure-ms $(EXPOSURE_MS),) \
+             $(if $(filter fixed,$(NOISE)),--fixed-noise,)
 
 ifneq ($(REPLAY),)
   SRC_ARG := --source "video:$(REPLAY),sbs"
@@ -68,7 +79,7 @@ TRACK_CMD := $(PY) -m shinai track $(SRC_ARG) --udp $(UDP) --web $(WEB) --print 
              $(if $(filter 1,$(RELOCATE)),--relocate,) $(if $(filter 1,$(SHOW)),--show,) \
              $(if $(filter 1,$(RECORD)),--record,) $(if $(filter 1,$(UNDISTORT)),--undistort,) \
              $(if $(filter 0,$(KALMAN)),--no-kalman,) $(if $(filter 0,$(CONTOURS)),--no-contours,) \
-             $(if $(filter 1,$(LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(TRACK_ARGS)
+             $(if $(filter 1,$(LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(FLAG_ARGS) $(TRACK_ARGS)
 VIEW_CMD  := $(PY) viz/mujoco_viewer.py --port 5005
 BRIDGE_CMD := docker compose --profile ros2 run --rm --name shinai-ros2-bridge ros2-bridge \
               python3 -m shinai.ros2_bridge --port 5006 --my-sword $(MY_SWORD)
@@ -78,20 +89,20 @@ BRIDGE_CMD := docker compose --profile ros2 run --rm --name shinai-ros2-bridge r
 FPV_COMMON = --udp $(UDP) --world camera --print --size $(FPV_SIZE) \
              $(if $(filter 1,$(SHOW)),--show,) $(if $(filter 1,$(RECORD)),--record,) \
              $(if $(filter 0,$(KALMAN)),--no-kalman,) $(if $(filter 0,$(CONTOURS)),--no-contours,) \
-             $(if $(filter 1,$(FPV_LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(TRACK_ARGS)
+             $(if $(filter 1,$(FPV_LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(FLAG_ARGS) $(TRACK_ARGS)
 FPV1_CMD := $(PY) -m shinai track --source $(FPV1) --calib $(CALIB1) --web $(WEB) --place 0,0,$(FPV_HEIGHT),0 \
             $(if $(FPV2),--only $(SWORD1),) $(FPV_COMMON)
 FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB2) \
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON)
 
-.PHONY: measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 	@echo "  variables: SOURCE=$(SOURCE) SIZE=$(SIZE) WEB=$(WEB) UDP=$(UDP) ROS=$(ROS) MY_SWORD=$(MY_SWORD)"
 	@echo "             REPLAY=<video.avi> RELOCATE=$(RELOCATE) SHOW=$(SHOW) ATTACH=$(ATTACH) RECORD=$(RECORD) UNDISTORT=$(UNDISTORT) TRACK_ARGS='...'"
-	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) (rigid-body filter)"
+	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) BLUR=$(BLUR) EXPOSURE_MS=$(EXPOSURE_MS) NOISE=$(NOISE)"
 	@echo "  fpv:       FPV1=$(FPV1) CALIB1=$(CALIB1) SWORD1=$(SWORD1)   FPV2=$(FPV2) CALIB2=$(CALIB2) SWORD2=$(SWORD2)"
 	@echo "             FPV_SIZE=$(FPV_SIZE) FPV_GAP=$(FPV_GAP) m FPV_HEIGHT=$(FPV_HEIGHT) m FPV_LINES=$(FPV_LINES) WEB2=$(WEB2)"
 	@echo "             calibrate-fpv: CAM=$(CAM) OUT=$(OUT) SWORD1=$(SWORD1) CAL_SECS=$(CAL_SECS)"
@@ -166,6 +177,9 @@ calibrate-fpv:   ## self-calibrate an FPV camera from the sword's base cube (CAM
 	echo "turn it so 2-3 faces show, and move it into every corner of the picture."; \
 	ffmpeg -v error -f v4l2 -input_format mjpeg -video_size $(FPV_SIZE) -i /dev/video$(CAM) -t $(CAL_SECS) -c copy -y $$V && \
 	$(PY) calibration/calibrate_from_sword.py $$V --sword $(SWORD1) --out $(OUT)
+
+bench:           ## benchmark every recording x filter config -> benchmarks/BENCHMARK_<commit>.md (BENCH_FRAMES/JOBS/CONFIGS/VIDEOS)
+	$(PY) analysis/bench.py --frames $(BENCH_FRAMES) --jobs $(BENCH_JOBS) --configs $(BENCH_CONFIGS) --videos $(BENCH_VIDEOS)
 
 measure-sword:   ## base->tip cube distance + twist from video with BOTH cubes in view (SWORD=sword_1 VIDEO=... CAL=...; WRITE=1 saves)
 	$(PY) calibration/measure_sword.py $(VIDEO) --sword $(SWORD) --calib $(CAL) $(if $(filter 1,$(WRITE)),--write,)

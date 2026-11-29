@@ -50,14 +50,16 @@ class PointKF:
         self.t = t
 
     def update(self, z, t, r):
-        """Returns True if the measurement was used."""
+        """r: 1-sigma (m) or a 3x3 measurement covariance (e.g. stretched along the line of sight).
+        Returns True if the measurement was used."""
+        Rm = np.asarray(r, float) if np.ndim(r) == 2 else np.eye(3) * float(r) ** 2
         if self.x is None or (self.t_meas is not None and t - self.t_meas > self.max_coast):
-            self.reset(z, t, r)
+            self.reset(z, t, float(np.sqrt(np.trace(Rm) / 3)))
             return True
         self.predict(t)
         H = np.zeros((3, 6))
         H[:, :3] = np.eye(3)
-        S = H @ self.P @ H.T + np.eye(3) * r * r
+        S = H @ self.P @ H.T + Rm
         y = z - H @ self.x
         d2 = float(y @ np.linalg.solve(S, y))
         self.last_d2 = d2

@@ -320,7 +320,7 @@ class _MjOffscreen:
         legend = ['filter: yellow = 2-sigma of each end, green/red = base/tip velocity, magenta = spin',
                   'pale blue = ghost (filter prediction; faint bubbles = its 2-sigma, dots = predicted path)',
                   'measurements (2-sigma): cyan stereo tags, blue mono tags, orange box contours,',
-                  'green slab = shaft line, red = rejected by the gate (thin red whisker = orientation not used)']
+                  'green slab = shaft line, pink arrow + band = motion-blur velocity, red = rejected by the gate']
         for k, line in enumerate(legend):
             yy = img.shape[0] - 100 + 20 * k
             cv2.putText(img, line, (10, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3)
@@ -355,7 +355,7 @@ class _MjOffscreen:
                 c = (p1 + p2) / 2
                 self._line(scn, mj.mjtGeom.mjGEOM_ARROW, 0.012, c, c + w * 0.03, (0.85, 0.3, 1, 1))
         from shinai.vis_meas import shapes
-        T = {'sphere': mj.mjtGeom.mjGEOM_SPHERE, 'box': mj.mjtGeom.mjGEOM_BOX}
+        T = {'sphere': mj.mjtGeom.mjGEOM_SPHERE, 'box': mj.mjtGeom.mjGEOM_BOX, 'ellipsoid': mj.mjtGeom.mjGEOM_ELLIPSOID}
         for msg in getattr(self, '_msgs', []) or []:         # every measurement the update step was offered
             if 'head' not in msg:
                 continue

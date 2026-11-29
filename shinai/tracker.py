@@ -24,6 +24,23 @@ CONTOUR_MAX_AGE = 0.25                                              # s: outline
 ROT_SIGMA = {'stereo': np.radians(1.0), 'mono': np.radians(2.5), 'mono2': np.radians(2.5),   # cube orientation noise
              'stereo+contour': np.radians(1.5), 'mono+contour': np.radians(3.0), 'mono2+contour': np.radians(3.0),
              'contour': np.radians(6.0)}
+# Detection-based measurement noise (noise='adaptive'): each cube pose gets its own covariance from how it was seen.
+#   sideways  sigma_lat = k * Z * s_px / f                      (one pixel at distance Z)
+#   depth     mono:   Z^2 * s_px / (f * span)                   (depth from the cube's apparent size)
+#             stereo: 1/sig^2 = 1/(Z^2 s_px / (f B))^2 + 1/mono^2   (disparity over the baseline B, plus size)
+#   R = k^2 [ lat^2 I + (depth^2 - lat^2) l l^T ]               (an ellipsoid stretched along the line of sight l)
+#   orientation sigma_th = k_rot * s_px * Z / (f * span)
+# s_px = max(PX_FLOOR, reprojection rms of the fit) / sqrt(tags in the fit / 2) (more tags = better averaged).
+# k per family (stereo / mono / contour-assisted / contour-only) was tuned so that the normalised innovation squared
+# (NIS) of the cube positions averages ~3 (= chi-square(3): a consistent filter) on real footage - see
+# analysis/tune_noise.py and docs/RIGID_BODY_FILTER.md (1.4b).
+PX_FLOOR = 0.5
+SHAFT_RADIUS = 0.015                                                # m, bamboo shaft (for the blur profile width)
+BLUR_W0_PX = 2.5                                                    # px, a sharp edge's equivalent width
+BLUR_SIGMA_FLOOR = 0.15                                             # m/s, model error of a blur velocity
+NOISE_K = {'stereo': 1.0, 'mono': 1.0, 'contour+': 1.0, 'contour': 1.0}
+ROT_K = {'stereo': 1.0, 'mono': 1.0, 'contour+': 1.0, 'contour': 1.0}
+MIN_SIG_P = 0.001
 EXTRAP_SIGMA = 0.03                                                 # other end inferred through the 0.9 m shaft
 
 
@@ -102,7 +119,8 @@ class SwordTrack:
 
 class Tracker:
     def __init__(self, model, cal, world='camera', world_save=None, q=200.0, max_err_px=4.0, contours=True,
-                 undistort=None, undistort_detect=False, use_kalman=True, shaft_lines=False, rigid=False):
+                 undistort=None, undistort_detect=False, use_kalman=True, shaft_lines=False, rigid=False,
+                 noise='adaptive', blur=False, exposure_ms=None):
         """undistort=ALPHA straightens the lens distortion in what is SHOWN/RECORDED (draw()); detection stays on the
         raw images, which decodes more tags (measured on a real session: 1093 raw vs 846-906 straightened, edge tags
         129 vs 26-36) - the distortion is already modelled in the pose maths. undistort_detect=True also detects on
@@ -127,6 +145,15 @@ class Tracker:
         self.contours = contours                    # undecoded tag outlines (box contours) continue a track
         self.shaft_lines = shaft_lines              # RANSAC shaft-line matching continues a track sideways
         self.rigid = rigid                          # rigid-body filter (pose + twist) instead of two point filters
+        self.noise = noise                          # 'adaptive' (per-detection covariance) or 'fixed' (per-mode table)
+        for tr_ in self.tracks:                     # adaptive process noise goes with adaptive measurement noise
+            tr_.rkf.adaptive_q = noise == 'adaptive'
+        # motion blur -> velocity (rigid filter): blur length / exposure time. exposure_ms None = estimate it from
+        # frames where the tags track and the velocity is known (median of L Z / (f |v|))
+        self.blur = blur
+        self.exposure_ms = exposure_ms
+        self._exp_samples = []
+        self.exposure_est_ms = None
         self.last_lines = []                        # [(cam, 2x2 px endpoints)] for drawing
         self.frame = 0
         self._pool = ThreadPoolExecutor(1)          # detect eye 2 while eye 1 runs (OpenCV releases the GIL)
@@ -188,11 +215,15 @@ class Tracker:
                 for which, pr, T_sc, rot in (('base', pb, np.eye(4), True), ('tip', pt, s.T_base_tip, s.tip_mount_measured)):
                     if pr:      # tip orientation only once its mount was measured (calibration/measure_sword.py)
                         Tw = W.T @ pr.T
-                        ok = rk.update_cube(Tw, T_sc, t, MEAS_SIGMA[pr.mode], ROT_SIGMA[pr.mode], use_rot=rot)
-                        tr.meas.append(self._cube_meas(which, pr, Tw, ok, rk.last_rot_used))
+                        nz = self._meas_noise(pr, s.base_cube if which == 'base' else s.tip_cube)
+                        ok = rk.update_cube(Tw, T_sc, t, nz['sig_p'], nz['sig_th'], use_rot=rot, Rp=nz['R'])
+                        tr.meas.append(self._cube_meas(which, pr, Tw, ok, rk.last_rot_used, nz, rk.last_nis_p))
+                        tr.meas[-1]['nis_r'] = None if rk.last_nis_r is None else round(rk.last_nis_r, 2)
                 if (self.shaft_lines and not (pb and pt) and rk.ok
                         and t - max(tr.t_base, tr.t_tip) <= LINE_MAX_AGE):
                     line_used = self._shaft_line_update(tr, d1, d2, t)
+                if self.blur and rk.ok and t - max(tr.t_base, tr.t_tip) <= LINE_MAX_AGE:
+                    self._blur_update(tr, d1, d2, t, measured=bool(pb or pt))
                 rk.predict(t)
                 st = rk.state(t)
                 p1 = v1 = p2 = v2 = None
@@ -213,16 +244,18 @@ class Tracker:
                 m1 = m2 = None                                   # this frame's measured points (world), for Kalman-off
                 if pb:
                     m1 = W.apply(pb.T[:3, 3])
-                    ok = tr.kf1.update(m1, t, MEAS_SIGMA[pb.mode])
-                    tr.meas.append(self._cube_meas('base', pb, W.T @ pb.T, ok, False))
+                    nz = self._meas_noise(pb, s.base_cube)
+                    ok = tr.kf1.update(m1, t, nz['R'])
+                    tr.meas.append(self._cube_meas('base', pb, W.T @ pb.T, ok, False, nz, tr.kf1.last_d2))
                     spine = W.apply_dir(pb.T[:3, 1])
                     if not pt:
                         m2 = W.apply((pb.T @ s.T_base_tip)[:3, 3])
                         tr.kf2.update(m2, t, EXTRAP_SIGMA)
                 if pt:
                     m2 = W.apply(pt.T[:3, 3])
-                    ok = tr.kf2.update(m2, t, MEAS_SIGMA[pt.mode])
-                    tr.meas.append(self._cube_meas('tip', pt, W.T @ pt.T, ok, False))
+                    nz = self._meas_noise(pt, s.tip_cube)
+                    ok = tr.kf2.update(m2, t, nz['R'])
+                    tr.meas.append(self._cube_meas('tip', pt, W.T @ pt.T, ok, False, nz, tr.kf2.last_d2))
                     if not pb:
                         Tb = pt.T @ np.linalg.inv(s.T_base_tip)
                         m1 = W.apply(Tb[:3, 3])
@@ -271,6 +304,7 @@ class Tracker:
                             'filter': ('rigid' if self.rigid else 'points') if self.use_kalman else 'raw',
                             'kf': self._kf_terms(tr),
                             'ghost_age': None if ghost_age is None else round(ghost_age, 3),
+                            'flags': self.flags(),
                             'meas': tr.meas},
                    'p1': [round(float(v), 5) for v in (p1 if p1 is not None else z)],
                    'p2': [round(float(v), 5) for v in (p2 if p2 is not None else z)],
@@ -286,14 +320,127 @@ class Tracker:
         self._tprev = t
         return msgs
 
+    def flags(self):
+        """Every pose-source / filter switch, as sent in each message (head.flags) - for benchmarking."""
+        return {'kalman': self.use_kalman, 'rigid': self.rigid, 'noise': self.noise, 'contours': self.contours,
+                'shaft_lines': self.shaft_lines, 'blur': self.blur,
+                'exposure_ms': self.exposure_ms if self.exposure_ms else
+                (None if self.exposure_est_ms is None else round(self.exposure_est_ms, 2))}
+
+    def set_noise(self, noise):
+        self.noise = noise
+        for tr_ in self.tracks:
+            tr_.rkf.adaptive_q = noise == 'adaptive'
+
+    def _blur_update(self, tr, d1, d2, t, measured):
+        """Motion blur across the shaft -> sideways velocity of two blade points (rigid filter). The blur length L
+        (px) over the exposure is the image speed; times Z / f it is metres per second along the shaft-line plane's
+        normal. Direction (blur is symmetric) from the filter's prediction; skipped when that is ambiguous."""
+        from .lines import find_shaft_line, measure_blur
+        s, rk = tr.sword, tr.rkf
+        P1, _, P2, _, _ = rk.state(t)
+        Wi = np.linalg.inv(self.world.T)
+        a_c, b_c = Wi[:3, :3] @ P1 + Wi[:3, 3], Wi[:3, :3] @ P2 + Wi[:3, 3]
+        ax = b_c - a_c
+        Lw = float(np.linalg.norm(ax))
+        if Lw < 0.2:
+            return False
+        ax /= Lw
+        r0 = s.base_cube / 2 + 0.25 * (Lw - s.base_cube / 2 - s.tip_cube / 2)       # same trimmed shaft as the lines
+        r1 = Lw - s.tip_cube / 2 - 0.05 * Lw
+        q0, q1 = a_c + ax * r0, a_c + ax * r1                                       # camera-1 coordinates
+        used = False
+        eyes = [(0, d1, np.eye(4))] + ([(1, d2, self.cal.T21)] if self.cal.stereo and d2 is not None else [])
+        for cam, dets, Tc in eyes:
+            Q = (Tc[:3, :3] @ np.array([q0, q1]).T).T + Tc[:3, 3]
+            if np.any(Q[:, 2] < 0.1):
+                continue
+            K, D = self.cal.K[cam], self.cal.D[cam]
+            f = float(K[0, 0])
+            seg = cv2.projectPoints(Q, np.zeros(3), np.zeros(3), K, D)[0].reshape(-1, 2)
+            gray = getattr(dets, 'gray', None)
+            res = find_shaft_line(gray, seg, K, D)
+            # a heavily blurred shaft has no crisp edges for the line finder: then profile across the PREDICTED
+            # shaft, and take the direction from the predicted plane through the camera and both ends
+            draw = res['draw'] if res is not None else seg
+            plane = res['plane'] if res is not None else np.cross(Q[0], Q[1]) / np.linalg.norm(np.cross(Q[0], Q[1]))
+            bl = measure_blur(gray, draw, f * SHAFT_RADIUS / float(np.mean(Q[:, 2])), w0_px=BLUR_W0_PX)
+            if bl is None:
+                continue
+            A = np.c_[np.ones_like(bl['s']), bl['s']]
+            coef, *_ = np.linalg.lstsq(A, bl['L'], rcond=None)            # L(s) = a + b s: rigid-body rotation
+            sig_L = float(np.std(bl['L'] - A @ coef) / np.sqrt(len(bl['s'])) + 1.0)
+            n_w = (Tc @ Wi)[:3, :3].T @ plane                            # plane normal, world
+            for sf in (0.2, 0.8):
+                Lpx = float(max(coef[0] + coef[1] * sf, 0.0))
+                Z = float(Q[0, 2] + (Q[1, 2] - Q[0, 2]) * sf)
+                s_m = r0 + (r1 - r0) * sf
+                h_pred = rk.point_velocity(s_m, n_w)
+                # exposure: known, or learnt from frames where the cubes were measured and the point clearly moves
+                if measured and abs(h_pred) > 0.8 and Lpx > 3 and not self.exposure_ms:
+                    self._exp_samples = (self._exp_samples + [Lpx * Z / (f * abs(h_pred))])[-60:]
+                    if len(self._exp_samples) >= 8:
+                        self.exposure_est_ms = float(np.clip(np.median(self._exp_samples) * 1000, 0.5, 40))
+                exp_ms = self.exposure_ms or self.exposure_est_ms
+                if not exp_ms:
+                    continue
+                vmag = Lpx * Z / (f * exp_ms / 1000)
+                sig = sig_L * Z / (f * exp_ms / 1000) + BLUR_SIGMA_FLOOR
+                if vmag > 0.5 and abs(h_pred) < 0.3 * vmag:              # fast but the direction is unknown: skip
+                    continue
+                v_meas = vmag * (1.0 if h_pred >= 0 else -1.0)
+                ok = rk.update_velocity(n_w, s_m, v_meas, sig, t)
+                used |= ok
+                Pw = self.world.apply(q0 + (q1 - q0) * sf)
+                tr.meas.append({'k': 'blur', 'eye': cam, 'p': [round(float(v), 4) for v in Pw],
+                                'n': [round(float(v), 5) for v in n_w], 'v': round(v_meas, 3), 'sig': round(sig, 3),
+                                'L_px': round(Lpx, 1), 'exp_ms': round(exp_ms, 2), 'used': bool(ok),
+                                'regime': bl['regime'], 'line_found': res is not None})
+        return used
+
     @staticmethod
-    def _cube_meas(which, pr, Tw, used, rot_used):
-        """A cube-pose measurement for display: where it says the cube is (world), its 1-sigma, and whether the
-        filter used it (position) and its orientation."""
-        return {'k': 'cube', 'body': which, 'mode': pr.mode, 'p': [round(float(v), 4) for v in Tw[:3, 3]],
-                'z': [round(float(v), 4) for v in Tw[:3, 2]], 'sig_mm': round(MEAS_SIGMA[pr.mode] * 1000, 1),
-                'sig_rot_deg': round(float(np.degrees(ROT_SIGMA[pr.mode])), 2), 'used': bool(used),
-                'rot_used': bool(rot_used), 'n_tags': pr.n_tags, 'rms_px': round(pr.rms_px, 2)}
+    def _family(mode):
+        return 'contour' if mode == 'contour' else 'contour+' if 'contour' in mode else \
+            'stereo' if mode.startswith('stereo') else 'mono'
+
+    def _meas_noise(self, pr, span):
+        """Measurement covariance for one cube pose (see the NOISE_K comment). Returns dict with R (3x3, world),
+        sig_p (RMS 1-sigma), sig_th, and the parts for display: sig_lat, sig_depth, los (world line of sight)."""
+        fam = self._family(pr.mode)
+        Rw = self.world.T[:3, :3]
+        t = pr.T[:3, 3]
+        Z = float(np.linalg.norm(t))
+        los = Rw @ (t / max(Z, 1e-6))
+        if self.noise == 'fixed':
+            sp = MEAS_SIGMA[pr.mode]
+            return {'R': np.eye(3) * sp * sp, 'sig_p': sp, 'sig_th': ROT_SIGMA[pr.mode], 'sig_lat': sp, 'sig_depth': sp,
+                    'los': los, 'family': fam}
+        f = float(self.cal.K[0][0, 0])
+        spx = max(PX_FLOOR, float(pr.rms_px)) / np.sqrt(max(pr.n_tags, 1) / 2.0)
+        spx = max(spx, 0.25)
+        lat = Z * spx / f
+        dep = Z * Z * spx / (f * span)                                # depth from the cube's apparent size
+        if pr.mode.startswith('stereo') and self.cal.baseline > 0:
+            ds = Z * Z * spx / (f * self.cal.baseline)                # depth from disparity
+            dep = 1.0 / np.sqrt(1.0 / ds ** 2 + 1.0 / dep ** 2)
+        k = NOISE_K[fam]
+        lat, dep = max(k * lat, MIN_SIG_P), max(k * dep, MIN_SIG_P)
+        R = lat * lat * np.eye(3) + (dep * dep - lat * lat) * np.outer(los, los)
+        sth = float(np.clip(ROT_K[fam] * spx * Z / (f * span), np.radians(0.3), np.radians(20)))
+        return {'R': R, 'sig_p': float(np.sqrt(np.trace(R) / 3)), 'sig_th': sth, 'sig_lat': lat, 'sig_depth': dep,
+                'los': los, 'family': fam}
+
+    @staticmethod
+    def _cube_meas(which, pr, Tw, used, rot_used, nz, nis=None):
+        """A cube-pose measurement for display/tuning: where it says the cube is (world), its uncertainty (sideways,
+        along the line of sight), whether the filter used it (position) and its orientation, and its NIS."""
+        r = lambda v: [round(float(x), 4) for x in v]
+        return {'k': 'cube', 'body': which, 'mode': pr.mode, 'family': nz['family'], 'p': r(Tw[:3, 3]), 'z': r(Tw[:3, 2]),
+                'sig_mm': round(nz['sig_p'] * 1000, 1), 'sig_lat_mm': round(nz['sig_lat'] * 1000, 1),
+                'sig_depth_mm': round(nz['sig_depth'] * 1000, 1), 'los': r(nz['los']),
+                'sig_rot_deg': round(float(np.degrees(nz['sig_th'])), 2), 'used': bool(used),
+                'rot_used': bool(rot_used), 'n_tags': pr.n_tags, 'rms_px': round(pr.rms_px, 2),
+                'dist_m': round(float(np.linalg.norm(pr.T[:3, 3])), 3), 'nis': None if nis is None else round(nis, 2)}
 
     def _kf_terms(self, tr):
         """Filter internals for display/logging: 1-sigma of each end (mm), innovation (Mahalanobis d2 of the last
@@ -308,7 +455,8 @@ class Tracker:
             return {'sig1_mm': round(sg[0] * 1000, 1), 'sig2_mm': round(sg[1] * 1000, 1),
                     'sig_rot_deg': round(float(np.degrees(sg[2])), 2), 'w': [round(float(v), 3) for v in rk.w],
                     'sig_w': round(sg[3], 2), 'd2': None if rk.last_d2 is None else round(rk.last_d2, 2),
-                    'rot_rejects': rk.rot_rejects, 'reanchors': rk.reanchors}
+                    'rot_rejects': rk.rot_rejects, 'reanchors': rk.reanchors, 'q_scale': round(rk.q_scale, 3),
+                    'maneuvers': rk.maneuvers}
         s1, s2 = tr.kf1.sigma(), tr.kf2.sigma()
         d = [k.last_d2 for k in (tr.kf1, tr.kf2) if k.last_d2 is not None]
         return {'sig1_mm': None if s1 is None else round(s1 * 1000, 1), 'sig2_mm': None if s2 is None else round(s2 * 1000, 1),

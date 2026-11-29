@@ -68,7 +68,9 @@ class WebApp:
                 'csv': {'active': self.csv.active, 'path': self.csv.path, 'rows': self.csv.rows, 'label': self.csv.label},
                 'fps': round(self.tracker.fps, 1), 'world': self.tracker.world.name,
                 'options': {'kalman': self.tracker.use_kalman, 'contours': self.tracker.contours,
-                            'shaft_lines': self.tracker.shaft_lines},
+                            'shaft_lines': self.tracker.shaft_lines, 'rigid': self.tracker.rigid,
+                            'adaptive_noise': self.tracker.noise == 'adaptive', 'blur': self.tracker.blur},
+                'flags': self.tracker.flags(),
                 'world_locked': self.tracker.world.locked}
 
     # server --------------------------------------------------------------
@@ -149,6 +151,12 @@ class WebApp:
                             tr.contours = bool(body['contours'])
                         if 'shaft_lines' in body:
                             tr.shaft_lines = bool(body['shaft_lines'])
+                        if 'rigid' in body:
+                            tr.rigid = bool(body['rigid'])
+                        if 'adaptive_noise' in body:
+                            tr.set_noise('adaptive' if body['adaptive_noise'] else 'fixed')
+                        if 'blur' in body:
+                            tr.blur = bool(body['blur']) and tr.rigid
                     elif self.path == '/api/csv':
                         if act == 'start':
                             app.csv.start(body.get('label', ''))

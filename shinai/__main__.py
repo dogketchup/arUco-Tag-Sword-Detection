@@ -37,7 +37,8 @@ def cmd_track(a):
         print(f'[world] using saved {a.world_file} (pass --relocate to search the rig again)')
     tracker = Tracker(model, cal, world=world, world_save=a.world_file, q=a.q, max_err_px=a.max_err_px, contours=not a.no_contours,
                       undistort=a.undistort, undistort_detect=a.undistort_detect, use_kalman=not a.no_kalman,
-                      shaft_lines=a.shaft_lines, rigid=a.rigid)
+                      shaft_lines=a.shaft_lines, rigid=a.rigid, noise='fixed' if a.fixed_noise else 'adaptive',
+                      blur=a.blur, exposure_ms=a.exposure_ms)
     if a.place:                                 # FPV: put this (moving) camera's upright frame into a shared world
         x, y, z, yaw = (float(v) for v in a.place.split(','))
         c, sn = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
@@ -47,6 +48,9 @@ def cmd_track(a):
     only = set(a.only.split(',')) if a.only else None
     if only and not only <= {s.name for s in model.swords}:
         sys.exit(f'--only {a.only}: unknown sword (have {", ".join(s.name for s in model.swords)})')
+    if a.blur and not a.rigid:
+        sys.exit('--blur needs --rigid (it measures the spin of the whole sword)')
+    print('flags:', tracker.flags())
     print('pose sources: ArUco' + ((' + rigid-body Kalman (pose + twist)' if a.rigid else ' + Kalman fusion') if not a.no_kalman else ' (raw, NO Kalman)') +
           (' + box contours' if not a.no_contours else '') + (' + shaft-line RANSAC' if a.shaft_lines else ''))
     print(f'calibration: {cal.summary()}  |  swords: {", ".join(s.name for s in model.swords)}  |  '
@@ -188,6 +192,10 @@ def main(argv=None):
                    help='toggle OFF the Kalman fusion: raw per-frame ArUco poses, velocity by frame differencing')
     t.add_argument('--rigid', action='store_true', help='rigid-body Kalman filter: ONE filter for the whole sword '
                    '(position, orientation, velocity, angular velocity; length exact) instead of two point filters')
+    t.add_argument('--blur', action='store_true', help='motion blur across the shaft -> velocity measurement (needs --rigid)')
+    t.add_argument('--exposure-ms', type=float, help='camera exposure time for --blur (default: learnt from tracked frames)')
+    t.add_argument('--fixed-noise', action='store_true', help='per-mode fixed measurement noise instead of the '
+                   'detection-based covariance (distance, reprojection error, tag count, stereo/mono; along the line of sight)')
     t.add_argument('--shaft-lines', action='store_true',
                    help='toggle ON shaft/blade line matching (RANSAC around the predicted shaft) to continue tracks '
                         'sideways when the tags are blurred or too small (needs the Kalman filter)')

@@ -408,8 +408,9 @@ class Viewer:
                     if kind == 'capsule':
                         self._connector(mujoco.mjtGeom.mjGEOM_CAPSULE, size[0], size[1], size[2], rgba)
                     else:
-                        self._add(mujoco.mjtGeom.mjGEOM_SPHERE if kind == 'sphere' else mujoco.mjtGeom.mjGEOM_BOX,
-                                  size, pos, mat, rgba)
+                        typ = {'sphere': mujoco.mjtGeom.mjGEOM_SPHERE, 'box': mujoco.mjtGeom.mjGEOM_BOX,
+                               'ellipsoid': mujoco.mjtGeom.mjGEOM_ELLIPSOID}[kind]
+                        self._add(typ, size, pos, mat, rgba)
         for s in self.model.swords:
             m = self.latest.get(s.name)
             ib, it_ = self.mocap[s.name]

@@ -348,6 +348,19 @@ everything except `/shinai/tag_points`.
   bundle-adjusts over all tag corners. `WRITE=1` stores the result in `swords.json`.
 - sword_2 measured: **810.3 ± 2.4 mm**, with the tip cube **twisted −98°** relative to the base. sword_1 still needs a
   whole-sword take.
+- **Switches for benchmarking.** Every message carries `head.flags`, recording which of these were on:
+
+  | switch | CLI | Makefile | web UI |
+  |---|---|---|---|
+  | Kalman fusion | `--no-kalman` | `KALMAN=0` | yes |
+  | box contours | `--no-contours` | `CONTOURS=0` | yes |
+  | shaft lines | `--shaft-lines` | `LINES=1` | yes |
+  | rigid filter | `--rigid` | `RIGID=1` | yes |
+  | adaptive confidences | `--fixed-noise` (turns them off) | `NOISE=fixed` | yes |
+  | motion-blur velocity | `--blur [--exposure-ms 8]` | `BLUR=1 EXPOSURE_MS=8` | yes |
+
+  Motion blur needs the rigid filter. The analysis script takes the same flags:
+  `--rigid --blur --fixed-noise --shaft-lines --no-contours --no-kalman`.
 - The full math and the results are in [`docs/RIGID_BODY_FILTER.md`](docs/RIGID_BODY_FILTER.md).
 
 ## 5c. FPV mode: a mono camera on each fencer (`make fpv`)

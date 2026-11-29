@@ -94,21 +94,34 @@ def log_so3(R):
 
 
 class RigidBodyKF:
-    def __init__(self, T_sword_tip, q_a=200.0, q_al=500.0, max_coast=0.25, w_max=30.0, max_rot_jump_deg=35.0):
+    def __init__(self, T_sword_tip, q_a=200.0, q_al=500.0, max_coast=0.25, w_max=30.0, max_rot_jump_deg=35.0,
+                 adaptive_q=True, q_min_scale=0.0005):
         """T_sword_tip: 4x4 pose of the tip cube in the sword (= base cube) frame, metres. q_a: linear acceleration
         noise (m^2/s^3, like PointKF.q); q_al: angular acceleration noise (rad^2/s^3) - a cut spins the blade up to
         ~20 rad/s within ~0.1 s, i.e. ~200 rad/s^2."""
         self.T_tip = np.asarray(T_sword_tip, float)
         self.q_a, self.q_al = q_a, q_al
         self.max_coast = max_coast
+        # Adaptive process noise: q_a / q_al are the MAXIMUM (a hard cut). Most of the time the sword moves
+        # predictably, and a filter that always assumes a cut trusts every measurement blindly (measured NIS ~0).
+        # q_scale follows the innovations: NIS below chi2(3)'s median -> less process noise, above -> more; a
+        # measurement that fails the gate while q is turned down re-inflates to full q and is retried (a cut began).
+        self.adaptive_q = adaptive_q
+        self.q_min_scale = q_min_scale
+        self.q_scale = 1.0
+        self._dQ = None                       # Q withheld by the scale since the last update (for the maneuver retry)
+        self.maneuvers = 0
         self.w_max = w_max                    # rad/s: a kendo tip (0.8 m) tops out around 20-25 m/s -> ~30 rad/s
         self.max_rot_jump = np.radians(max_rot_jump_deg)   # bigger orientation jumps = a flipped mono pose
         self.rot_rejects = 0
         self.last_d2 = None                   # Mahalanobis distance of the last cube measurement
         self._rejected = []                   # recent rejected sword orientations (for re-anchoring)
         self.reanchors = 0
-        self.last_rot_used = False            # did the last cube update fuse its orientation?
+        self.last_rot_used = False
+        self.last_nis_r = None                # orientation NIS of the last cube measurement
+        self.last_nis_p = None                # position-only NIS of the last cube measurement (~chi2(3) if consistent)            # did the last cube update fuse its orientation?
         self.p = self.R = self.v = self.w = None
+        self.t_vel = None                     # last velocity (motion-blur) measurement: keeps coasting undamped
         self.P = None
         self.t = self.t_meas = None
         self.misses = 0
@@ -118,6 +131,10 @@ class RigidBodyKF:
     def ok(self):
         return self.p is not None
 
+    def _knee(self):
+        """Coasting (damping) starts COAST_GRACE after the last measurement of position OR motion."""
+        return self.t_meas if self.t_vel is None or (self.t_meas is not None and self.t_meas > self.t_vel) else self.t_vel
+
     def stale(self, t):
         return self.p is None or self.t_meas is None or t - self.t_meas > self.max_coast
 
@@ -126,7 +143,11 @@ class RigidBodyKF:
         self.v, self.w = np.zeros(3), np.zeros(3)
         self.P = np.diag([sig_p ** 2] * 3 + [sig_th ** 2] * 3 + [4.0] * 3 + [100.0] * 3)   # v ~2 m/s, w ~10 rad/s
         self.t = self.t_meas = t
+        self.t_vel = None
         self.misses = 0
+        self.q_scale = 1.0
+        self._dQ = None
+        self.last_nis_p = self.last_nis_r = None
 
     def predict(self, t):
         if self.p is None:
@@ -138,7 +159,7 @@ class RigidBodyKF:
             for tk in np.linspace(self.t, t, n + 1)[1:-1]:
                 self.predict(float(tk))
         w0 = self.w
-        self.p, self.R, self.v, self.w, segs = propagate(self.p, self.R, self.v, self.w, self.t, t, self.t_meas)
+        self.p, self.R, self.v, self.w, segs = propagate(self.p, self.R, self.v, self.w, self.t, t, self._knee())
         I = np.eye(3)
         for dt, gv, gw, av, aw in segs:
             F = np.eye(12)
@@ -150,13 +171,16 @@ class RigidBodyKF:
             w0 = w0 * aw
             Q = np.zeros((12, 12))
             damped = av < 1.0
+            sc = 1.0 if damped else (self.q_scale if self.adaptive_q else 1.0)
             qa = 2 * SIG_COAST_V ** 2 / TAU_COAST_V if damped else self.q_a
             qal = 2 * SIG_COAST_W ** 2 / TAU_COAST_W if damped else self.q_al
             for (i, j), q in (((0, 6), qa), ((3, 9), qal)):
                 Q[i:i + 3, i:i + 3] = I * q * dt ** 3 / 3
                 Q[i:i + 3, j:j + 3] = Q[j:j + 3, i:i + 3] = I * q * dt ** 2 / 2
                 Q[j:j + 3, j:j + 3] = I * q * dt
-            self.P = F @ self.P @ F.T + Q
+            self.P = F @ self.P @ F.T + Q * sc
+            if sc < 1.0:
+                self._dQ = Q * (1 - sc) if self._dQ is None else F @ self._dQ @ F.T + Q * (1 - sc)
             if damped:                                   # physical bounds on the spread (keeps P positive definite)
                 d = np.ones(12)
                 for (i, cap) in ((0, MAX_SIG_P), (3, MAX_SIG_TH)):
@@ -188,10 +212,11 @@ class RigidBodyKF:
         return True, d2
 
     # ------------------------------------------------------------------ measurements
-    def update_cube(self, T_world_cube, T_sword_cube, t, sig_p, sig_th, use_rot=True):
+    def update_cube(self, T_world_cube, T_sword_cube, t, sig_p, sig_th, use_rot=True, Rp=None):
         """A cube's measured pose (world). T_sword_cube = identity for the base cube, T_sword_tip for the tip.
         use_rot=False: position only (e.g. a tip cube whose mount twist was never measured - its orientation would
-        disagree with the base cube's by that unknown twist). Returns True if used (or the track was (re)started)."""
+        disagree with the base cube's by that unknown twist). Rp: optional 3x3 position covariance (world) - e.g.
+        stretched along the camera's line of sight; else sig_p^2 I. Returns True if used (or the track was (re)started)."""
         Rm, tm = T_world_cube[:3, :3], T_world_cube[:3, 3]
         Rc, tc = T_sword_cube[:3, :3], T_sword_cube[:3, 3]
         R0 = Rm @ Rc.T                                     # sword orientation implied by this cube
@@ -206,7 +231,8 @@ class RigidBodyKF:
         # (planar ambiguity, measured 100-145 deg jumps on iPhone footage) while its position is fine. A flipped
         # orientation must not reach the filter - it would spin w up to tens of rad/s. Then use position only.
         S_th = self.P[3:6, 3:6] + np.eye(3) * sig_th ** 2
-        rot_ok = use_rot and (np.linalg.norm(y_th) < self.max_rot_jump and float(y_th @ np.linalg.solve(S_th, y_th)) < CHI2_3)
+        self.last_nis_r = float(y_th @ np.linalg.solve(S_th, y_th)) if use_rot else None
+        rot_ok = use_rot and (np.linalg.norm(y_th) < self.max_rot_jump and self.last_nis_r < CHI2_3)
         if use_rot and not rot_ok:
             # Re-anchoring: the gate must not lock the filter out forever. If the last 3 rejected orientations agree
             # with each other (within 15 deg) they are not random flips - the FILTER is wrong (e.g. it drifted while
@@ -235,12 +261,33 @@ class RigidBodyKF:
         H[3:6, 3:6] = np.eye(3)
         y = np.r_[tm - (self.p + a), y_th]
         Rn = np.diag([sig_p ** 2] * 3 + [sig_th ** 2] * 3)
+        if Rp is not None:
+            Rn[:3, :3] = Rp
+        Sp = H[:3] @ self.P @ H[:3].T + Rn[:3, :3]         # position-only innovation test (for noise tuning)
+        self.last_nis_p = float(y[:3] @ np.linalg.solve(Sp, y[:3]))
         self.last_rot_used = bool(rot_ok)
-        if rot_ok:
-            used, _ = self._correct(y, H, Rn, CHI2_6)
-        else:
+        rows = slice(0, 6) if rot_ok else slice(0, 3)
+        if not rot_ok:
             self.rot_rejects += 1
-            used, _ = self._correct(y[:3], H[:3], Rn[:3, :3], CHI2_3)
+        used, _ = self._correct(y[rows], H[rows], Rn[rows, rows], CHI2_6 if rot_ok else CHI2_3)
+        if not used and self.adaptive_q and self._dQ is not None:
+            # maneuver: the measurement is "impossible" only because q was turned down -> full q, retry once
+            self.P = self.P + self._dQ
+            self._dQ = None
+            self.q_scale = 1.0
+            self.maneuvers += 1
+            a = self.R @ tc
+            H[0:3, 3:6] = -skew(a)
+            Sp = H[:3] @ self.P @ H[:3].T + Rn[:3, :3]
+            self.last_nis_p = float(y[:3] @ np.linalg.solve(Sp, y[:3]))
+            used, _ = self._correct(y[rows], H[rows], Rn[rows, rows], CHI2_6 if rot_ok else CHI2_3)
+        if used:
+            self._dQ = None
+            if self.adaptive_q and self.last_nis_p is not None:   # follow the innovations towards chi2(3)'s median
+                nis = max(self.last_nis_p, self.last_nis_r if (rot_ok and self.last_nis_r is not None) else 0.0)
+                r = max(nis, 1e-3) / 2.366
+                # asymmetric: rise fast when the motion gets less predictable (a cut spinning up), settle slowly
+                self.q_scale = float(np.clip(self.q_scale * r ** (0.8 if r > 1 else 0.15), self.q_min_scale, 1.0))
         if not used:
             self.misses += 1
             if self.misses > 3:                            # consistently far away: the track was wrong, restart
@@ -269,6 +316,27 @@ class RigidBodyKF:
             self.t_meas = t
         return used
 
+    def update_velocity(self, n, s_m, v_meas, sigma, t):
+        """Motion-blur velocity: the blade point s_m metres from the origin moves at v_meas (m/s) along the unit
+        world direction n (the shaft-line plane's normal = sideways in the image). h = n . (v + w x R s e_z)."""
+        if self.p is None:
+            return False
+        self.predict(t)
+        a = self.R @ np.array([0, 0, s_m])
+        H = np.zeros((1, 12))
+        H[0, 6:9] = n
+        H[0, 9:12] = -n @ skew(a)                          # d(w x a)/dw = -[a]x
+        y = np.array([v_meas - float(n @ (self.v + np.cross(self.w, a)))])
+        ok, _ = self._correct(y, H, np.array([[sigma * sigma]]), CHI2_1)
+        if ok:
+            self.t_vel = t                     # motion is still being observed: no braking assumed (not a position fix)
+        return ok
+
+    def point_velocity(self, s_m, n):
+        """Predicted n . velocity of the blade point s_m from the origin."""
+        a = self.R @ np.array([0, 0, s_m])
+        return float(n @ (self.v + np.cross(self.w, a)))
+
     # ------------------------------------------------------------------ outputs
     def _L(self):
         return float(self.T_tip[2, 3])
@@ -279,7 +347,7 @@ class RigidBodyKF:
             return None
         p, R, v, w = self.p, self.R, self.v, self.w
         if t is not None and t > self.t:
-            p, R, v, w, _ = propagate(p, R, v, w, self.t, t, self.t_meas)
+            p, R, v, w, _ = propagate(p, R, v, w, self.t, t, self._knee())
         a = R @ self.T_tip[:3, 3]
         return p, v.copy(), p + a, v + np.cross(w, a), R[:, 1].copy()
 

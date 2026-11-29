@@ -66,6 +66,12 @@
       <label><input type="checkbox" id="optKalman"> ArUco + Kalman fusion</label>
       <label><input type="checkbox" id="optContours"> box contours (undecoded tag outlines)</label>
       <label><input type="checkbox" id="optLines"> shaft / blade lines (RANSAC)</label>
+      <label><input type="checkbox" id="optRigid"> rigid-body filter (pose + spin)</label>
+      <label><input type="checkbox" id="optNoise"> adaptive confidences (per-detection noise + adaptive Q)</label>
+      <label><input type="checkbox" id="optBlur"> motion blur &rarr; velocity (needs rigid)</label>
+    </div>
+    <div class="row">
+      <code id="flags" class="muted"></code>
     </div>
   </section>
 
