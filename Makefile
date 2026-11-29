@@ -39,6 +39,7 @@ CONTOURS   ?= 1
 LINES      ?= 0
 RIGID      ?= 0
 BLUR       ?= 0
+ROI        ?= 0
 EXPOSURE_MS ?=
 NOISE      ?= adaptive
 CAL_PAIRS  ?= 25
@@ -67,7 +68,7 @@ BENCH_CONFIGS ?= all
 BENCH_VIDEOS ?= all
 
 # filter flags shared by every tracker launch (BLUR needs RIGID=1)
-FLAG_ARGS := $(if $(filter 1,$(BLUR)),--blur,) $(if $(EXPOSURE_MS),--exposure-ms $(EXPOSURE_MS),) \
+FLAG_ARGS := $(if $(filter 1,$(ROI)),--roi,) $(if $(filter 1,$(BLUR)),--blur,) $(if $(EXPOSURE_MS),--exposure-ms $(EXPOSURE_MS),) \
              $(if $(filter fixed,$(NOISE)),--fixed-noise,)
 
 ifneq ($(REPLAY),)
@@ -102,7 +103,7 @@ help:            ## show this help
 	@echo ""
 	@echo "  variables: SOURCE=$(SOURCE) SIZE=$(SIZE) WEB=$(WEB) UDP=$(UDP) ROS=$(ROS) MY_SWORD=$(MY_SWORD)"
 	@echo "             REPLAY=<video.avi> RELOCATE=$(RELOCATE) SHOW=$(SHOW) ATTACH=$(ATTACH) RECORD=$(RECORD) UNDISTORT=$(UNDISTORT) TRACK_ARGS='...'"
-	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) BLUR=$(BLUR) EXPOSURE_MS=$(EXPOSURE_MS) NOISE=$(NOISE)"
+	@echo "             pose-source toggles: KALMAN=$(KALMAN) CONTOURS=$(CONTOURS) LINES=$(LINES) RIGID=$(RIGID) ROI=$(ROI) BLUR=$(BLUR) EXPOSURE_MS=$(EXPOSURE_MS) NOISE=$(NOISE)"
 	@echo "  fpv:       FPV1=$(FPV1) CALIB1=$(CALIB1) SWORD1=$(SWORD1)   FPV2=$(FPV2) CALIB2=$(CALIB2) SWORD2=$(SWORD2)"
 	@echo "             FPV_SIZE=$(FPV_SIZE) FPV_GAP=$(FPV_GAP) m FPV_HEIGHT=$(FPV_HEIGHT) m FPV_LINES=$(FPV_LINES) WEB2=$(WEB2)"
 	@echo "             calibrate-fpv: CAM=$(CAM) OUT=$(OUT) SWORD1=$(SWORD1) CAL_SECS=$(CAL_SECS)"

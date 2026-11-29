@@ -53,8 +53,9 @@ class PointKF:
         """r: 1-sigma (m) or a 3x3 measurement covariance (e.g. stretched along the line of sight).
         Returns True if the measurement was used."""
         Rm = np.asarray(r, float) if np.ndim(r) == 2 else np.eye(3) * float(r) ** 2
+        r = float(np.sqrt(np.trace(Rm) / 3))          # scalar 1-sigma for (re)starting the track
         if self.x is None or (self.t_meas is not None and t - self.t_meas > self.max_coast):
-            self.reset(z, t, float(np.sqrt(np.trace(Rm) / 3)))
+            self.reset(z, t, r)
             return True
         self.predict(t)
         H = np.zeros((3, 6))

@@ -3,6 +3,7 @@
     tracker = Tracker(Model(), Calibration('calibration/stereo.json'), world='auto')
     tracker.run(Source('sbs:2', '3200x1200'), callback=lambda msgs: ...)   # or msgs = tracker.process(f1, f2, t)
 """
+import copy
 import json
 import os
 import time
@@ -35,6 +36,14 @@ ROT_SIGMA = {'stereo': np.radians(1.0), 'mono': np.radians(2.5), 'mono2': np.rad
 # (NIS) of the cube positions averages ~3 (= chi-square(3): a consistent filter) on real footage - see
 # analysis/tune_noise.py and docs/RIGID_BODY_FILTER.md (1.4b).
 PX_FLOOR = 0.5
+# ROI re-detection (roi=True): cubes not decoded in an eye are searched again in a crop around their PREDICTED
+# position, upscaled so the cube spans ~ROI_TARGET_PX - small far-away tags then pass the detector's size /
+# threshold steps. Only tags of that cube, not already found, are added.
+ROI_TARGET_PX = 160.0
+ROI_MAX_SCALE = 4.0
+ROI_MAX_AGE = 0.5                                                   # s: only while the last measurement is this recent
+ROI_SIGMAS = 3.0                                                    # window covers the prediction's 3-sigma
+ROI_MAX_HALF_PX = 400.0                                             # px, cap on the half window (cost / false hits)
 SHAFT_RADIUS = 0.015                                                # m, bamboo shaft (for the blur profile width)
 BLUR_W0_PX = 2.5                                                    # px, a sharp edge's equivalent width
 BLUR_SIGMA_FLOOR = 0.15                                             # m/s, model error of a blur velocity
@@ -120,7 +129,7 @@ class SwordTrack:
 class Tracker:
     def __init__(self, model, cal, world='camera', world_save=None, q=200.0, max_err_px=4.0, contours=True,
                  undistort=None, undistort_detect=False, use_kalman=True, shaft_lines=False, rigid=False,
-                 noise='adaptive', blur=False, exposure_ms=None):
+                 noise='adaptive', blur=False, exposure_ms=None, roi=False):
         """undistort=ALPHA straightens the lens distortion in what is SHOWN/RECORDED (draw()); detection stays on the
         raw images, which decodes more tags (measured on a real session: 1093 raw vs 846-906 straightened, edge tags
         129 vs 26-36) - the distortion is already modelled in the pose maths. undistort_detect=True also detects on
@@ -151,6 +160,8 @@ class Tracker:
         # motion blur -> velocity (rigid filter): blur length / exposure time. exposure_ms None = estimate it from
         # frames where the tags track and the velocity is known (median of L Z / (f |v|))
         self.blur = blur
+        self.roi = roi
+        self.roi_added = 0                          # tags found by ROI re-detection (total)
         self.exposure_ms = exposure_ms
         self._exp_samples = []
         self.exposure_est_ms = None
@@ -184,6 +195,7 @@ class Tracker:
         self.last_lines = []
         d1 = self.detect(f1)
         d2 = fut.result() if fut else {}
+        roi_new = self._roi_redetect(d1, d2, t) if self.roi else {}
         self.last_dets = (d1, d2)
         poses = {}
         if not self.world.locked:
@@ -305,6 +317,7 @@ class Tracker:
                             'kf': self._kf_terms(tr),
                             'ghost_age': None if ghost_age is None else round(ghost_age, 3),
                             'flags': self.flags(),
+                            'roi_tags': roi_new.get(s.name, 0),
                             'meas': tr.meas},
                    'p1': [round(float(v), 5) for v in (p1 if p1 is not None else z)],
                    'p2': [round(float(v), 5) for v in (p2 if p2 is not None else z)],
@@ -323,9 +336,79 @@ class Tracker:
     def flags(self):
         """Every pose-source / filter switch, as sent in each message (head.flags) - for benchmarking."""
         return {'kalman': self.use_kalman, 'rigid': self.rigid, 'noise': self.noise, 'contours': self.contours,
-                'shaft_lines': self.shaft_lines, 'blur': self.blur,
+                'shaft_lines': self.shaft_lines, 'blur': self.blur, 'roi': self.roi,
                 'exposure_ms': self.exposure_ms if self.exposure_ms else
                 (None if self.exposure_est_ms is None else round(self.exposure_est_ms, 2))}
+
+    def _predicted_cubes(self, tr, t):
+        """Predicted base / tip cube centres in camera-1 coordinates at time t, with a 1-sigma position uncertainty
+        (m): {'base': (X, sigma), 'tip': (X, sigma)} from the filter, else the last measured poses; {} if nothing
+        recent enough."""
+        if t - max(tr.t_base, tr.t_tip) > ROI_MAX_AGE:
+            return {}
+        Wi = np.linalg.inv(self.world.T)
+        cam = lambda P: Wi[:3, :3] @ P + Wi[:3, 3]           # noqa: E731
+        if self.use_kalman and self.rigid and tr.rkf.ok:
+            st = tr.rkf.state(t)
+            rk = copy.deepcopy(tr.rkf)                       # sigma AT time t (predict a copy)
+            rk.predict(t)
+            sg = rk.sigmas()
+            return {'base': (cam(st[0]), sg[0]), 'tip': (cam(st[2]), sg[1])}
+        if self.use_kalman and tr.kf1.ok and tr.kf2.ok:
+            out = {}
+            for k, kf in (('base', tr.kf1), ('tip', tr.kf2)):
+                kc = copy.deepcopy(kf)
+                kc.predict(t)
+                out[k] = (cam(kc.x[:3]), kc.sigma())
+            return out
+        out = {}
+        if tr.prev_base is not None:
+            out['base'] = (tr.prev_base[:3, 3], 0.05)
+        if tr.prev_tip is not None:
+            out['tip'] = (tr.prev_tip[:3, 3], 0.05)
+        return out
+
+    def _roi_redetect(self, d1, d2, t):
+        """Search again for cubes that were not decoded, in an upscaled crop around their predicted position. Adds the
+        found tags to d1 / d2 (full-image pixel coordinates). Returns {sword: tags added}."""
+        added = {}
+        eyes = [(0, d1, None)] + ([(1, d2, self.cal.T21)] if self.cal.stereo and d2 else [])
+        for tr in self.tracks:
+            s = tr.sword
+            pred = self._predicted_cubes(tr, t)
+            for which, (X, sig_m) in pred.items():
+                body = s.base if which == 'base' else s.tip
+                span = s.base_cube if which == 'base' else s.tip_cube
+                for e, dets, T21 in eyes:
+                    gray = getattr(dets, 'gray', None)
+                    if gray is None or body.ids & set(dets):          # missing image, or already decoded
+                        continue
+                    Xe = X if T21 is None else T21[:3, :3] @ X + T21[:3, 3]
+                    if Xe[2] < 0.15:
+                        continue
+                    K, D = self.cal.K[e], self.cal.D[e]
+                    uv = cv2.projectPoints(Xe.reshape(1, 3), np.zeros(3), np.zeros(3), K, D)[0].reshape(2)
+                    cube_px = float(K[0, 0]) * span / float(Xe[2])
+                    scale = min(ROI_MAX_SCALE, ROI_TARGET_PX / max(cube_px, 1.0))
+                    if scale < 1.5:                                  # already big: upscaling would not help
+                        continue
+                    # focus region: the cube itself plus the prediction's 3-sigma, projected to pixels (f sigma / Z)
+                    sig_px = float(K[0, 0]) * sig_m / float(Xe[2])
+                    half = min(max(0.8 * cube_px + ROI_SIGMAS * sig_px, 1.6 * cube_px, 40.0), ROI_MAX_HALF_PX)
+                    h, w = gray.shape[:2]
+                    x0, y0 = int(max(0, uv[0] - half)), int(max(0, uv[1] - half))
+                    x1, y1 = int(min(w, uv[0] + half)), int(min(h, uv[1] + half))
+                    if x1 - x0 < 16 or y1 - y0 < 16:
+                        continue
+                    crop = cv2.resize(gray[y0:y1, x0:x1], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                    found = self.detect(crop)
+                    for i, c in found.items():
+                        if i in body.ids and i not in dets:
+                            # cv2.resize aligns pixel CENTRES: crop pixel x' <-> image x = (x' + 0.5) / s - 0.5 + x0
+                            dets[i] = (c + 0.5) / scale - 0.5 + np.array([x0, y0], float)
+                            added[s.name] = added.get(s.name, 0) + 1
+                            self.roi_added += 1
+        return added
 
     def set_noise(self, noise):
         self.noise = noise

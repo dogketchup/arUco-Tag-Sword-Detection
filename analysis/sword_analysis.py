@@ -50,11 +50,11 @@ GUARD_MAX_SPEED, GUARD_MIN_S = 0.6, 0.4
 
 
 def track(video, calib, sword_name, q, kalman=True, contours=True, shaft_lines=False, rigid=False, blur=False,
-          exposure_ms=None, noise='adaptive'):
+          exposure_ms=None, noise='adaptive', roi=False):
     model = Model()
     cal = Calibration(calib)
     tr = Tracker(model, cal, world='camera', q=q, use_kalman=kalman, contours=contours, shaft_lines=shaft_lines, rigid=rigid,
-                 blur=blur, exposure_ms=exposure_ms, noise=noise)
+                 blur=blur, exposure_ms=exposure_ms, noise=noise, roi=roi)
     rows, points, lines = [], [], []
 
     def cb(msgs):
@@ -386,6 +386,7 @@ def main():
     ap.add_argument('--shaft-lines', action='store_true', help='toggle on shaft-line RANSAC tracking')
     ap.add_argument('--rigid', action='store_true', help='rigid-body Kalman filter (pose + twist) instead of two point filters')
     ap.add_argument('--blur', action='store_true', help='motion blur -> velocity (needs --rigid)')
+    ap.add_argument('--roi', action='store_true', help='ROI upscaled re-detection of undecoded cubes')
     ap.add_argument('--exposure-ms', type=float, help='exposure for --blur (default: learnt)')
     ap.add_argument('--fixed-noise', action='store_true', help='fixed per-mode noise instead of adaptive confidences')
     a = ap.parse_args()
@@ -395,7 +396,8 @@ def main():
         name = os.path.splitext(os.path.basename(video))[0]
         rows, cal, n, points, lines = track(video, a.calib, a.sword, a.q, kalman=not a.no_kalman,
                                             contours=not a.no_contours, shaft_lines=a.shaft_lines, rigid=a.rigid,
-                                            blur=a.blur, exposure_ms=a.exposure_ms, noise='fixed' if a.fixed_noise else 'adaptive')
+                                            blur=a.blur, exposure_ms=a.exposure_ms, noise='fixed' if a.fixed_noise else 'adaptive',
+                                            roi=a.roi)
         fps = Source(f'video:{video}')._caps[0].get(cv2.CAP_PROP_FPS) or 30
         A, events = analyse(rows, fps)
         base = os.path.join(a.out, name)

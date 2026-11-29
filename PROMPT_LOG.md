@@ -1404,3 +1404,16 @@ Mid-turn:
 - IMG_7598–7600 (4:3 1440x1920, no calibration).
 - IMG_7603–7605 and 7609 (no sword measured: third-person clips).
 - points+lines crashed on sword2_tipcube (ValueError: inhomogeneous array). Bug to fix.
+
+## Prompt 47 — 2026-11-28
+> will suggested defaults help with distance issue, also will relying on contours and and shinai sword lines help with distance issue
+
+**Summary of the answer** (from `benchmarks/BENCHMARK_aab47822d5.md`, live stereo sessions at 2–4 m):
+- Only a little. The defaults, contours and lines bridge gaps between decodes; they don't make far tags decodable.
+- On the sessions:
+  - Kalman: +6–8 points of coverage over raw.
+  - Lines: +3–6 points more, but p90 jitter +50–150%.
+  - Contours: turning them off costs 1–5 points of coverage and triples p90.
+  - Rigid + adaptive: mixed for far swords (sword_2 165235 p90 99 vs points 116; 171339 96 vs 87).
+- The limit is detection: the measured fraction is 13–39% for the far swords.
+- Real distance fixes: re-detect in an upscaled region around the predicted cube, tune the ArUco parameters for small markers, bigger tags or plates, higher resolution or a longer lens, cameras closer or FPV. Offered to implement ROI upscaled re-detection and benchmark it.

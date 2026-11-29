@@ -69,7 +69,8 @@ class WebApp:
                 'fps': round(self.tracker.fps, 1), 'world': self.tracker.world.name,
                 'options': {'kalman': self.tracker.use_kalman, 'contours': self.tracker.contours,
                             'shaft_lines': self.tracker.shaft_lines, 'rigid': self.tracker.rigid,
-                            'adaptive_noise': self.tracker.noise == 'adaptive', 'blur': self.tracker.blur},
+                            'adaptive_noise': self.tracker.noise == 'adaptive', 'blur': self.tracker.blur,
+                            'roi': self.tracker.roi},
                 'flags': self.tracker.flags(),
                 'world_locked': self.tracker.world.locked}
 
@@ -155,6 +156,8 @@ class WebApp:
                             tr.rigid = bool(body['rigid'])
                         if 'adaptive_noise' in body:
                             tr.set_noise('adaptive' if body['adaptive_noise'] else 'fixed')
+                        if 'roi' in body:
+                            tr.roi = bool(body['roi'])
                         if 'blur' in body:
                             tr.blur = bool(body['blur']) and tr.rigid
                     elif self.path == '/api/csv':

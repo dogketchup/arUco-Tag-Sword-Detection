@@ -154,6 +154,7 @@ function onEvent(d) {
     $('optRigid').checked = d.options.rigid;
     $('optNoise').checked = d.options.adaptive_noise;
     $('optBlur').checked = d.options.blur;
+    $('optRoi').checked = d.options.roi;
     $('optBlur').disabled = !d.options.rigid;
   }
   if (d.flags) $('flags').textContent = 'flags: ' + JSON.stringify(d.flags);
@@ -195,7 +196,8 @@ function renderCsv(c) {
 }
 
 for (const [id, key] of [['optKalman', 'kalman'], ['optContours', 'contours'], ['optLines', 'shaft_lines'],
-                         ['optRigid', 'rigid'], ['optNoise', 'adaptive_noise'], ['optBlur', 'blur']]) {
+                         ['optRigid', 'rigid'], ['optNoise', 'adaptive_noise'], ['optBlur', 'blur'],
+                         ['optRoi', 'roi']]) {
   $(id).onchange = () => post('/api/options', { [key]: $(id).checked });
 }
 $('jStart').onclick = () => post('/api/judge', { action: 'start', judge: $('judgeName').value });

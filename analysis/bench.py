@@ -57,6 +57,12 @@ CONFIGS = {                             # name -> Tracker switches
     'rigid+adapt':    dict(use_kalman=True, contours=True, shaft_lines=False, rigid=True, noise='adaptive', blur=False),
     'rigid+lines':    dict(use_kalman=True, contours=True, shaft_lines=True, rigid=True, noise='adaptive', blur=False),
     'rigid+lines+blur': dict(use_kalman=True, contours=True, shaft_lines=True, rigid=True, noise='adaptive', blur=True),
+    'points+roi':     dict(use_kalman=True, contours=True, shaft_lines=False, rigid=False, noise='fixed', blur=False,
+                         roi=True),
+    'rigid+adapt+roi': dict(use_kalman=True, contours=True, shaft_lines=False, rigid=True, noise='adaptive', blur=False,
+                            roi=True),
+    'rigid+lines+roi': dict(use_kalman=True, contours=True, shaft_lines=True, rigid=True, noise='adaptive', blur=False,
+                            roi=True),
     'rigid+lines+blur-contours': dict(use_kalman=True, contours=False, shaft_lines=True, rigid=True, noise='adaptive',
                                       blur=True),
 }
@@ -172,6 +178,7 @@ def run_one(job):
             'ghost': round(100 * float(np.mean([m['head']['source'] == 'ghost' for m in ms])), 1),
             'nis_med': round(float(np.median(nis)), 3) if nis else '',
             'blur_updates': sum(1 for m in ms for x in m['head'].get('meas', []) if x.get('k') == 'blur' and x.get('used')),
+            'roi_tags': sum(m['head'].get('roi_tags', 0) for m in ms),
             'fps': round(len(ms) / max(dt, 1e-6), 1), 'error': ''})
     if not out:
         out.append({'video': vid['name'], 'kind': vid['kind'], 'config': cfg_name, 'error': 'no sword measured'})
@@ -193,12 +200,12 @@ def report(rows, skipped, sha, dirty, subj, a, elapsed, path):
              f'first {a.frames} frames of every video, {a.jobs} parallel jobs, {elapsed / 60:.1f} min. '
              f'Reproduce: `git checkout {sha} && make bench BENCH_FRAMES={a.frames}`.\n')
     L.append('## Configurations (the switches in `head.flags`)\n')
-    L.append('| config | Kalman | filter | confidences | contours | shaft lines | blur |\n|---|---|---|---|---|---|---|')
+    L.append('| config | Kalman | filter | confidences | contours | shaft lines | blur | ROI |\n|---|---|---|---|---|---|---|---|')
     for c in cfgs:
         k = CONFIGS[c]
         L.append(f"| {c} | {'on' if k['use_kalman'] else 'off'} | {'rigid' if k['rigid'] else 'points'} | "
                  f"{k['noise']} | {'on' if k['contours'] else 'off'} | {'on' if k['shaft_lines'] else 'off'} | "
-                 f"{'on' if k['blur'] else 'off'} |")
+                 f"{'on' if k['blur'] else 'off'} | {'on' if k.get('roi') else 'off'} |")
     L.append('\n## Summary per configuration (median over all video x sword pairs)\n')
     L.append('Lower is better for jitter, jumps and length spread; coverage higher is better; NIS ~2.4 = consistent.\n')
     L.append('| config | pairs | coverage % | jitter med (mm) | jitter p90 (mm) | jumps/100 | len spread (mm) | speed p95 (m/s) | ghost % | NIS | fps |')
@@ -284,7 +291,7 @@ def main():
     tag = sha + ('-dirty' if dirty else '')
     csv_path = os.path.join(a.out, f'bench_{tag}.csv')
     keys = ['video', 'kind', 'config', 'sword', 'frames', 'coverage', 'measured', 'jit_med', 'jit_p90', 'jumps_100',
-            'len_spread', 'speed_p95', 'ghost', 'nis_med', 'blur_updates', 'fps', 'error']
+            'len_spread', 'speed_p95', 'ghost', 'nis_med', 'blur_updates', 'roi_tags', 'fps', 'error']
     with open(csv_path, 'w', newline='') as fh:
         w = csv.DictWriter(fh, fieldnames=keys, extrasaction='ignore')
         w.writeheader()

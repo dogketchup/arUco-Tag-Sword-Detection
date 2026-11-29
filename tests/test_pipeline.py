@@ -254,3 +254,14 @@ def test_shaft_lines_keep_tracking_sideways_without_tags():
     # lines pin the sideways position (median ~11 mm here, about the tag-based bias just before); depth is not
     # observable from a line, and the rigid-length constraint stops the two ends drifting along the blade
     assert np.median(lat_on) < 15 and np.max(lat_on) < 80
+
+
+def test_point_filter_restart_with_matrix_noise():
+    """Regression (benchmark crash on sword2_tipcube): a track restart after repeated gate rejections must work when
+    the measurement noise is a 3x3 covariance (adaptive confidences)."""
+    kf = PointKF()
+    R = np.diag([1e-6, 1e-6, 1e-4])
+    kf.update(np.zeros(3), 0.0, R)
+    for k in range(1, 6):                                   # far away every time -> rejected, then restarted
+        kf.update(np.array([5.0, 0, 0]), k / 30, R)
+    assert np.allclose(kf.x[:3], [5.0, 0, 0])
