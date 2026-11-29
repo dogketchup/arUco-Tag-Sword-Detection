@@ -1864,3 +1864,20 @@ Mid-turn:
   - Elevation rule skipped for fpv before the reference.
   - Capture and retrack pass the Langort directions; the reference JSON has `axes`.
 - Tests: `test_tilted_worn_camera_matches_opponent` (35° pitched worn camera vs opponent: cross-view > 0.85). Full suite 41 passed.
+
+## Prompt 75 — 2026-11-29
+> just captured fpv, check data looks fine
+
+**Summary of what was done (no code changes):** checked `data/svm/guards_20261129_014948` (recording `svm_guards_fpv_20261129_014945`; sword_1, worn stereo camera, 603 s).
+- Completion and pose quality:
+  - All 8 guards x 3 holds; 233 measured labelled frames (20–47 per guard).
+  - All plausible: no tip mirror fixes needed (0 fixed / 0 dropped), 1 re-anchor.
+  - Langort reference with axes (camera pitched ~39° down at Langort).
+- Ochs/Pflug/Vom Tag sides and angles are sensible (Ochs elev -25/-33°, yaw ±43° inward, hilt high; rule_ok ≥ 0.87).
+- Alber elev read +8° (rule fails 20/22). The snapshot shows a correct Alber. Cause: head pitch — level is calibrated at the Langort hold (looking down at the hands), while in Alber the user looked ahead, so the head-worn camera tilted up.
+- Snapshots written: `data/svm/guards_20261129_014948_frames/` (24 + contact sheet).
+- FPV-only SVM, CV by rep: 0.915. Ochs L/R 1.00, Vom Tag R 1.00, Pflug R 1.00, Alber 0.95, Langort 0.95, Vom Tag L 0.77 (-> Pflug R), Pflug L 0.68 (-> Alber). Opponent capture was 0.75.
+- Suggested:
+  - chest mount (or a steady head) for FPV;
+  - gravity from the room's vertical lines as a possible fix;
+  - re-track the opponent capture with the fixed tracker and train both views together.
