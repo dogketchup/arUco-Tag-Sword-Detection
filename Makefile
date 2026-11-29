@@ -22,7 +22,7 @@
 SHELL      := /bin/bash
 PY         ?= .venv/bin/python
 SESSION    ?= shinai
-SOURCE     ?= sbs:2
+SOURCE     ?= sbs:auto
 SIZE       ?= 3200x1200
 WEB        ?= 8080
 UDP        ?= 127.0.0.1:5005,127.0.0.1:5006

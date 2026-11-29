@@ -1622,3 +1622,19 @@ Mid-turn:
 - Caveat: the device number is fixed (`SOURCE=sbs:2`). Right now only the webcam is attached (video0/1), so the stereo camera should come up as /dev/video2. If it enumerates differently, pass `SOURCE=sbs:N`.
 - The calibration only fits that physical camera unit, unchanged.
 - The world frame still locks from the rig at start-up.
+
+## Prompt 60 — 2026-11-29
+> yes make it find the camera by usb id
+
+**Summary of what was done:**
+- `shinai/camera.py`:
+  - `usb_video_devices()` reads sysfs and lists each /dev/videoN capture node (V4L2 index 0; metadata nodes skipped) with its USB vid:pid.
+  - `resolve_device()` accepts `auto` (sbs only = 3D USB Camera, `STEREO_USB_ID = 32e4:2b10`), `VID:PID`, or a plain number.
+  - If the camera is missing, it exits with a message listing the attached cameras.
+  - `sbs:` and `mono:` sources use it.
+- Defaults are now `sbs:auto`: Makefile `SOURCE`, `python -m shinai track --source`, and `--device` in `calibration/auto_calibrate.py`, `capture_sbs_pairs.py`, `rig_pose.py` (live only) and `capture/record.py`.
+  - So `make up`, `make calibrate`, `make calibrate-manual` and `make record` all find the camera by USB id.
+- TUTORIAL.md and the docstrings are updated.
+- New `tests/test_camera_usb.py` (2 tests, faked device list).
+- Checked on this machine: the webcam 3277:0034 resolves to /dev/video0 (video1 metadata skipped). With the stereo camera unplugged, `sbs:auto` exits with a clear message.
+- Not changed: the C++ port (`cpp/build/shinai_track --source sbs:2`) still takes a device number.

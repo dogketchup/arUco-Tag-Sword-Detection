@@ -2,6 +2,8 @@
 
 Sources return (frame1, frame2_or_None, timestamp). Kinds:
   sbs:N     one V4L2 device streaming both eyes side by side (e.g. the 3D USB Camera on /dev/video2)
+  sbs:auto  the same, found by its USB id (STEREO_USB_ID, the 3D USB Camera) whatever /dev/videoN it got
+  sbs:VID:PID, mono:VID:PID   a device found by USB vendor:product id (hex, as `lsusb` prints it)
   dual:A,B  two separate devices, one per eye
   mono:N    a single webcam (depth from PnP only)
   video:PATH[,sbs]   a recorded video (optionally side by side)
@@ -104,6 +106,46 @@ def _open(dev, w=None, h=None, fps=None, mjpg=True):
     return cap
 
 
+STEREO_USB_ID = '32e4:2b10'          # "3D USB Camera": both eyes side by side on one V4L2 device
+
+
+def usb_video_devices():
+    """[(N, 'vid:pid', name)] for every /dev/videoN capture node (V4L2 index 0; the other nodes of a UVC camera
+    are metadata) that sits on a USB device. Linux only (sysfs)."""
+    out = []
+    for p in sorted(glob.glob('/sys/class/video4linux/video*'), key=lambda s: int(s.rsplit('video', 1)[1])):
+        try:
+            if open(os.path.join(p, 'index')).read().strip() != '0':
+                continue
+            usb = os.path.dirname(os.path.realpath(os.path.join(p, 'device')))     # the interface's parent = USB device
+            vid = open(os.path.join(usb, 'idVendor')).read().strip()
+            pid = open(os.path.join(usb, 'idProduct')).read().strip()
+            name = open(os.path.join(p, 'name')).read().strip()
+        except (OSError, ValueError):
+            continue
+        out.append((int(p.rsplit('video', 1)[1]), f'{vid}:{pid}'.lower(), name))
+    return out
+
+
+def resolve_device(arg, kind):
+    """'2' -> 2; 'auto' (sbs only) -> the stereo camera's node; 'vid:pid' -> that USB camera's capture node."""
+    if arg.isdigit():
+        return int(arg)
+    want = STEREO_USB_ID if arg == 'auto' and kind == 'sbs' else arg.lower()
+    if want.count(':') != 1:
+        raise ValueError(f'{kind}:{arg}: expected a device number, a USB id vid:pid' + (' or auto' if kind == 'sbs' else ''))
+    devs = usb_video_devices()
+    hits = [n for n, uid, _ in devs if uid == want]
+    if not hits:
+        seen = ', '.join(f'/dev/video{n} {uid} ({name})' for n, uid, name in devs) or 'none'
+        raise SystemExit(f'no camera with USB id {want} is plugged in (video devices: {seen}). '
+                         f'Plug it in, or pass the device number ({kind}:N).')
+    if len(hits) > 1:
+        print(f'[camera] {len(hits)} cameras with USB id {want}: using /dev/video{hits[0]}')
+    print(f'[camera] USB {want} -> /dev/video{hits[0]}')
+    return hits[0]
+
+
 class _Threaded:
     """Grab in a thread so the tracker always gets the newest frame (no V4L2 queue lag)."""
 
@@ -152,7 +194,7 @@ class Source:
         self.live = kind in ('sbs', 'dual', 'mono')
         self._files = None
         if kind == 'sbs':
-            cap = _open(int(arg), w, h, fps)
+            cap = _open(resolve_device(arg, kind), w, h, fps)
 
             def rd():
                 ok, f = cap.read()
@@ -173,7 +215,7 @@ class Source:
                 return (f[0], f[1], t) if all(x is not None for x in f) else None
             self._caps = caps
         elif kind == 'mono':
-            cap = _open(int(arg), w, h, fps)
+            cap = _open(resolve_device(arg, kind), w, h, fps)
 
             def rd():
                 ok, f = cap.read()
@@ -213,7 +255,7 @@ class Source:
             rd = None
             self._caps = []
         else:
-            raise ValueError(f'unknown source {spec!r} (sbs:N, dual:A,B, mono:N, video:PATH[,sbs], images:L[,R])')
+            raise ValueError(f'unknown source {spec!r} (sbs:auto|N|VID:PID, dual:A,B, mono:N|VID:PID, video:PATH[,sbs], images:L[,R])')
         self._thr = _Threaded(rd) if self.live else None
         self._rd = rd
 

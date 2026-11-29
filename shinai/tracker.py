@@ -1,7 +1,7 @@
 """camera -> ArUco tags -> body poses -> world frame -> Kalman -> stream of sword poses.
 
     tracker = Tracker(Model(), Calibration('calibration/stereo.json'), world='auto')
-    tracker.run(Source('sbs:2', '3200x1200'), callback=lambda msgs: ...)   # or msgs = tracker.process(f1, f2, t)
+    tracker.run(Source('sbs:auto', '3200x1200'), callback=lambda msgs: ...)   # or msgs = tracker.process(f1, f2, t)
 """
 import copy
 import json

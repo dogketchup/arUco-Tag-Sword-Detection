@@ -5,8 +5,8 @@
   print-model   print every tag's corner coordinates in its body frame
 
 Examples
-  python -m shinai track --source sbs:2 --size 3200x1200 --calib calibration/stereo.json --world auto --show
-  python -m shinai track --source sbs:2 --size 3200x1200 --web 8080 --udp 127.0.0.1:5005
+  python -m shinai track --source sbs:auto --size 3200x1200 --calib calibration/stereo.json --world auto --show
+  python -m shinai track --source sbs:auto --size 3200x1200 --web 8080 --udp 127.0.0.1:5005
   python -m shinai track --source mono:0 --calib calibration/webcam.json      # mono webcam (calibrate.py output)
 """
 import argparse
@@ -169,7 +169,7 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     sub = ap.add_subparsers(dest='cmd', required=True)
     t = sub.add_parser('track')
-    t.add_argument('--source', default='sbs:2', help='sbs:N | dual:A,B | mono:N | video:PATH[,sbs] | images:LGLOB[,RGLOB]')
+    t.add_argument('--source', default='sbs:auto', help='sbs:auto (the 3D USB Camera, found by USB id) | sbs:N | sbs:VID:PID | dual:A,B | mono:N | video:PATH[,sbs] | images:LGLOB[,RGLOB]')
     t.add_argument('--size', default='3200x1200', help='capture size (whole SBS frame for sbs)')
     t.add_argument('--fps', type=int, default=60, help='requested camera fps (the 3D USB camera does 60 at 3200x1200)')
     t.add_argument('--swap', action='store_true', help='swap left/right eyes')

@@ -32,15 +32,25 @@ def split(frame):
     return frame[:, :w], frame[:, w:]
 
 
+
+def _resolve_device(arg):
+    import sys as _sys
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _root not in _sys.path:
+        _sys.path.insert(0, _root)
+    from shinai.camera import resolve_device
+    return resolve_device(str(arg), 'sbs')
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    ap.add_argument('--device', type=int, default=2)
+    ap.add_argument('--device', default='auto')
     ap.add_argument('--size', default='3200x1200', help='full SBS frame size (both eyes)')
     ap.add_argument('--out', default='stereo_frames')
     ap.add_argument('--auto', type=int, default=0, help='keep N pairs without a window')
     ap.add_argument('--interval', type=float, default=0.5, help='seconds between auto captures')
     ap.add_argument('--swap', action='store_true', help='right half is camera 1')
     a = ap.parse_args()
+    a.device = _resolve_device(a.device)             # 'auto' = the 3D USB Camera by USB id, or N, or vid:pid
     size = tuple(int(v) for v in a.size.lower().split('x'))
     os.makedirs(a.out, exist_ok=True)
     cap = open_sbs(a.device, size)

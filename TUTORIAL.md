@@ -172,12 +172,12 @@ If the camera or rig moves, the saved `calibration/world.json` is stale. Add `--
 ```bash
 # leave the calibration rig in view for ~1 s the first time: it defines the world frame
 # (origin at the rig's inner corner, z up) and is saved to calibration/world.json
-python -m shinai track --source sbs:2 --size 3200x1200 --web 8080 --show --print
+python -m shinai track --source sbs:auto --size 3200x1200 --web 8080 --show --print
 ```
 
 | option | meaning |
 |---|---|
-| `--source sbs:2` | side-by-side stereo device 2. Also `dual:A,B` (two cameras), `mono:0` (a webcam, needs `--calib` from `calibrate.py`), `video:file.avi,sbs` |
+| `--source sbs:auto` | the side-by-side stereo camera, found by its USB id (32e4:2b10), whatever `/dev/videoN` it got (the default). `sbs:2` picks device 2, `sbs:VID:PID` any other USB camera (also `mono:VID:PID`). Also `dual:A,B` (two cameras), `mono:0` (a webcam, needs `--calib` from `calibrate.py`), `video:file.avi,sbs` |
 | `--world auto` | find a rig, lock and save the world frame (default). `--relocate` searches again. `--world camera` uses the camera frame |
 | `--udp host:port` | pose stream destination (default `127.0.0.1:5005`, `''` = off) |
 | `--web 8080` | web UI at <http://localhost:8080> and the math at <http://localhost:8080/tutorial> |
@@ -319,10 +319,10 @@ and **magenta** (fitted) dots plus a white camera frustum. Toggle with the **Poi
 
 ```bash
 # A) bridge: works with the Python or the C++ tracker. Send the stream to the viewer AND the bridge:
-python -m shinai track --source sbs:2 --udp 127.0.0.1:5005,127.0.0.1:5006
+python -m shinai track --source sbs:auto --udp 127.0.0.1:5005,127.0.0.1:5006
 docker compose --profile ros2 up --build ros2-bridge        # or, with ROS installed: python3 -m shinai.ros2_bridge --port 5006
 # B) in-process, with a dense stereo point cloud every 3rd frame (needs rclpy in the same Python):
-source /opt/ros/jazzy/setup.bash && python3 -m shinai track --source sbs:2 --ros2 --ros2-cloud 3
+source /opt/ros/jazzy/setup.bash && python3 -m shinai track --source sbs:auto --ros2 --ros2-cloud 3
 rviz2 -d ros2/shinai.rviz
 ```
 

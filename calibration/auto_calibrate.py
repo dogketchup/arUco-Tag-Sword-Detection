@@ -35,9 +35,18 @@ from shinai.pose import make_detector  # noqa: E402
 RIG = os.path.join(ROOT, 'ArucoPrintModels', 'Camera Calibration and Target 1', 'rig(2).json')
 
 
+
+def _resolve_device(arg):
+    import sys as _sys
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _root not in _sys.path:
+        _sys.path.insert(0, _root)
+    from shinai.camera import resolve_device
+    return resolve_device(str(arg), 'sbs')
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--device', type=int, default=2)
+    ap.add_argument('--device', default='auto')
     ap.add_argument('--size', default='3200x1200', help='full side-by-side frame size')
     ap.add_argument('--pairs', type=int, default=25)
     ap.add_argument('--min-tags', type=int, default=5)
@@ -50,6 +59,7 @@ def main():
     ap.add_argument('--k3', action='store_true', help='pass --k3 to stereo_refine.py (3rd radial distortion term)')
     ap.add_argument('--no-install', action='store_true', help='solve but do not replace calibration/stereo.json')
     a = ap.parse_args()
+    a.device = _resolve_device(a.device)             # 'auto' = the 3D USB Camera by USB id, or N, or vid:pid
 
     W, H = (int(v) for v in a.size.lower().split('x'))
     stamp = time.strftime('%Y%m%d_%H%M%S')

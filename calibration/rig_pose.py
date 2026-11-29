@@ -102,12 +102,21 @@ def analyse(sc, rig, detector, cal, img1, img2):
     return out, m1, m2, d1, d2
 
 
+
+def _resolve_device(arg):
+    import sys as _sys
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _root not in _sys.path:
+        _sys.path.insert(0, _root)
+    from shinai.camera import resolve_device
+    return resolve_device(str(arg), 'sbs')
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--stereo', default=os.path.join(HERE, 'stereo.json'))
     ap.add_argument('--script', default=DEFAULT_SCRIPT, help='MeshCalibrate stereo_calibrate.py (carries the rig)')
     ap.add_argument('--rig', help='rig.json instead of the one embedded in --script')
-    ap.add_argument('--device', type=int, default=2)
+    ap.add_argument('--device', default='auto')
     ap.add_argument('--size', default='3200x1200')
     ap.add_argument('--frames', type=int, default=10)
     ap.add_argument('--left')
@@ -116,6 +125,8 @@ def main():
     ap.add_argument('--save', help='write an annotated SBS image of the last frame here')
     ap.add_argument('--json', help='write per-frame results here')
     a = ap.parse_args()
+    if not a.left:
+        a.device = _resolve_device(a.device)         # 'auto' = the 3D USB Camera by USB id, or N, or vid:pid
 
     sc = load_script(a.script)
     rig = sc.load_rig(a.rig)
