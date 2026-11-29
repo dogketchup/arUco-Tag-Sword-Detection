@@ -431,52 +431,90 @@ chūdan, gedan, side (waki).
 All angles are relative to the phone, assumed held upright. At 30 fps, fast cuts motion-blur the tags. Film at
 120/240 fps in good light for cuts.
 
-## 5e. SVM training data: Messer guards (`make capture-svm`)
+## 5e. SVM training data: Messer guards and cuts (`make capture-svm`, `make capture-svm-fpv`, `make train-svm`)
 
 ```bash
-make capture-svm                         # SVM_REPS=3 SVM_HOLD=3 SVM_GUARDS=ochs_left,ochs_right,...
+make capture-svm            # opponent view: the stereo camera faces you
+make capture-svm-fpv        # fpv view: a camera worn by you (FPV1=mono:0, or FPV1=video:clip.mov CALIB1=...)
+make train-svm              # one SVM on all captures, both views, with a cross-view check
+# options: SVM_REPS=3 SVM_HOLD=3 SVM_GUARDS=langort,ochs_left,... SVM_CUTS=oberhau_right,...
 ```
 
-This starts the usual pipeline (tracker, MuJoCo viewer, web UI), records everything to
-`recordings/svm_guards_<time>/`, and opens a big prompt window (`capture/svm_guards.py`).
-- **Readable from across the room.** The window has a red **REC SVM TRAINING CAPTURE** banner and the current guard in
-  huge letters, and `spd-say` calls each guard out loud.
-- **Frame.** The tracker runs in the upright camera frame (`--world camera`), so face the camera at 1–1.5 m.
+**What starts.** Each capture starts the pipeline, records everything to `recordings/svm_guards[_fpv]_<time>/`, and
+opens a big prompt window (`capture/svm_guards.py`):
+- a red **REC SVM TRAINING CAPTURE** banner;
+- the current step in huge letters;
+- each step called out loud (`spd-say`).
 
-1. **Swing check.** Make 3 big cuts. It checks that the sword's velocity is captured:
-   - the Kalman tip speed must pass 1.5 m/s per cut;
-   - over ~0.5 s windows of continuous tracking, the mean Kalman velocity must match the measured motion across the
-     view (ratio 0.5–2; depth along the line of sight is ignored, since it is the noisy axis).
-
-   If the positions are too noisy (depth jumping more than 15 cm per frame), it says so instead: come closer, add
-   light. On good footage (session 165235) it passes with a ratio of 0.68: the velocity lags about 30% at 8 fps.
-2. **Guards.** Each guard is prompted in turn, 3 reps each:
+**The steps.**
+1. **Swing check.** Three big cuts, to check that sword velocity is captured.
+   - The Kalman tip speed must pass 1.5 m/s.
+   - Over ~0.5 s windows of continuous tracking, its mean must match the measured motion across the view
+     (ratio 0.5–2). Depth along the line of sight is the noisy axis and is ignored.
+   - If depth jumps more than 15 cm per frame, the check says "too noisy, come closer" instead.
+   - On session 165235 it passes with a ratio of 0.68: velocity lags ~30% at 8 fps.
+2. **Guards**, 3 reps each. Langort comes first: its hold sets the reference (below).
 
    | label | guard |
    |---|---|
+   | `langort` | Langort (long point) |
    | `vom_tag_right`, `vom_tag_left` | Vom Tag (roof, thumb grip) |
    | `alber` | Alber (fool) |
    | `pflug_right`, `pflug_left` | Pflug (plow) |
    | `ochs_right`, `ochs_left` | Ochs (ox) |
-   | `langort` | Langort (long point) |
 
-   Left / right is the side of *your* body the hilt is on. Take the guard and hold still. After 1 s still, the next
-   3 s are **labelled automatically**, then the next guard comes up.
-   - A brief detection dropout pauses the timer.
-   - Moving early restarts the hold.
-   - If the blade's elevation doesn't fit the guard, the window warns you; the label still follows the prompt, and
-     `rule_ok` records the warning.
-   - Keys: SPACE skip, R redo, B back, F full screen, Q save.
+   Left / right is the side of *your* body the hilt is on.
+   - **MOVE INTO THE GUARD.** A prompt only counts once the sword has moved (more than 15°, 12 cm or 0.8 m/s), so
+     the previous pose, still held, is never labelled as the new guard.
+   - **Hold still.** After 1 s still, the next 3 s are labelled automatically. A detection dropout under 1 s pauses
+     the timer; moving early restarts it.
+3. **Cuts**, labelled by velocity: `oberhau_right/left` and `unterhau_right/left`.
+   - **GET READY**: hold still for 0.5 s, so the wind-up isn't taken as the cut.
+   - **CUT NOW**: the segment runs from the tip passing 0.6 m/s until 0.25 s below it. It is kept if it peaks above
+     1.5 m/s with the sword measured, and all its rows get the cut's label.
+   - Otherwise the window shows AGAIN with the reason.
 
-**Output: `data/svm/guards_<time>.csv`.** One row per sword per frame, with the stream columns plus:
-- `measured, tip_speed, base_speed, w, elev_deg, toward`;
-- `label`: the guard id, `transition` or `cut_check`;
-- `phase, prompt, rep, rule_ok`.
+**Sanity rules only warn** (`rule_ok` column). The label always follows the prompt. The rules check:
+- blade elevation per guard;
+- hilt on the prompted side, once the reference is set;
+- Oberhau ends lower and Unterhau higher;
+- a cut from the right moves toward your left.
 
-**Output: `data/svm/guards_<time>.json`.** Purpose `svm_training`, the guards, holds, the velocity check, the speed at
-rest and the tracker flags. A copy goes into the recording folder as `svm_capture.json`.
+**FPV vs opponent (`shinai/guard_features.py`).** Every pose is mapped into the **fencer frame** of the sword's owner:
+x = the fencer's right, y = toward the opponent, z = up, origin = the session's Langort hilt.
 
-**Training.** Train on the `measured == 1` rows of the guard labels. Include `transition` as a "no guard" class.
+The view is detected per message:
+
+| view | when | forward | left / right |
+|---|---|---|---|
+| `fpv` | the stream comes from a placed (worn) camera (`@place` in `frame_id`) and the hilt is within 1.3 m of it | the camera's heading | as seen |
+| `opponent` | any other camera, including the opponent's FPV camera | from the fencer toward the camera | mirrored |
+
+The same guard then gives the same features from either camera:
+- blade and spine direction vectors (no wrapping angles);
+- hilt and tip position relative to the Langort hilt;
+- speeds and the tip velocity in fencer axes.
+
+Before the Langort hold, the reference falls back to the head (fpv) or the running hilt median (opponent). The
+trainer drops those rows unless `--orientation-only`.
+
+**Output.**
+- `data/svm/guards_<time>.csv`: stream columns, `label`, `phase`, `prompt`, `rep`, `rule_ok`, `view`, `ref_source`,
+  and the `f_*` features.
+- `.json`: purpose `svm_training`, holds, velocity check, reference, views, tracker flags.
+
+**Training: `analysis/train_guard_svm.py`.**
+- Model: StandardScaler + RBF SVC (balanced).
+- C and gamma are picked by cross-validation grouped by session.
+- The `none` class is transition frames that are moving (≥ 0.5 m/s). Still ones are dropped, since you are still
+  standing in a guard there.
+- It reports cross-validation by session and the **cross-view** score: train on fpv, test on opponent, and back.
+- Writes `data/svm/models/guard_svm.joblib` and `guard_svm_report.json`.
+
+**Synthetic check.** Simulated sessions of every guard and cut in both views (`tests/synth_guards.py`):
+- by-session cross-validation 0.99;
+- fpv → opponent 0.99;
+- opponent → fpv 0.98.
 
 ## 6. C++ tracker
 

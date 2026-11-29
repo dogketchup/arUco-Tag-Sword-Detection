@@ -1,29 +1,36 @@
 #!/usr/bin/env python3
-"""Guided SVM training capture: German Messer guards, labelled automatically while you hold them.
+"""Guided SVM training capture: German Messer guards and cuts, labelled automatically.
 
-    make capture-svm                       # tracker + MuJoCo viewer + recording + this prompter, in tmux
-    python capture/svm_guards.py --port 5007 [--reps 3] [--hold 3] [--guards ochs_left,ochs_right,langort]
+    make capture-svm                       # stereo camera facing you (opponent view)
+    make capture-svm-fpv                   # first-person camera on you (fpv view)
+    python capture/svm_guards.py --port 5007 [--reps 3] [--hold 3] [--guards ochs_left,langort] [--cuts oberhau_right]
 
-It listens to the tracker's pose stream (UDP) and shows one big prompt window, readable from across the room
-(and says the guard out loud with spd-say when it is installed):
+It listens to the tracker's pose stream (UDP) and shows one big prompt window, readable from across the room, and
+says each prompt out loud (spd-say).
 
-  1. SWING CHECK: make a few big cuts. This checks that the sword's velocity is captured: the Kalman tip speed
-     must reach a cut speed, and agree with the speed computed from the measured positions frame to frame.
-  2. GUARDS, in order, --reps times: the window names the guard and side (Vom Tag, Pflug and Ochs come as
-     RIGHT and LEFT = the side of YOUR body the hilt is on; Alber and Langort are central). Take it and hold still. Once the sword has
-     been still for --settle s, the next --hold s are labelled with that guard. Then the next guard comes up.
+  1. SWING CHECK: a few big cuts. Checks that the sword's velocity is captured: the Kalman tip speed must reach a
+     cut speed and match the measured motion across the view (see VelocityCheck).
+  2. GUARDS, --reps times, Langort first (it sets the fencer-frame reference). Vom Tag, Pflug and Ochs come as
+     RIGHT and LEFT = the side of YOUR body the hilt is on; Alber and Langort are central. Take the guard and hold
+     still: after --settle s still, the next --hold s are labelled with it.
+  3. CUTS: Oberhau and Unterhau, from the RIGHT and LEFT. Motions, so labelled by velocity: one segment from the
+     tip passing 0.6 m/s until 0.25 s below it, kept if it peaked above 1.5 m/s with the sword measured.
 
-Every sword message goes to data/svm/guards_<time>.csv (the stream CSV columns plus features and labels):
-  label     the guard id while it is being held; 'transition' between guards; 'cut_check' during the swing check
-  phase     check | prompt | settle | hold | done
-  prompt    the guard being asked for (also during transitions)
-  rule_ok   1 if the blade orientation is plausible for the prompted guard (a sanity rule, not the label)
-and data/svm/guards_<time>.json holds the purpose (svm_training), the guards, counts, the velocity check and
-the tracker flags. Assumes you face the camera and the tracker runs in the upright camera frame
-(--world camera; `make capture-svm` sets it): x right, y away from the camera, z up.
+FPV vs opponent: every pose is mapped into the fencer frame of the sword's owner (shinai/guard_features.py: x = the
+fencer's right, y = toward the opponent, z = up, origin = the Langort hilt), detected per message, so captures
+from a worn camera and from a camera facing you give the same features and train one SVM
+(analysis/train_guard_svm.py).
 
-Keys (prompt window): SPACE = skip / continue, R = redo the current guard, B = back one guard,
-F = full screen, Q / Esc = finish and save.
+Output data/svm/guards_<time>.csv: the stream CSV columns plus
+  measured, tip_speed, base_speed, w, elev_deg, toward
+  label      guard / cut id; 'transition' otherwise; 'cut_check' during the swing check
+  phase      check | prompt | settle | hold | armed | cut | done        prompt, rep: what was being asked for
+  rule_ok    1 if the pose / motion fits the prompt (a sanity rule; the label always follows the prompt)
+  view       fpv | opponent        ref_source: langort | head | running | none
+  f_*        the fencer-frame features (FEATURES)
+and guards_<time>.json: purpose svm_training, the prompts, holds, velocity check, reference, views, tracker flags.
+
+Keys (prompt window): SPACE = skip / continue, R = redo, B = back, F = full screen, Q / Esc = finish and save.
 """
 import argparse
 import csv
@@ -39,6 +46,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from shinai.guard_features import FEATURES, FencerFrame  # noqa: E402
 from shinai.stream import CSV_FIELDS, UdpReceiver, to_row  # noqa: E402
 
 # id: (display name, English, how to stand, (elev_min, elev_max) of the blade in degrees, must point forward)
@@ -49,17 +57,33 @@ GUARDS = {
     'ochs':    ('OCHS', 'ox', 'hilt beside the head, point down at the face', (-50, 20), True),
     'langort': ('LANGORT', 'long point', 'arms extended, blade level at the opponent', (-25, 25), True),
 }
+# cuts (motion, labelled by velocity): id: (name, English, how, -, -). Side = the side the cut starts from.
+CUTS = {
+    'oberhau':  ('OBERHAU', 'high cut', 'one full cut down from above, through the target', (-90, 90), False),
+    'unterhau': ('UNTERHAU', 'low cut', 'one full cut rising from below, through the target', (-90, 90), False),
+}
+ALL = {**GUARDS, **CUTS}
+DEFAULT_CUTS = ['oberhau_right', 'oberhau_left', 'unterhau_right', 'unterhau_left']
+CUT_START = 0.6         # m/s: tip speed that starts / ends a cut segment
+CUT_MIN_PEAK = 1.5      # m/s: a cut must reach this tip speed
+CUT_END_QUIET = 0.25    # s below CUT_START that ends the segment
+CUT_MAX_LEN = 2.5       # s: longer than this is not one cut
+CUT_READY = 0.5         # s still before a cut ("GET READY" -> "CUT NOW")
+MOVE_SPEED, MOVE_DEG, MOVE_M = 0.8, 15.0, 0.12   # a new guard prompt waits for a move: speed, or a pose change
+
 # left / right = the fencer's own side the hilt is on (facing the camera, your left is the camera's right).
 # Guards that are taken on either side get both by default; Alber and Langort are central (alber_left etc. work too).
 SIDED = ('vom_tag', 'pflug', 'ochs')
-DEFAULT_GUARDS = ['vom_tag_right', 'vom_tag_left', 'alber', 'pflug_right', 'pflug_left', 'ochs_right', 'ochs_left',
-                  'langort']
+# Langort first: its hold sets the session's reference hilt position (the origin of the fencer frame, see
+# shinai/guard_features.py), which makes the position features comparable between first-person and opponent views.
+DEFAULT_GUARDS = ['langort', 'vom_tag_right', 'vom_tag_left', 'alber', 'pflug_right', 'pflug_left', 'ochs_right',
+                  'ochs_left']
 
 
 def split_guard(g):
     """'ochs_left' -> ('ochs', 'left'); 'alber' -> ('alber', '')."""
     for side in ('left', 'right'):
-        if g.endswith('_' + side) and g[:-len(side) - 1] in GUARDS:
+        if g.endswith('_' + side) and g[:-len(side) - 1] in ALL:
             return g[:-len(side) - 1], side
     return g, ''
 
@@ -67,18 +91,37 @@ def split_guard(g):
 def guard_info(g):
     """(display name, English, how to stand, elevation range, must point forward) for a guard id with its side."""
     base, side = split_guard(g)
-    name, eng, how, rng, fwd = GUARDS[base]
+    name, eng, how, rng, fwd = ALL[base]
     if side:
         name = f'{name} {side.upper()}'
         eng = f'{eng}, {side}'
-        how = f'{how} - hilt on your {side.upper()}'
+        how = f'{how} - from your {side.upper()}' if base in CUTS else f'{how} - hilt on your {side.upper()}'
     return name, eng, how, rng, fwd
 
 
 def known_guard(g):
-    return split_guard(g)[0] in GUARDS
-EXTRA_FIELDS = ['measured', 'tip_speed', 'base_speed', 'w', 'elev_deg', 'toward', 'label', 'phase', 'prompt', 'rep',
-                'rule_ok']
+    return split_guard(g)[0] in ALL
+
+
+def is_cut(g):
+    return split_guard(g)[0] in CUTS
+
+
+def cut_rule(g, f0, f1):
+    """Sanity rule for a cut segment, from the first and last measured fencer-frame features: an Oberhau ends
+    lower than it starts, an Unterhau higher; a cut from the right moves the tip toward the fencer's left."""
+    base, side = split_guard(g)
+    dz, dx = f1['tip_z'] - f0['tip_z'], f1['tip_x'] - f0['tip_x']
+    if base == 'oberhau' and dz > -0.15:
+        return False, 'tip did not come down'
+    if base == 'unterhau' and dz < 0.15:
+        return False, 'tip did not rise'
+    if side == 'right' and dx > 0.05 or side == 'left' and dx < -0.05:
+        return False, f'cut went toward your {"right" if dx > 0 else "left"}'
+    return True, ''
+EXTRA_FIELDS = (['measured', 'tip_speed', 'base_speed', 'w', 'elev_deg', 'toward', 'label', 'phase', 'prompt', 'rep',
+                 'rule_ok', 'view', 'ref_source'] + ['f_' + k for k in FEATURES])
+_COL = {k: len(CSV_FIELDS) + i for i, k in enumerate(EXTRA_FIELDS)}
 
 CUT_SPEED = 1.5         # m/s: a cut must reach this tip speed (Kalman) for the velocity check
 CHECK_CUTS = 3          # cuts needed
@@ -86,21 +129,36 @@ CHECK_RATIO = (0.5, 2.0)  # median Kalman / measured across-view motion must lie
 NOISY_DEPTH = 0.15      # m: median frame-to-frame depth jump above which positions can't verify the velocity
 
 
-def blade_features(m):
-    p1, p2 = np.array(m['p1'], float), np.array(m['p2'], float)
-    d = p2 - p1
-    n = np.linalg.norm(d)
-    if n < 1e-6:
-        return 0.0, 0.0
-    d /= n
-    return math.degrees(math.asin(max(-1.0, min(1.0, d[2])))), float(-d[1])   # elevation, toward the camera
+def toward_of(f):
+    """Forward component of the blade direction in the fencer frame (1 = straight at the opponent)."""
+    return math.cos(math.radians(f['elev_deg'])) * math.cos(math.radians(f['yaw_deg']))
 
 
-def rule_ok(guard, elev, toward):
+def rule_ok(guard, elev, toward, hilt_x=None):
+    """Sanity rule (warns, never labels): blade elevation, pointing forward, and - once the Langort reference is
+    set (hilt_x given) - the hilt on the prompted side of the body."""
     lo, hi = guard_info(guard)[3]
     if not lo <= elev <= hi:
         return False
-    return toward > -0.2 if guard_info(guard)[4] else True
+    if guard_info(guard)[4] and toward <= -0.2:
+        return False
+    side = split_guard(guard)[1]
+    if side and hilt_x is not None:
+        return hilt_x > -0.05 if side == 'right' else hilt_x < 0.05
+    return True
+
+
+def rule_reason(guard, f, src):
+    elev, toward = f['elev_deg'], toward_of(f)
+    lo, hi = guard_info(guard)[3]
+    if not lo <= elev <= hi:
+        return f'blade at {elev:+.0f} deg'
+    if guard_info(guard)[4] and toward <= -0.2:
+        return 'blade not pointing forward'
+    side = split_guard(guard)[1]
+    if side and src == 'langort':
+        return f'hilt is on your {"left" if f["hilt_x"] < 0 else "right"}'
+    return ''
 
 
 class VelocityCheck:
@@ -200,7 +258,7 @@ class GuardCapture:
     Phases: check -> (prompt -> settle -> hold -> done) per guard per rep -> finished."""
 
     def __init__(self, guards, reps=3, hold=3.0, settle=1.0, still_v=0.3, still_w=1.5, sword='auto',
-                 skip_check=False, writer=None, say=None):
+                 skip_check=False, writer=None, say=None, view='auto'):
         self.guards, self.reps, self.hold, self.settle = guards, reps, hold, settle
         self.still_v, self.still_w, self.sword_arg = still_v, still_w, sword
         self.plan = [(r + 1, g) for r in range(reps) for g in guards]
@@ -223,6 +281,18 @@ class GuardCapture:
         self.flags = None
         self.rows = 0
         self.finished = False
+        self.frame = FencerFrame(view)                 # fpv / opponent -> one fencer frame (shinai/guard_features.py)
+        self.feats = None                              # (view, ref_source, features) of the last chosen message
+        self.views = {}                                # rows per view
+        self.hold_hilts = []
+        self.reference = None
+        self.cut = None                                # the cut segment being recorded
+        self.cut_buf = []                              # its rows, written once the cut is judged
+        self.buffering = False
+        self.flush = None                              # (label, rule_ok) for the buffered rows
+        self.last_cut = None                           # result of the last cut, for the window
+        self.moved = False
+        self.prompt_pose = None
         if self.phase == 'prompt':
             self._announce()
 
@@ -248,6 +318,8 @@ class GuardCapture:
         self.still_since = None
         self.hold_t = 0.0
         self.t_phase = None
+        self.moved = False                     # a new prompt counts only after the sword has moved (else the old
+        self.prompt_pose = None                # pose, still held, would be labelled as the new guard)
         if self.i >= len(self.plan):
             self.finished = True
             self.say('done, thank you')
@@ -281,23 +353,109 @@ class GuardCapture:
         if measured:
             self.seen[h['sword']] = t
         chosen = self.sword(t)
-        elev, toward = blade_features(m)
+        if h['sword'] == chosen:
+            self.frame.observe(m)
+        view, src, f = self.frame.features(m)
+        elev, toward = f['elev_deg'], toward_of(f)
         tip_s = float(np.linalg.norm(m['v2']))
         base_s = float(np.linalg.norm(m['v1']))
         wv = (h.get('kf') or {}).get('w')
         w = float(np.linalg.norm(wv)) if wv is not None else 0.0
         rep, g = self.current
         label, ok = '', ''
+        if h['sword'] == chosen:
+            self.views[view] = self.views.get(view, 0) + 1
         if h['sword'] == chosen and not self.finished:
             self.last = m
-            label, ok = self._step(m, t, measured, tip_s, base_s, w, elev, toward)
-        if self.writer:
-            self.writer.writerow(to_row(m) + [int(measured), round(tip_s, 4), round(base_s, 4), round(w, 4),
-                                             round(elev, 2), round(toward, 3), label if h['sword'] == chosen else '',
-                                             self.phase, g or '', rep or '', ok])
-            self.rows += 1
+            self.feats = (view, src, f)
+            label, ok = self._step(m, t, measured, tip_s, base_s, w, elev, toward, f, src, view)
+        row = to_row(m) + [int(measured), round(tip_s, 4), round(base_s, 4), round(w, 4), round(elev, 2),
+                           round(toward, 3), label if h['sword'] == chosen else '', self.phase, g or '', rep or '', ok,
+                           view, src] + [round(float(f[k]), 4) for k in FEATURES]
+        if h['sword'] == chosen and (self.buffering or self.flush):
+            self.cut_buf.append(row)                   # a cut is judged when it ends: label its rows then
+            if self.flush:
+                lab, rok = self.flush
+                for r in self.cut_buf:
+                    r[_COL['label']], r[_COL['rule_ok']], r[_COL['phase']] = lab, rok, 'cut'
+                    self._write(r)
+                self.cut_buf, self.flush = [], None
+        else:
+            self._write(row)
 
-    def _step(self, m, t, measured, tip_s, base_s, w, elev, toward):
+    def _write(self, row):
+        if self.writer:
+            self.writer.writerow(row)
+        self.rows += 1
+
+    def _hold_done(self, g, t, view):
+        self.holds[g] += 1
+        self.phase, self.t_phase = 'done', t
+        if split_guard(g)[0] == 'langort' and len(self.hold_hilts) >= 3:
+            self.frame.set_reference(self.hold_hilts, view)      # the session's fencer-frame origin
+            self.reference = {'source': 'langort', 'view': view,
+                              'hilt': [round(float(v), 4) for v in self.frame.ref]}
+
+    def _cut_step(self, m, t, measured, tip_s, f, g):
+        """Cuts are labelled by velocity: a segment starts when the tip passes CUT_START m/s and ends after
+        CUT_END_QUIET s below it. It counts if it peaked above CUT_MIN_PEAK m/s with >= 2 measured frames; all its
+        rows then get the cut's label, otherwise 'transition'."""
+        if self.phase == 'done':
+            if t - self.t_phase > 1.2:
+                self._goto(self.i + 1)
+            return 'transition', ''
+        valid = m['head']['valid']
+        if self.phase == 'prompt':                     # GET READY: still for CUT_READY s first, so moving into the
+            if valid and tip_s < self.still_v:         # starting position is not taken for the cut
+                self.still_since = self.still_since if self.still_since is not None else t
+                if t - self.still_since >= CUT_READY:
+                    self.phase = 'armed'
+            elif valid:
+                self.still_since = None
+            return 'transition', ''
+        if self.phase != 'cut':
+            if valid and tip_s > CUT_START:
+                self.phase, self.buffering = 'cut', True
+                self.cut = {'t0': t, 'peak': tip_s, 'quiet': None, 'f0': None, 'f1': None, 'n_meas': 0}
+            else:
+                return 'transition', ''
+        c = self.cut
+        if valid:
+            c['peak'] = max(c['peak'], tip_s)
+        if measured:
+            c['n_meas'] += 1
+            c['f0'] = c['f0'] or dict(f)
+            c['f1'] = dict(f)
+        if valid and tip_s < CUT_START:
+            c['quiet'] = c['quiet'] if c['quiet'] is not None else t
+        elif valid:
+            c['quiet'] = None
+        ended = (c['quiet'] is not None and t - c['quiet'] >= CUT_END_QUIET) or t - c['t0'] > CUT_MAX_LEN
+        if not ended:
+            return '', ''
+        self.buffering = False
+        good = c['peak'] >= CUT_MIN_PEAK and c['n_meas'] >= 2 and t - c['t0'] <= CUT_MAX_LEN + 0.5
+        if good:
+            rok, why = cut_rule(g, c['f0'], c['f1'])
+            self.holds[g] += 1
+            self.counts[g] += len(self.cut_buf) + 1
+            if not rok:
+                self.rule_misses[g] += 1
+            self.flush = (g, int(rok))
+            self.phase, self.t_phase = 'done', t
+            self.last_cut = {'ok': True, 'peak': c['peak'], 'why': why}
+            self.say('good')
+        else:
+            why = (f'too slow ({c["peak"]:.1f} m/s)' if c['peak'] < CUT_MIN_PEAK else
+                   'sword not seen during the cut' if c['n_meas'] < 2 else 'too long for one cut')
+            self.flush = ('transition', '')
+            self.phase, self.still_since = 'prompt', None
+            self.last_cut = {'ok': False, 'peak': c['peak'], 'why': why}
+            self.say('again')
+        self.cut = None
+        return '', ''
+
+    def _step(self, m, t, measured, tip_s, base_s, w, elev, toward, f=None, src=None, view=None):
         if self.phase == 'check':
             self.check.feed(m, t)
             if self.check.result()['passed']:
@@ -306,7 +464,10 @@ class GuardCapture:
                 self._goto(self.i)
             return 'cut_check', ''
         rep, g = self.current
-        ok = int(rule_ok(g, elev, toward))
+        if is_cut(g):
+            return self._cut_step(m, t, measured, tip_s, f, g)
+        hx = f['hilt_x'] if f is not None and src == 'langort' else None
+        ok = int(rule_ok(g, elev, toward, hx))
         if measured:
             self.last_meas_t = t
         valid = m['head']['valid'] and t - self.last_meas_t < 0.6
@@ -327,28 +488,37 @@ class GuardCapture:
                 self.t_phase = t
                 self.counts[g] += 1
                 self.rest_speeds.append(tip_s)
+                if measured:
+                    self.hold_hilts.append(np.asarray(m['p1'], float))
                 if not ok:
                     self.rule_misses[g] += 1
                 if self.hold_t >= self.hold:
-                    self.holds[g] += 1
-                    self.phase, self.t_phase = 'done', t
+                    self._hold_done(g, t, view)
                     self.say('good')
                 return g, ok
             if self.hold_t >= 0.6 * self.hold:                 # moved near the end: keep what was held
-                self.holds[g] += 1
-                self.phase, self.t_phase = 'done', t
+                self._hold_done(g, t, view)
                 return 'transition', ok
             self.phase, self.still_since = 'settle', None      # moved early: settle again
             return 'transition', ok
-        # prompt / settle: wait until the sword is still for `settle` s
+        # prompt / settle: wait until the sword has moved, then is still for `settle` s
         if dropout:
             return 'transition', ok
-        if still:
+        if valid and not self.moved:
+            p1, p2 = np.asarray(m['p1'], float), np.asarray(m['p2'], float)
+            d = (p2 - p1) / max(np.linalg.norm(p2 - p1), 1e-6)
+            if self.prompt_pose is None:
+                self.prompt_pose = (p1, d)
+            turned = math.degrees(math.acos(max(-1.0, min(1.0, float(d @ self.prompt_pose[1])))))
+            if tip_s > MOVE_SPEED or turned > MOVE_DEG or np.linalg.norm(p1 - self.prompt_pose[0]) > MOVE_M:
+                self.moved = True
+        if still and self.moved:
             if self.still_since is None:
                 self.still_since = t
             self.phase = 'settle'
             if t - self.still_since >= self.settle:
                 self.phase, self.t_phase, self.hold_t = 'hold', t, 0.0
+                self.hold_hilts = []
         else:
             self.still_since = None
             if self.phase == 'settle':
@@ -358,6 +528,7 @@ class GuardCapture:
     def summary(self):
         rs = np.array(self.rest_speeds) if self.rest_speeds else None
         return {'holds': self.holds, 'labelled_rows': self.counts, 'rule_misses': self.rule_misses,
+                'views': self.views, 'reference': self.reference,
                 'velocity_check': self.check_result or self.check.result(),
                 'tip_speed_at_rest_mps': None if rs is None else
                 {'median': round(float(np.median(rs)), 3), 'p90': round(float(np.percentile(rs, 90)), 3)},
@@ -405,41 +576,60 @@ def render(cap, now, connected, W=1280, H=720):
     else:
         rep, g = cap.current
         name, eng, how = guard_info(g)[:3]
-        col = {'prompt': (255, 255, 255), 'settle': (80, 220, 255), 'hold': (90, 255, 90), 'done': (90, 255, 90)}[cap.phase]
-        text(name, 0, 230, 5.0, col, 12, center=True)
+        col = {'prompt': (255, 255, 255), 'settle': (80, 220, 255), 'hold': (90, 255, 90), 'done': (90, 255, 90),
+               'cut': (80, 220, 255), 'armed': (90, 255, 90)}[cap.phase]
+        text(name, 0, 230, 5.0 if len(name) < 13 else 3.6, col, 12, center=True)
         text(f'({eng})   -   rep {rep}/{cap.reps}', 0, 290, 1.2, (220, 220, 220), 2, center=True)
         text(how, 0, 340, 1.0, (190, 190, 190), 2, center=True)
-        st = {'prompt': 'TAKE THE GUARD AND HOLD STILL', 'settle': 'HOLD STILL ...',
-              'hold': 'RECORDING - HOLD', 'done': 'GOOD'}[cap.phase]
+        cut = is_cut(g)
+        if cut:
+            st = {'prompt': 'GET READY - HOLD STILL', 'armed': 'CUT NOW', 'cut': 'CUTTING ...',
+                  'done': 'GOOD'}.get(cap.phase, '')
+            lc = cap.last_cut
+            if cap.phase == 'done' and lc:
+                st = f'GOOD - {lc["peak"]:.1f} m/s'
+            elif cap.phase == 'prompt' and lc and not lc['ok']:
+                st = f'AGAIN - {lc["why"]}'
+                col = (80, 160, 255)
+        else:
+            st = {'prompt': 'TAKE THE GUARD AND HOLD STILL', 'settle': 'HOLD STILL ...',
+                  'hold': 'RECORDING - HOLD', 'done': 'GOOD'}[cap.phase]
+            if cap.phase == 'prompt' and not cap.moved:
+                st = 'MOVE INTO THE GUARD'
         text(st, 0, 410, 1.6, col, 3, center=True)
         # progress bar of the hold
-        frac = {'prompt': 0.0, 'settle': 0.0, 'hold': cap.hold_t / cap.hold, 'done': 1.0}[cap.phase]
+        frac = {'prompt': 0.0, 'settle': 0.0, 'hold': cap.hold_t / cap.hold, 'done': 1.0, 'armed': 0.0,
+                'cut': min(cap.cut['peak'] / CUT_MIN_PEAK, 1.0) if cap.cut else 0.0}[cap.phase]
         if cap.phase == 'settle' and cap.still_since is not None and m:
             frac = 0.0
         x0, x1, y = 240, W - 240, 440
         cv2.rectangle(img, (x0, y), (x1, y + 26), (90, 90, 90), 2)
         cv2.rectangle(img, (x0 + 3, y + 3), (x0 + 3 + int((x1 - x0 - 6) * min(frac, 1.0)), y + 23), col, -1)
-        if m and cap.phase in ('settle', 'hold'):
-            elev, toward = blade_features(m)
-            if not rule_ok(g, elev, toward):
-                text(f'check: blade at {elev:+.0f} deg does not look like {name}', 0, 500, 0.9, (80, 160, 255), 2,
-                     center=True)
+        if cut and cap.phase == 'done' and cap.last_cut and cap.last_cut['why']:
+            text(f'check: {cap.last_cut["why"]} - does not look like {name}', 0, 500, 0.9, (80, 160, 255), 2,
+                 center=True)
+        if not cut and cap.feats and cap.phase in ('settle', 'hold'):
+            view, src, f = cap.feats
+            why = rule_reason(g, f, src)
+            if why:
+                text(f'check: {why} - does not look like {name}', 0, 500, 0.9, (80, 160, 255), 2, center=True)
     # checklist
     for k, g in enumerate(cap.guards):
         done = cap.holds[g]
         cur = (not cap.finished and cap.phase != 'check' and cap.current[1] == g)
         col = (90, 255, 90) if done >= cap.reps else ((80, 220, 255) if cur else (200, 200, 200))
-        text(f'{guard_info(g)[0]} {done}/{cap.reps}', 40 + 305 * (k % 4), 545 + 34 * (k // 4), 0.75, col, 2)
+        text(f'{guard_info(g)[0]} {done}/{cap.reps}', 40 + 305 * (k % 4), 530 + 30 * (k // 4), 0.7, col, 2)
     # tracking status
     if m:
         h = m['head']
         meas = h['base_seen'] or h['tip_seen']
         s = float(np.linalg.norm(m['v2']))
-        text(f'{h["sword"]}: {h["source"]}', 40, 620, 0.9, (90, 255, 90) if meas else (80, 80, 255), 2)
-        text(f'tip speed {s:4.1f} m/s', 420, 620, 0.9, (220, 220, 220), 2)
-        cv2.rectangle(img, (690, 600), (690 + int(min(s / 5.0, 1.0) * 300), 622), (90, 200, 255), -1)
+        view = cap.feats[0] if cap.feats else ''
+        text(f'{h["sword"]}: {h["source"]}   view: {view}', 40, 640, 0.8, (90, 255, 90) if meas else (80, 80, 255), 2)
+        text(f'tip speed {s:4.1f} m/s', 560, 640, 0.8, (220, 220, 220), 2)
+        cv2.rectangle(img, (800, 622), (800 + int(min(s / 5.0, 1.0) * 300), 642), (90, 200, 255), -1)
         if not meas:
-            text('SWORD NOT SEEN - face the camera, come closer (1-1.5 m), more light', 40, 670, 0.9,
+            text('SWORD NOT SEEN - face the camera, come closer (1-1.5 m), more light', 40, 675, 0.8,
                  (80, 80, 255), 2)
     text(f'rows {cap.rows}    SPACE skip   R redo   B back   F fullscreen   Q save+quit', 40, H - 18, 0.7,
          (150, 150, 150), 1)
@@ -461,6 +651,10 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--port', type=int, default=5007, help='UDP port the tracker sends to')
     ap.add_argument('--guards', default=','.join(DEFAULT_GUARDS), help='comma list, in order; a guard, optionally _left / _right: ' + ', '.join(GUARDS))
+    ap.add_argument('--cuts', default=','.join(DEFAULT_CUTS),
+                    help="cuts after the guards, labelled by velocity ('' = none): " + ', '.join(CUTS))
+    ap.add_argument('--view', default='auto', choices=['auto', 'fpv', 'opponent'],
+                    help='camera view for the fencer frame (auto: fpv when the camera is placed on this fencer)')
     ap.add_argument('--reps', type=int, default=3)
     ap.add_argument('--hold', type=float, default=3.0, help='seconds labelled per hold')
     ap.add_argument('--settle', type=float, default=1.0, help='seconds of stillness before labelling starts')
@@ -473,7 +667,7 @@ def main():
     ap.add_argument('--no-window', action='store_true', help='terminal only')
     ap.add_argument('--fullscreen', action='store_true')
     a = ap.parse_args()
-    guards = [g.strip() for g in a.guards.split(',') if g.strip()]
+    guards = [g.strip() for g in (a.guards + ',' + a.cuts).split(',') if g.strip()]
     bad = [g for g in guards if not known_guard(g)]
     if bad:
         sys.exit(f'unknown guard(s) {bad}; known: {", ".join(GUARDS)} (each optionally _left / _right)')
@@ -485,7 +679,7 @@ def main():
     w = csv.writer(fh)
     w.writerow(CSV_FIELDS + EXTRA_FIELDS)
     cap = GuardCapture(guards, a.reps, a.hold, a.settle, a.still_v, sword=a.sword, skip_check=a.skip_check,
-                       writer=w, say=speaker(not a.no_voice))
+                       view=a.view, writer=w, say=speaker(not a.no_voice))
     rx = UdpReceiver(a.port)
     print(f'[svm] SVM TRAINING CAPTURE: guards {", ".join(guards)} x{a.reps}, hold {a.hold} s; listening on UDP '
           f'{a.port}; writing {os.path.relpath(csv_path, ROOT)}', flush=True)
@@ -537,9 +731,11 @@ def main():
     except KeyboardInterrupt:
         pass
     fh.close()
-    meta = {'purpose': 'svm_training', 'task': 'German Messer guard classification',
-            'guards': {g: dict(zip(('name', 'english', 'how'), guard_info(g)[:3]), side=split_guard(g)[1] or 'centre')
-                       for g in guards},
+    meta = {'purpose': 'svm_training', 'task': 'German Messer guard and cut classification',
+            'guards': {g: dict(zip(('name', 'english', 'how'), guard_info(g)[:3]), side=split_guard(g)[1] or 'centre',
+                               kind='cut' if is_cut(g) else 'guard') for g in guards},
+            'cut_rule': {'start_mps': CUT_START, 'min_peak_mps': CUT_MIN_PEAK, 'end_quiet_s': CUT_END_QUIET,
+                         'max_len_s': CUT_MAX_LEN},
             'labels': guards + ['transition', 'cut_check'], 'reps': a.reps, 'hold_s': a.hold, 'settle_s': a.settle,
             'still_v_mps': a.still_v, 'csv': os.path.relpath(csv_path, ROOT), 'session_dir': a.session_dir,
             'tracker_flags': cap.flags, 'started': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t_start)),

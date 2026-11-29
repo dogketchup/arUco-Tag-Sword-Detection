@@ -32,20 +32,24 @@ def run(cap, t0, t1, elev, fps=8, **kw):
 def test_holds_are_labelled_in_order():
     buf = io.StringIO()
     w = csv.writer(buf)
+    w.writerow(sg.CSV_FIELDS + sg.EXTRA_FIELDS)
     said = []
     cap = sg.GuardCapture(['pflug', 'alber'], reps=1, hold=2.0, settle=1.0, skip_check=True, writer=w,
                           say=said.append)
     assert said == ['pflug']
-    t = run(cap, 0.0, 3.6, 30)                                  # settle 1 s + hold 2 s
+    t = run(cap, 0.0, 0.5, 30, v=1.0)                           # move into the guard
+    t = run(cap, t, t + 3.6, 30)                                # settle 1 s + hold 2 s
     assert cap.holds['pflug'] == 1 and cap.phase == 'done'
-    t = run(cap, t, t + 1.5, 30, v=2.0)                          # move to the next guard
-    assert cap.current[1] == 'alber'
+    t = run(cap, t, t + 1.5, 30)                                 # still in Pflug after GOOD: must NOT count
+    assert cap.current[1] == 'alber' and cap.holds['alber'] == 0 and cap.phase == 'prompt'
+    t = run(cap, t, t + 0.5, -40, v=2.0)                         # move to the next guard
     t = run(cap, t, t + 1.5, -40)
     t = run(cap, t, t + 0.6, -40, seen=False, valid=False)      # dropout inside the hold: pauses, no reset
     run(cap, t, t + 2.5, -40)
     assert cap.holds['alber'] == 1
-    rows = list(csv.reader(io.StringIO(buf.getvalue())))
-    labels = [r[-5] for r in rows]
+    rows = list(csv.DictReader(io.StringIO(buf.getvalue())))
+    labels = [r['label'] for r in rows]
+    assert {r['view'] for r in rows} == {'opponent'}
     assert labels.count('pflug') >= 15 and labels.count('alber') >= 15 and 'transition' in labels
     assert cap.rule_misses == {'pflug': 0, 'alber': 0}           # elevations match the sanity rules
     assert cap.summary()['tip_speed_at_rest_mps']['median'] == 0.0
@@ -90,4 +94,87 @@ def test_sides():
     assert not sg.known_guard('kick_left')
     said = []
     cap = sg.GuardCapture(sg.DEFAULT_GUARDS, reps=1, skip_check=True, say=said.append)
-    assert said == ['vom tag right'] and len(cap.plan) == 8
+    assert said == ['langort'] and len(cap.plan) == 8           # Langort first: it sets the reference
+
+
+# ---- fpv vs opponent: the same guard gives the same fencer-frame features from either camera
+from shinai.guard_features import FencerFrame  # noqa: E402
+
+
+def pose_msg(p1, p2, frame_id, spine=(0, 0, 1)):
+    return {'head': {'t': 0.0, 'frame': 0, 'sword': 'sword_1', 'valid': True, 'base_seen': True, 'tip_seen': False,
+                     'frame_id': frame_id, 'spine': list(spine), 'kf': {'w': [0, 0, 0]}},
+            'p1': list(p1), 'p2': list(p2), 'v1': [0, 0, 0], 'v2': [0, 0, 0]}
+
+
+def fencer_to_stream_fpv(q, head=np.array([0.0, 0.0, 1.5])):
+    return head + q                                   # placed at the origin, yaw 0: fencer axes = stream axes
+
+
+def fencer_to_stream_opp(q, body=np.array([0.0, 3.0, 1.1])):
+    return body + np.array([-q[0], -q[1], q[2]])      # fencer 3 m in front of the camera, facing it (mirrored)
+
+
+def test_views_agree():
+    # a right Ochs in fencer axes: hilt right of the head, point forward and down, relative to the Langort hilt
+    langort = np.array([0.0, 0.45, -0.45])
+    hilt = langort + np.array([0.20, -0.25, 0.40])
+    tip = hilt + 0.81 * np.array([-0.25, 0.85, -0.30]) / np.linalg.norm([-0.25, 0.85, -0.30])
+    out = {}
+    for view, to_stream, fid in (('fpv', fencer_to_stream_fpv, 'camera_upright@place(0,0,1.5,0)'),
+                                 ('opponent', fencer_to_stream_opp, 'camera_upright')):
+        fr = FencerFrame()
+        ref = to_stream(langort)
+        fr.set_reference([ref, ref, ref], view)
+        v, src, f = fr.features(pose_msg(to_stream(hilt), to_stream(tip), fid))
+        assert v == view and src == 'langort'
+        out[view] = f
+    for k in ('elev_deg', 'yaw_deg', 'hilt_x', 'hilt_y', 'hilt_z', 'tip_x', 'tip_z'):
+        assert abs(out['fpv'][k] - out['opponent'][k]) < 1e-6, k
+    assert out['fpv']['hilt_x'] > 0.15                   # hilt on the fencer's RIGHT in both views
+
+
+def test_opponent_fpv_camera_is_opponent_view():
+    # fencer 2's FPV camera (placed 2.5 m away, facing back) sees fencer 1's sword: that is an opponent view
+    fr = FencerFrame()
+    m = pose_msg([0.2, 0.4, 1.2], [0.2, 1.2, 1.2], 'camera_upright@place(0,2.5,1.5,180)')
+    assert fr.view_of(m) == 'opponent'
+    m2 = pose_msg([0.2, 2.1, 1.2], [0.2, 1.3, 1.2], 'camera_upright@place(0,2.5,1.5,180)')
+    assert fr.view_of(m2) == 'fpv'                       # its own sword, within reach of the camera
+    v, src, f = fr.features(m2)
+    assert abs(f['yaw_deg']) < 1e-6 and abs(f['elev_deg']) < 1e-6   # pointing straight at the opponent
+
+
+# ---- cuts (velocity-labelled) and the full fpv / opponent pipeline
+import subprocess  # noqa: E402
+import json  # noqa: E402
+import synth_guards  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
+def test_cuts_and_guards_both_views():
+    for view in ('fpv', 'opponent'):
+        text, cap = synth_guards.session(view, reps=1, seed=1)
+        assert cap.finished
+        assert all(v == 1 for v in cap.holds.values()), cap.holds
+        assert cap.reference and cap.reference['view'] == view
+        assert sum(cap.rule_misses.values()) == 0, cap.rule_misses   # poses and cut directions pass the sanity rules
+        rows = list(csv.DictReader(io.StringIO(text)))
+        assert {r['view'] for r in rows if r['label']} == {view}
+        cut_rows = [r for r in rows if r['label'] == 'oberhau_right']
+        assert 3 <= len(cut_rows) <= 12 and max(float(r['tip_speed']) for r in cut_rows) > 1.5
+
+
+def test_train_cross_view(tmp_path):
+    for view, seed in (('fpv', 2), ('opponent', 3)):
+        text, _ = synth_guards.session(view, reps=2, seed=seed)
+        (tmp_path / f'guards_{view}.csv').write_text(text)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    subprocess.run([sys.executable, os.path.join(root, 'analysis', 'train_guard_svm.py'),
+                    str(tmp_path / 'guards_fpv.csv'), str(tmp_path / 'guards_opponent.csv'), '--out', str(tmp_path)],
+                   check=True, capture_output=True)
+    rep = json.loads((tmp_path / 'guard_svm_report.json').read_text())
+    assert set(rep['labels']) >= set(synth_guards.GUARD_POSE) | set(synth_guards.CUT_PATH)
+    for k in ('fpv->opponent', 'opponent->fpv'):
+        assert rep['cross_view'][k]['accuracy'] > 0.85, (k, rep['cross_view'][k]['accuracy'])

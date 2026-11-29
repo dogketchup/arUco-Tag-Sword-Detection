@@ -1729,3 +1729,37 @@ Mid-turn:
   - The external view needs a per-session reference, e.g. the Langort hold, or a locked world frame for floor height.
 - Train one SVM on both, with view as a feature or for evaluation. Check by training on one view and testing on the other.
 - Offered to implement it in capture/svm_guards.py plus a trainer.
+
+## Prompt 68 — 2026-11-29
+> yes build the adaptive fpv vs opponent handler
+
+### Mid-turn addition
+> if velocity is needed add oberhau and unterhau
+
+**Summary of what was done:**
+- New `shinai/guard_features.py` (`FencerFrame`): maps every pose into the fencer frame of the sword's owner (x = fencer's right, y = toward the opponent, z = up, origin = the session's Langort hilt).
+  - View detected per message. fpv: `@place` in frame_id and hilt within 1.3 m of the placed camera; forward = camera heading. opponent: any other camera, including the opponent's FPV; forward = toward the camera, left/right mirrored.
+  - Reference fallbacks: head offset (fpv) or running hilt median (opponent).
+  - Features: elev/yaw/roll (CSV and rules), blade and spine unit vectors, hilt/tip position, speeds, tip velocity in fencer axes.
+  - `SVM_FEATURES` uses the vectors, because yaw wraps at ±180° for blades pointing up and back.
+- `capture/svm_guards.py`:
+  - Langort first (it sets the reference); `--view`; `view` / `ref_source` / `f_*` columns.
+  - Side-of-body sanity rule once the reference is set.
+  - Bug fix: a new prompt now waits for a move (>15°, 12 cm or 0.8 m/s). Before, a still-held previous guard got labelled as the next one (found with the synthetic sessions).
+  - Cuts `oberhau_right/left` and `unterhau_right/left`, labelled by velocity:
+    - GET READY (0.5 s still), then CUT NOW;
+    - segment from 0.6 m/s until 0.25 s below it, kept if peak ≥ 1.5 m/s with ≥ 2 measured frames;
+    - rows buffered and labelled when judged;
+    - sanity: Oberhau ends lower, Unterhau higher; a cut from the right moves left.
+  - 12-item checklist; the view is shown in the window.
+- New `analysis/train_guard_svm.py`:
+  - StandardScaler + RBF SVC; C and gamma by session-grouped grid search.
+  - `none` = moving transitions only.
+  - Session-grouped CV and cross-view (fpv->opponent and back); reports guard+cut accuracy separately.
+  - Saves `data/svm/models/guard_svm.joblib` + report. No pandas needed.
+- scikit-learn added to the venv and requirements.txt.
+- Makefile: `capture-svm-fpv` (`make fpv SVM=1`, recording + prompter pane), `train-svm`, `SVM_CUTS`, shared `svm-intro` listing (now with cuts, Langort first). The fpv recipe gained the SVM pane and RECORD_DIR.
+- `tests/synth_guards.py` simulates all guards and cuts in both views. `tests/test_svm_guards.py` has 8 tests, including view agreement and train cross-view > 0.85.
+  - Synthetic result: CV 0.986; fpv->opponent 0.991; opponent->fpv 0.981.
+- Real FPV replay (IMG_7608): stream detected as `fpv`; speeds while still had a median of 0.01 m/s.
+- TUTORIAL 5e rewritten. 36 tests pass.
