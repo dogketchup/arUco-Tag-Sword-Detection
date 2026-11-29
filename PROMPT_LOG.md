@@ -1545,3 +1545,24 @@ Mid-turn:
 **Summary of what was done:**
 - Confirmed `export/full_demo/shinai_full_demo_9ecf675.mp4` exists (1920x1080, 116.4 s, 30 MB).
 - Stopped a leftover background waiter that was polling for a benchmark report that will never be written (`BENCHMARK_cf3217f*`).
+
+## Prompt 54 — 2026-11-28
+> do a write up of whats happening in the video
+
+**Summary of what was done:**
+- Wrote `docs/DEMO_VIDEO.md`: timeline with timestamps; screen layout; meaning of every state label, HUD field and overlay; segment-by-segment narrative.
+- Per-segment statistics from the recorded streams (25 s windows):
+  - 171339: sword_1 99% measured; sword_2 20% (5 ghost episodes, longest 3.6 s).
+  - 165235: sword_2 93% measured; sword_1 8% (ghost up to 7.9 s, tip sigma 1.4 m).
+  - ROI clip: 89 vs 98 of 148 frames measured.
+- Found two issues and documented them:
+  - The predicted ellipse is drawn light blue (BGR 255,160,0), but the card and ROI doc call it orange.
+  - The renderer's fallback ghost continues after the tracker's 8 s GHOST_MAX ("GHOST 9.06s" is visible).
+
+## Prompt 55 — 2026-11-28
+> does make up run a full pipeline live feed? with the newest filters?
+
+**Summary of what was done:**
+- Answered from the Makefile: `make up` runs the live pipeline (camera -> tracker -> UDP -> MuJoCo viewer + web UI + status pane).
+- The newest filters are opt-in: RIGID, ROI and LINES default to 0; adaptive noise defaults on.
+- Use `make up RIGID=1 ROI=1 LINES=1` (the demo flags). Blur stays off (it hurt in the benchmark).
