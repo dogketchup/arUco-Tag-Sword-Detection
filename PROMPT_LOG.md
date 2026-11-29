@@ -1846,3 +1846,21 @@ Mid-turn:
   - A first run was started before the HAND_FRESH change, then stopped to free CPU for the live FPV capture; it needs a re-run.
 - FPV = the same stereo camera: Makefile defaults are now `FPV1=sbs:auto`, `CALIB1=calibration/stereo.json`, `FPV_SIZE=3200x1200` (was mono:0 + fpv1.json). Docs updated.
 - Smoke test on the live camera: the FPV tracker starts (`[camera] USB 32e4:2b10 -> /dev/video2`, frame `camera_upright@place(0,0,1.5,0)`), no errors. No tmux session was running. User cleared to run `make capture-svm-fpv`.
+
+## Prompt 74 — 2026-11-29
+> gettung hilt on left does not lkook liket thumbtag left warning but hilt is on my left
+
+**Summary of what was done:** checked the live FPV capture (`data/svm/guards_20261129_013822`, recording `svm_guards_fpv_20261129_013818`; user on sword_1; stopped after 83 s with Langort + Vom Tag right done).
+- Warning bug: `rule_reason()` returned "hilt is on your <side>" for every sided guard once the reference was set, even on the correct side. The data agreed with the user: Vom Tag left hilt_x -0.10 to -0.26 m, rule_ok = 1. It now reports only a wrong side.
+- Langort read as blade pointing back and up (yaw -178°, elev ~50°); the picture shows a correct FPV Langort.
+  - Raw measurement was right; the replayed tracker was right. Live, one single-eye mirrored frame (13) entered.
+  - At 0.6 m the stereo fit of the hilt cube is poor (9.4 px rms; stereo depth 0.73 vs mono 0.56 m), so `estimate()` picked among single-eye IPPE candidates by previous pose and carried the mirror forward.
+  - The rigid filter never re-anchored: it needs 3 agreeing rejections within 0.3 s, which is impossible at 4.5 fps.
+- Fixes:
+  - `pose.estimate`: with tags seen by both eyes, the candidate whose face plane matches the TRIANGULATED plane wins (stereo decides the tilt even with a poor fit). Verified on live frames 13 and 20: same result whichever mirror pose is the previous one.
+  - `rigid_kf`: re-anchor window 1.5 s (`REANCHOR_WINDOW`), and 2 agreeing rejections suffice for stereo (`update_cube(trusted=)`).
+- Worn camera tilt: FPV level Langort read ~35° up (camera looks down; the upright frame assumes a level camera).
+  - `FencerFrame.set_reference(..., dirs)`: the Langort blade defines forward = level for fpv (opponent view keeps gravity, forward = horizontal Langort); up = the camera's up made perpendicular; refreshed every Langort rep.
+  - Elevation rule skipped for fpv before the reference.
+  - Capture and retrack pass the Langort directions; the reference JSON has `axes`.
+- Tests: `test_tilted_worn_camera_matches_opponent` (35° pitched worn camera vs opponent: cross-view > 0.85). Full suite 41 passed.

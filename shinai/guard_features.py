@@ -59,6 +59,7 @@ class FencerFrame:
         assert view in ('auto', 'fpv', 'opponent')
         self.view_arg = view
         self.ref = None                 # reference hilt position in the stream's frame
+        self.ref_axes = None            # fencer axes (rows: right, forward, up) from the Langort blade, if given
         self.ref_view = None
         self.ref_source = None
         self.recent = deque(maxlen=running_n)
@@ -78,14 +79,28 @@ class FencerFrame:
         pl = parse_place(m['head'].get('frame_id'))
         return (pl[0], pl[1]) if pl else (np.zeros(3), 0.0)  # upright camera frame: camera at the origin, yaw 0
 
-    def set_reference(self, hilts, view):
-        """The fencer's Langort hilt positions (stream frame) -> the session's origin."""
+    def set_reference(self, hilts, view, dirs=None):
+        """The fencer's Langort hilt positions (stream frame) -> the session's origin. dirs: the Langort blade
+        directions -> the fencer axes too: forward = the Langort blade, LEVEL by definition (a worn camera looks down
+        at the hands, so its 'up' is tilted: a level Langort reads ~35 deg up; this removes that), up = the camera's
+        up made perpendicular to it (assumes the camera is not rolled), right = forward x up."""
         self.ref = np.median(np.asarray(hilts, float), axis=0)
         self.ref_view = view
         self.ref_source = 'langort'
+        self.ref_axes = None
+        if dirs is not None and len(dirs) >= 3:
+            f = np.median(np.asarray(dirs, float), axis=0)
+            f[2] = f[2] if view == 'fpv' else 0.0     # opponent view: the static camera is level, keep gravity
+            f /= max(np.linalg.norm(f), 1e-9)
+            up = np.array([0, 0, 1.0]) - f[2] * f
+            if np.linalg.norm(up) > 0.3:
+                up /= np.linalg.norm(up)
+                self.ref_axes = np.stack([np.cross(f, up), f, up])
 
     def axes_origin(self, m, view):
         cam, yaw = self.camera(m)
+        if self.ref_axes is not None and self.ref is not None and self.ref_view == view:
+            return self.ref_axes, self.ref, 'langort'
         if view == 'fpv':
             fwd = heading(yaw)
             if self.ref is not None and self.ref_view == 'fpv':

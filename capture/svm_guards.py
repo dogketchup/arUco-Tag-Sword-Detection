@@ -139,11 +139,11 @@ def toward_of(f):
     return math.cos(math.radians(f['elev_deg'])) * math.cos(math.radians(f['yaw_deg']))
 
 
-def rule_ok(guard, elev, toward, hilt_x=None):
+def rule_ok(guard, elev, toward, hilt_x=None, level_known=True):
     """Sanity rule (warns, never labels): blade elevation, pointing forward, and - once the Langort reference is
     set (hilt_x given) - the hilt on the prompted side of the body."""
     lo, hi = guard_info(guard)[3]
-    if not lo <= elev <= hi:
+    if level_known and not lo <= elev <= hi:
         return False
     if guard_info(guard)[4] and toward <= -0.2:
         return False
@@ -153,16 +153,19 @@ def rule_ok(guard, elev, toward, hilt_x=None):
     return True
 
 
-def rule_reason(guard, f, src):
+def rule_reason(guard, f, src, level_known=True):
+    """Why the pose does not fit the prompted guard ('' if it does)."""
     elev, toward = f['elev_deg'], toward_of(f)
     lo, hi = guard_info(guard)[3]
-    if not lo <= elev <= hi:
+    if level_known and not lo <= elev <= hi:
         return f'blade at {elev:+.0f} deg'
     if guard_info(guard)[4] and toward <= -0.2:
         return 'blade not pointing forward'
     side = split_guard(guard)[1]
     if side and src == 'langort':
-        return f'hilt is on your {"left" if f["hilt_x"] < 0 else "right"}'
+        hx = f['hilt_x']
+        if (side == 'right' and hx <= -0.05) or (side == 'left' and hx >= 0.05):   # only when it is the WRONG side
+            return f'hilt is on your {"left" if hx < 0 else "right"}'
     return ''
 
 
@@ -291,6 +294,7 @@ class GuardCapture:
         self.feats = None                              # (view, ref_source, features) of the last chosen message
         self.views = {}                                # rows per view
         self.hold_hilts = []
+        self.hold_dirs = []
         self.reference = None
         self.cut = None                                # the cut segment being recorded
         self.cut_buf = []                              # its rows, written once the cut is judged
@@ -401,9 +405,11 @@ class GuardCapture:
         self.holds[g] += 1
         self.phase, self.t_phase = 'done', t
         if split_guard(g)[0] == 'langort' and len(self.hold_hilts) >= 3:
-            self.frame.set_reference(self.hold_hilts, view)      # the session's fencer-frame origin
+            self.frame.set_reference(self.hold_hilts, view, self.hold_dirs)   # fencer-frame origin (+ axes)
             self.reference = {'source': 'langort', 'view': view,
-                              'hilt': [round(float(v), 4) for v in self.frame.ref]}
+                              'hilt': [round(float(v), 4) for v in self.frame.ref],
+                              'axes': None if self.frame.ref_axes is None else
+                              [[round(float(v), 4) for v in r] for r in self.frame.ref_axes]}
 
     def _cut_step(self, m, t, measured, tip_s, f, g):
         """Cuts are labelled by velocity: a segment starts when the tip passes CUT_START m/s and ends after
@@ -476,7 +482,8 @@ class GuardCapture:
         if is_cut(g):
             return self._cut_step(m, t, measured, tip_s, f, g)
         hx = f['hilt_x'] if f is not None and src == 'langort' else None
-        ok = int(rule_ok(g, elev, toward, hx))
+        # a worn camera's tilt is only known once the Langort reference sets level: no elevation rule before
+        ok = int(rule_ok(g, elev, toward, hx, level_known=not (view == 'fpv' and src != 'langort')))
         if self.phase == 'done':
             if t - self.t_phase > 1.2:
                 self._goto(self.i + 1)
@@ -509,6 +516,8 @@ class GuardCapture:
                 self.counts[g] += 1
                 self.rest_speeds.append(tip_s)
                 self.hold_hilts.append(np.asarray(m['p1'], float))
+                d = np.asarray(m['p2'], float) - np.asarray(m['p1'], float)
+                self.hold_dirs.append(d / max(np.linalg.norm(d), 1e-9))
                 if not plausible(f, src)[0]:
                     self.implausible[g] += 1
                 if not ok:
@@ -535,7 +544,7 @@ class GuardCapture:
             self.phase = 'settle'
             if t - self.still_since >= self.settle and self.settle_n >= 2:
                 self.phase, self.t_phase, self.hold_t, self.hold_n = 'hold', t, 0.0, 0
-                self.hold_hilts = []
+                self.hold_hilts, self.hold_dirs = [], []
         elif moving:
             self.still_since = None
             if self.phase == 'settle':
@@ -628,7 +637,7 @@ def render(cap, now, connected, W=1280, H=720):
                  center=True)
         if not cut and cap.feats and cap.phase in ('settle', 'hold'):
             view, src, f = cap.feats
-            why = rule_reason(g, f, src)
+            why = rule_reason(g, f, src, level_known=not (view == 'fpv' and src != 'langort'))
             bad, reason = plausible(f, src)
             if not bad:
                 why = (f'{reason}: mirrored pose (only the tip cube seen) - turn so the hilt cube shows'

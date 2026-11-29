@@ -235,3 +235,20 @@ def test_sparse_detections_still_hold():
         if cap.holds['ochs_right']:
             break
     assert cap.holds['ochs_right'] == 1, (cap.phase, cap.hold_t, cap.hold_n)
+
+
+def test_tilted_worn_camera_matches_opponent(tmp_path):
+    """A worn camera looking 35 deg down: once the Langort hold sets level, its features match the opponent view
+    (a model trained on one works on the other)."""
+    for view, seed in (('fpv_tilted', 4), ('opponent', 5)):
+        text, cap = synth_guards.session(view, reps=2, seed=seed, guards=sg.DEFAULT_GUARDS)
+        assert cap.reference and cap.reference['axes'] is not None
+        assert sum(cap.rule_misses.values()) <= 3, cap.rule_misses
+        (tmp_path / f'guards_{view}.csv').write_text(text)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    subprocess.run([sys.executable, os.path.join(root, 'analysis', 'train_guard_svm.py'),
+                    str(tmp_path / 'guards_fpv_tilted.csv'), str(tmp_path / 'guards_opponent.csv'), '--out',
+                    str(tmp_path)], check=True, capture_output=True)
+    rep = json.loads((tmp_path / 'guard_svm_report.json').read_text())
+    for k in ('fpv->opponent', 'opponent->fpv'):
+        assert rep['cross_view'][k]['accuracy'] > 0.85, (k, rep['cross_view'][k]['accuracy'])

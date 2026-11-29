@@ -168,6 +168,22 @@ def _pnp(body, obs, K, D, prev_T=None):
     return T_from_rt(r.reshape(3), t.reshape(3))
 
 
+def _plane_normal(P):
+    P = np.asarray(P, float)
+    return np.linalg.svd(P - P.mean(0))[2][-1]
+
+
+def _stereo_normal(cal, o1, o2, shared):
+    """Unit normal (camera 1) of the plane through the triangulated corners of the tags both eyes see."""
+    try:
+        X = triangulate(cal, np.concatenate([o1[i] for i in shared]), np.concatenate([o2[i] for i in shared]))
+    except Exception:  # noqa: BLE001
+        return None
+    if len(X) < 4 or not np.all(X[:, 2] > 0):
+        return None
+    return _plane_normal(X)
+
+
 def _coplanar(body, ids, tol=1e-4):
     P = body.points(sorted(ids))
     return np.linalg.svd(P - P.mean(0), compute_uv=False)[-1] / np.sqrt(len(P)) < tol
@@ -229,9 +245,15 @@ def estimate(body, det1, det2, cal, prev_T=None, max_err_px=4.0, min_tag_px=8.0)
     if worst > 3 * max_err_px:
         return None
     # Planar ambiguity: when every seen tag lies on ONE face, a mirrored pose can fit almost as well
-    # (measured: a 42 deg flip at 0.78 px rms, stereo, 1.2 m). Refine both IPPE solutions in both eyes
-    # and, among those that fit about as well, keep the one nearest the previous pose.
-    if prev_T is not None and _coplanar(body, set(o1) | set(o2)):
+    # (measured: a 42 deg flip at 0.78 px rms, stereo, 1.2 m). Refine both IPPE solutions in both eyes and,
+    # among those that fit about as well, keep:
+    #  - with tags seen by BOTH eyes: the one whose face plane matches the TRIANGULATED plane. Stereo fixes the
+    #    face's tilt even when its fit is poor (close range: measured 9.4 px stereo rms at 0.6 m, while each eye
+    #    alone fits at 1 px) - and the tilt is exactly what tells the two mirror poses apart;
+    #  - else the one nearest the previous pose (one eye: no other information; this can carry a mirrored pose
+    #    forward, which is why stereo decides whenever it can).
+    shared_all = sorted(set(o1) & set(o2))
+    if (prev_T is not None or shared_all) and _coplanar(body, set(o1) | set(o2)):
         cands = [(rms, T)]
         for cam, o in ((0, o1), (1, o2)):
             if not o:
@@ -249,10 +271,16 @@ def estimate(body, det1, det2, cal, prev_T=None, max_err_px=4.0, min_tag_px=8.0)
                     cands.append(refine(T0, views, cal)[::-1])
             break
         ok = [c for c in cands if c[0] < 1.5 * min(c[0] for c in cands) + 0.3]
-
-        def ang(Tc):
-            return np.arccos(np.clip((np.trace(prev_T[:3, :3].T @ Tc[:3, :3]) - 1) / 2, -1, 1))
-        rms, T = min(ok, key=lambda c: ang(c[1]))
+        n_st = _stereo_normal(cal, o1, o2, shared_all) if shared_all else None
+        n_body = _plane_normal(body.points(shared_all)) if n_st is not None else None
+        if n_st is not None:
+            def tilt(Tc):                                  # angle between the face planes (lines: sign-free)
+                return np.arccos(np.clip(abs(float(n_st @ (Tc[:3, :3] @ n_body))), 0, 1))
+            rms, T = min(cands, key=lambda c: (c[0] > 3 * min(x[0] for x in cands) + 1.0, tilt(c[1])))
+        else:
+            def ang(Tc):
+                return np.arccos(np.clip((np.trace(prev_T[:3, :3].T @ Tc[:3, :3]) - 1) / 2, -1, 1))
+            rms, T = min(ok, key=lambda c: ang(c[1]))
     if o1 and o2 and set(o1) & set(o2):
         mode = 'stereo'
     elif o2 and not o1:

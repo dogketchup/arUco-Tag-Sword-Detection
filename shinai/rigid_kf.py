@@ -37,6 +37,7 @@ SIG_COAST_V = 1.0       # m/s
 SIG_COAST_W = 3.0       # rad/s
 MAX_SIG_P = 0.8         # m   (arm's reach)
 MAX_SIG_TH = np.pi / 2  # rad
+REANCHOR_WINDOW = 1.5   # s: rejected orientations within this long that agree re-anchor the filter
 GHOST_MAX = 8.0         # s: the tracker keeps sending the filter's prediction (source 'ghost') this long
 
 
@@ -212,7 +213,7 @@ class RigidBodyKF:
         return True, d2
 
     # ------------------------------------------------------------------ measurements
-    def update_cube(self, T_world_cube, T_sword_cube, t, sig_p, sig_th, use_rot=True, Rp=None):
+    def update_cube(self, T_world_cube, T_sword_cube, t, sig_p, sig_th, use_rot=True, Rp=None, trusted=False):
         """A cube's measured pose (world). T_sword_cube = identity for the base cube, T_sword_tip for the tip.
         use_rot=False: position only (e.g. a tip cube whose mount twist was never measured - its orientation would
         disagree with the base cube's by that unknown twist). Rp: optional 3x3 position covariance (world) - e.g.
@@ -234,12 +235,15 @@ class RigidBodyKF:
         self.last_nis_r = float(y_th @ np.linalg.solve(S_th, y_th)) if use_rot else None
         rot_ok = use_rot and (np.linalg.norm(y_th) < self.max_rot_jump and self.last_nis_r < CHI2_3)
         if use_rot and not rot_ok:
-            # Re-anchoring: the gate must not lock the filter out forever. If the last 3 rejected orientations agree
-            # with each other (within 15 deg) they are not random flips - the FILTER is wrong (e.g. it drifted while
-            # coasting). Take the measured orientation, stop the spin, and make both uncertain again.
-            self._rejected = [(tt, RR) for tt, RR in self._rejected if t - tt < 0.3] + [(t, R0)]
-            if len(self._rejected) >= 3 and all(np.linalg.norm(log_so3(RR @ R0.T)) < np.radians(15)
-                                                for _, RR in self._rejected[-3:]):
+            # Re-anchoring: the gate must not lock the filter out forever. If the last rejected orientations agree
+            # with each other (within 15 deg) they are not random flips - the FILTER is wrong (it drifted while
+            # coasting, or started from a mirrored single-eye pose). Take the measured orientation, stop the spin,
+            # and make both uncertain again. 3 agreeing rejections (2 if stereo: no mirror ambiguity) within
+            # REANCHOR_WINDOW s - a frame count, not a time: at 4-5 fps three frames already span 0.6 s.
+            self._rejected = [(tt, RR) for tt, RR in self._rejected if t - tt < REANCHOR_WINDOW] + [(t, R0)]
+            need = 2 if trusted else 3
+            if len(self._rejected) >= need and all(np.linalg.norm(log_so3(RR @ R0.T)) < np.radians(15)
+                                                   for _, RR in self._rejected[-need:]):
                 self.R = R0.copy()
                 self.w = np.zeros(3)
                 self.P[3:6, :] = 0

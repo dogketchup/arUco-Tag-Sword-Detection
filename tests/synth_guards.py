@@ -34,10 +34,14 @@ for k in list(CUT_PATH):
     m = lambda v: (-v[0], v[1], v[2])  # noqa: E731
     CUT_PATH[k.replace('right', 'left')] = (m(h0), m(d0), m(h1), m(d1))
 
+_c, _s = math.cos(math.radians(35)), math.sin(math.radians(35))
+_TILT = np.array([[1, 0, 0], [0, _c, -_s], [0, _s, _c]])   # a worn camera looking 35 deg down: level reads 35 deg up
 VIEWS = {   # view: (frame_id, fencer frame -> stream point, fencer axes -> stream axes)
     'fpv': ('camera_upright@place(0,0,1.5,0)', lambda q: np.array([0.0, 0.45, 1.05]) + q, np.eye(3)),
     'opponent': ('camera_upright', lambda q: np.array([0.0, 2.6, 1.1]) + np.array([-q[0], -q[1], q[2]]),
                  np.diag([-1.0, -1.0, 1.0])),
+    'fpv_tilted': ('camera_upright@place(0,0,1.5,0)', lambda q: _TILT @ (np.array([0.0, 0.45, -0.45]) + q)
+                   + np.array([0.0, 0.0, 1.5]), _TILT),
 }
 
 

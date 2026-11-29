@@ -76,7 +76,7 @@ def main():
     fh = open(out, 'w', newline='')
     w = csv.writer(fh)
     w.writerow(CSV_FIELDS + sg.EXTRA_FIELDS)
-    hold_hilts, cur_hold, n, n_lab = [], None, 0, 0
+    hold_hilts, hold_dirs, cur_hold, n, n_lab = [], [], None, 0, 0
     mirror = {}
     t0 = time.time()
     while True:
@@ -94,8 +94,8 @@ def main():
             hold = (label, o['rep']) if o and label not in ('', 'transition', 'cut_check') else None
             if cur_hold and hold != cur_hold:                      # a hold ended: Langort resets the reference
                 if cur_hold[0] == 'langort' and len(hold_hilts) >= 3:
-                    frame_fr.set_reference(hold_hilts, frame_fr.view_of(m))
-                hold_hilts = []
+                    frame_fr.set_reference(hold_hilts, frame_fr.view_of(m), hold_dirs)
+                hold_hilts, hold_dirs = [], []
             cur_hold = hold
             h = m['head']
             measured = bool(h['base_seen'] or h['tip_seen'])
@@ -103,10 +103,12 @@ def main():
                 frame_fr.observe(m)
                 if hold:
                     hold_hilts.append(np.asarray(m['p1'], float))
+                    dd = np.asarray(m['p2'], float) - np.asarray(m['p1'], float)
+                    hold_dirs.append(dd / max(np.linalg.norm(dd), 1e-9))
             view, srcf, f = frame_fr.features(m)
             wv = (h.get('kf') or {}).get('w')
-            ok = sg.rule_ok(label, f['elev_deg'], sg.toward_of(f), f['hilt_x'] if srcf == 'langort' else None) \
-                if hold else ''
+            ok = sg.rule_ok(label, f['elev_deg'], sg.toward_of(f), f['hilt_x'] if srcf == 'langort' else None,
+                            level_known=not (view == 'fpv' and srcf != 'langort')) if hold else ''
             w.writerow(to_row(m) + [int(measured), round(f['tip_speed'], 4), round(f['base_speed'], 4),
                                     round(float(np.linalg.norm(wv)) if wv is not None else 0.0, 4),
                                     round(f['elev_deg'], 2), round(sg.toward_of(f), 3), label,

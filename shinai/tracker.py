@@ -242,7 +242,8 @@ class Tracker:
                     if pr:      # tip orientation only once its mount was measured (calibration/measure_sword.py)
                         Tw = W.T @ pr.T
                         nz = self._meas_noise(pr, s.base_cube if which == 'base' else s.tip_cube)
-                        ok = rk.update_cube(Tw, T_sc, t, nz['sig_p'], nz['sig_th'], use_rot=rot, Rp=nz['R'])
+                        ok = rk.update_cube(Tw, T_sc, t, nz['sig_p'], nz['sig_th'], use_rot=rot, Rp=nz['R'],
+                                            trusted=pr.mode.startswith('stereo'))
                         tr.meas.append(self._cube_meas(which, pr, Tw, ok, rk.last_rot_used, nz, rk.last_nis_p))
                         tr.meas[-1]['nis_r'] = None if rk.last_nis_r is None else round(rk.last_nis_r, 2)
                 if (self.shaft_lines and not (pb and pt) and rk.ok
