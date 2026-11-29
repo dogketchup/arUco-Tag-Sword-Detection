@@ -1961,3 +1961,34 @@ Mid-turn:
 - README links the PDF; LaTeX build files ignored. Committed and pushed `shinai-pipeline`.
 
 **Prompt 78 result (dataset build with video):** `export/dataset/shinai_guards_20261129.zip`, 1222 MB, 2 complete captures, 71 files (raw.mp4 417 + 763 MB, previews, retracked labels, stills, README, manifest). Fits one GitHub release asset (< 2 GB). The h264 crf 16 re-encode gave only ~3/4 of the MJPEG size, not the ~1/5 the docstring claimed; docstring corrected.
+
+## Prompt 82 — 2026-11-29
+> make dataset DATASET_SPLIT_MB=95
+
+**Summary:** started `make dataset DATASET_SPLIT_MB=95` in the background (re-encodes, then `zip -s 95m`; replaces the single 1.22 GB zip of the same name). Result to follow.
+
+## Prompt 83 — 2026-11-29
+> add a set up dataset part of make
+
+### Mid-turn addition
+> where it unzips
+
+**Summary of what was done:**
+- New `analysis/setup_dataset.py` / `make setup-dataset DATASET=<zip | release URL>` (`DATASET_DEST`, default `data/datasets`):
+  - downloads the zip and every split part from a URL;
+  - joins split parts (`zip -s 0`) and unzips into `data/datasets/<name>/`;
+  - verifies size + sha256 of every file against manifest.json;
+  - rewrites each capture's labels*.json session_dir and recording/meta.json calibration to the unpacked copies;
+  - prints the train / retrack commands.
+- Answer to "where it unzips": `data/datasets/<name>/` (git-ignored), changeable with `DATASET_DEST`.
+- Dataset-layout fixes:
+  - `make train-svm SVM_CSV=...`;
+  - trainer session id = capture folder for `labels*.csv`;
+  - `retrack_svm.py`: output named `guards_<capture>.csv`, relative calibration resolved;
+  - `svm_snapshots.py` accepts preview.mp4 / raw.mp4.
+- README section "Use a downloaded dataset". svm tests pass (11). End-to-end setup test pending the split build.
+
+## Prompt 84 — 2026-11-29
+> commit and push
+
+**Summary:** committed the above and pushed `shinai-pipeline`.

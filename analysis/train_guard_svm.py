@@ -51,8 +51,11 @@ def load(paths, orientation_only, with_none, with_velocity=False, keep_implausib
         if r and 'view' not in r[0]:
             print(f'skip {os.path.relpath(p, ROOT)}: no fencer-frame features (captured before the fpv/opponent handler)')
             continue
+        sid = os.path.basename(p)
+        if sid.startswith('labels'):                     # a dataset capture: captures/<id>/labels*.csv
+            sid = os.path.basename(os.path.dirname(os.path.abspath(p)))
         for x in r:
-            x['session'] = os.path.basename(p)
+            x['session'] = sid
         rows += r
         used.append(p)
     if not rows:

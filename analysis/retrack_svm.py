@@ -50,6 +50,7 @@ def main():
     by_frame = {int(r['frame']): r for r in orig if r['sword'] == sword}
 
     calib = smeta.get('calibration') or os.path.join(ROOT, 'calibration', 'stereo.json')
+    calib = calib if os.path.isabs(calib) else os.path.join(ROOT, calib)
     cal = Calibration(calib)
     model = Model()
     tr = Tracker(model, cal, world='camera', rigid=flags.get('rigid', True), contours=flags.get('contours', True),
@@ -73,7 +74,10 @@ def main():
     src = Source(f'video:{raw}' + (',sbs' if cal.stereo else ''))
     frame_fr = FencerFrame(view='auto')
     os.makedirs(a.out, exist_ok=True)
-    out = os.path.join(a.out, os.path.basename(a.csv))
+    base = os.path.basename(a.csv)
+    if base.startswith('labels'):                                  # a dataset capture: captures/<id>/labels.csv
+        base = f'guards_{os.path.basename(os.path.dirname(os.path.abspath(a.csv)))}.csv'
+    out = os.path.join(a.out, base)
     fh = open(out, 'w', newline='')
     w = csv.writer(fh)
     w.writerow(CSV_FIELDS + sg.EXTRA_FIELDS)

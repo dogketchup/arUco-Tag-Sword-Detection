@@ -42,6 +42,9 @@ DATASET_VIDEO ?= h264
 RAW_FPS    ?= 125
 DURATION   ?=
 DATASET_SPLIT_MB ?=
+DATASET    ?=
+DATASET_DEST ?= data/datasets
+SVM_CSV    ?=
 RECORD_DIR ?=
 WORLD      ?=
 REPLAY     ?=
@@ -122,7 +125,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -268,11 +271,15 @@ capture-svm-fpv: ## SVM TRAINING capture, first-person camera ON you (FPV1=..., 
 dataset:         ## zip all SVM captures + recordings for sharing (export/dataset/; DATASET_VIDEO=h264|raw|none DATASET_SPLIT_MB=95)
 	$(PY) analysis/package_dataset.py --video $(DATASET_VIDEO) $(if $(DATASET_SPLIT_MB),--split-mb $(DATASET_SPLIT_MB),)
 
+setup-dataset:   ## unpack + verify a downloaded dataset into data/datasets/<name>/ (DATASET=<zip or release URL> DATASET_DEST=...)
+	@test -n "$(DATASET)" || { echo "usage: make setup-dataset DATASET=<name>.zip (or its GitHub release URL)"; exit 1; }
+	$(PY) analysis/setup_dataset.py "$(DATASET)" --dest $(DATASET_DEST)
+
 svm-snapshots:   ## pictures of the captured poses: one still per hold + contact sheet (latest capture, or CSV=...)
 	$(PY) analysis/svm_snapshots.py $(CSV)
 
-train-svm:       ## train the guard/cut SVM on every data/svm/guards_*.csv (fpv + opponent together, cross-view check)
-	$(PY) analysis/train_guard_svm.py
+train-svm:       ## train the guard SVM on every data/svm/guards_*.csv, or SVM_CSV="..." (e.g. a dataset's labels_retracked.csv)
+	$(PY) analysis/train_guard_svm.py $(SVM_CSV)
 
 record-all:      ## make up + record every feed to recordings/session_<time>/ (stop with make down to finalise the files)
 	$(MAKE) up RECORD=1

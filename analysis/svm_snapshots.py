@@ -39,7 +39,9 @@ def main():
     if not sess:
         sys.exit(f'{path}: no session_dir in the metadata (captured without a recording)')
     sess = sess if os.path.isabs(sess) else os.path.join(ROOT, sess)
-    video = os.path.join(sess, 'raw.avi' if a.raw else 'combined.avi')
+    names = ('raw.avi', 'raw.mp4') if a.raw else ('combined.avi', 'preview.mp4')   # local capture / dataset
+    video = next((os.path.join(sess, n) for n in names if os.path.exists(os.path.join(sess, n))),
+                 os.path.join(sess, names[0]))
     if not os.path.exists(video):
         sys.exit(f'{video} missing (stop the capture with make down so the recording is finalised)')
     rows = [r for r in csv.DictReader(open(path)) if r['measured'] == '1' and r['label'] not in ('', 'transition',
