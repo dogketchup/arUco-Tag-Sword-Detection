@@ -2012,3 +2012,7 @@ Mid-turn:
 - use (train on the dataset, alone or with your own captures; retrack; snapshots).
 - Plus two troubleshooting rows (checksum mismatch, existing dataset folder).
 - Committed (not pushed).
+
+**Split dataset rebuilt and verified:**
+- `export/dataset/shinai_guards_20261129.zip.001`–`.013` (12 x 95 MB + remainder) + `.zip.sha256`, 1.2 GB total.
+- Full `setup_dataset.py` round trip: 13 parts joined, checksum OK, 71 files verified, 2 captures. Safe to upload.
