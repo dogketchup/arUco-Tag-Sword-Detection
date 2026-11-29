@@ -1,14 +1,8 @@
 [
  {
-  "clip": "IMG_7601",
-  "tracked_fraction": 0.777,
-  "cuts": 4,
-  "guards": 8
- },
- {
-  "clip": "IMG_7606",
-  "tracked_fraction": 0.716,
-  "cuts": 7,
-  "guards": 16
+  "clip": "IMG_7608",
+  "tracked_fraction": 0.711,
+  "cuts": 6,
+  "guards": 13
  }
 ]
