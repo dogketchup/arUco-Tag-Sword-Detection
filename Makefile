@@ -30,7 +30,14 @@ WEB        ?= 8080
 MY_SWORD   ?= sword_1
 ROS        ?= 0
 # pose stream: the MuJoCo viewer (5005), plus the ROS 2 bridge's port (5006) only when ROS=1
-UDP        ?= 127.0.0.1:5005$(if $(filter 1,$(ROS)),$(comma)127.0.0.1:5006,)
+UDP        ?= 127.0.0.1:5005$(if $(filter 1,$(ROS)),$(comma)127.0.0.1:5006,)$(if $(filter 1,$(SVM)),$(comma)127.0.0.1:5007,)
+# SVM training capture (make capture-svm): the guard prompter listens on 5007
+SVM        ?= 0
+SVM_REPS   ?= 3
+SVM_HOLD   ?= 3
+SVM_GUARDS ?=
+RECORD_DIR ?=
+WORLD      ?=
 REPLAY     ?=
 RELOCATE   ?= 1
 SHOW       ?= 1
@@ -84,10 +91,13 @@ else
 endif
 TRACK_CMD := $(PY) -m shinai track $(SRC_ARG) --udp $(UDP) --web $(WEB) --print \
              $(if $(filter 1,$(RELOCATE)),--relocate,) $(if $(filter 1,$(SHOW)),--show,) \
-             $(if $(filter 1,$(RECORD)),--record,) $(if $(filter 1,$(UNDISTORT)),--undistort,) \
+             $(if $(RECORD_DIR),--record $(RECORD_DIR),$(if $(filter 1,$(RECORD)),--record,)) $(if $(WORLD),--world $(WORLD),) \
+             $(if $(filter 1,$(UNDISTORT)),--undistort,) \
              $(if $(filter 0,$(KALMAN)),--no-kalman,) $(if $(filter 0,$(CONTOURS)),--no-contours,) \
              $(if $(filter 1,$(LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(FLAG_ARGS) $(TRACK_ARGS)
 VIEW_CMD  := $(PY) viz/mujoco_viewer.py --port 5005
+SVM_CMD   := $(PY) capture/svm_guards.py --port 5007 --reps $(SVM_REPS) --hold $(SVM_HOLD) \
+             $(if $(SVM_GUARDS),--guards $(SVM_GUARDS),) $(if $(RECORD_DIR),--session-dir $(RECORD_DIR),)
 BRIDGE_CMD := docker compose --profile ros2 run --rm --name shinai-ros2-bridge ros2-bridge \
               python3 -m shinai.ros2_bridge --port 5006 --my-sword $(MY_SWORD)
 # FPV: the camera moves with the fencer, so each tracker works in its own upright camera frame (--world camera)
@@ -102,7 +112,7 @@ FPV1_CMD := $(PY) -m shinai track --source $(FPV1) --calib $(CALIB1) --web $(WEB
 FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB2) \
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON)
 
-.PHONY: bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: capture-svm bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -154,6 +164,11 @@ up:              ## start the full pipeline in tmux (ROS=1 adds the ROS 2 bridge
 	fi; \
 	STATUS=$$(tmux split-window -v -P -F '#{pane_id}' -t $$TRACK \
 	        bash -c 'watch -t -n 2 "echo web: http://localhost:$(WEB)   detach: Ctrl-b d   stop: make down; echo; echo world frame:; head -3 calibration/world.json 2>/dev/null || echo \"  not locked yet (show the rig)\"; echo; echo latest SVM CSVs:; ls -t data/svm 2>/dev/null | head -3; echo; echo judge episodes:; tail -n 4 data/imitation/index.csv 2>/dev/null"; exec bash'); \
+	if [ "$(SVM)" = "1" ]; then \
+	  SVMP=$$(tmux split-window -v -P -F '#{pane_id}' -t $$TRACK \
+	        bash -c 'sleep 3; $(SVM_CMD); echo "[svm capture exited]"; exec bash'); \
+	  tmux select-pane -t $$SVMP -T 'SVM TRAINING CAPTURE: guard prompter (UDP 5007) -> data/svm/guards_*.csv'; \
+	fi; \
 	tmux select-pane -t $$VIEW -T 'MuJoCo viewer (UDP 5005)'; \
 	tmux select-pane -t $$TRACK -T 'tracker: $(if $(REPLAY),replay $(notdir $(REPLAY)),$(SOURCE)) -> UDP $(UDP), web :$(WEB)'; \
 	tmux select-pane -t $$STATUS -T 'status'; \
@@ -207,6 +222,23 @@ bench:           ## benchmark every recording x filter config -> benchmarks/BENC
 
 measure-sword:   ## base->tip cube distance + twist from video with BOTH cubes in view (SWORD=sword_1 VIDEO=... CAL=...; WRITE=1 saves)
 	$(PY) calibration/measure_sword.py $(VIDEO) --sword $(SWORD) --calib $(CAL) $(if $(filter 1,$(WRITE)),--write,)
+
+capture-svm:     ## SVM TRAINING capture: Messer guards (left/right) prompted big on screen, auto-labelled while held, all recorded
+	@echo ""
+	@echo "  ================  SVM TRAINING CAPTURE: German Messer guards  ================"
+	@echo "   1. SWING CHECK  - make 3 big cuts (checks that sword velocity is captured)"
+	@echo "   2. GUARDS, $(SVM_REPS) reps each, hold each one still for $(SVM_HOLD) s:"
+	@echo "        VOM TAG right / left   (roof, thumb grip)"
+	@echo "        ALBER                  (fool)"
+	@echo "        PFLUG   right / left   (plow)"
+	@echo "        OCHS    right / left   (ox)"
+	@echo "        LANGORT                (long point)"
+	@echo "      left / right = the side of YOUR body the hilt is on. Face the camera, stand 1-1.5 m away."
+	@echo "   The big prompt window names each guard (and says it out loud); labels are automatic."
+	@echo "   Keys there: SPACE skip  R redo  B back  F fullscreen  Q save.   Stop everything: make down"
+	@echo "  ============================================================================="
+	@echo ""
+	$(MAKE) up SVM=1 WORLD=camera RELOCATE=0 RECORD_DIR=recordings/svm_guards_$$(date +%Y%m%d_%H%M%S)
 
 record-all:      ## make up + record every feed to recordings/session_<time>/ (stop with make down to finalise the files)
 	$(MAKE) up RECORD=1

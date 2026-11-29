@@ -431,6 +431,53 @@ chūdan, gedan, side (waki).
 All angles are relative to the phone, assumed held upright. At 30 fps, fast cuts motion-blur the tags. Film at
 120/240 fps in good light for cuts.
 
+## 5e. SVM training data: Messer guards (`make capture-svm`)
+
+```bash
+make capture-svm                         # SVM_REPS=3 SVM_HOLD=3 SVM_GUARDS=ochs_left,ochs_right,...
+```
+
+This starts the usual pipeline (tracker, MuJoCo viewer, web UI), records everything to
+`recordings/svm_guards_<time>/`, and opens a big prompt window (`capture/svm_guards.py`).
+- **Readable from across the room.** The window has a red **REC SVM TRAINING CAPTURE** banner and the current guard in
+  huge letters, and `spd-say` calls each guard out loud.
+- **Frame.** The tracker runs in the upright camera frame (`--world camera`), so face the camera at 1–1.5 m.
+
+1. **Swing check.** Make 3 big cuts. It checks that the sword's velocity is captured:
+   - the Kalman tip speed must pass 1.5 m/s per cut;
+   - over ~0.5 s windows of continuous tracking, the mean Kalman velocity must match the measured motion across the
+     view (ratio 0.5–2; depth along the line of sight is ignored, since it is the noisy axis).
+
+   If the positions are too noisy (depth jumping more than 15 cm per frame), it says so instead: come closer, add
+   light. On good footage (session 165235) it passes with a ratio of 0.68: the velocity lags about 30% at 8 fps.
+2. **Guards.** Each guard is prompted in turn, 3 reps each:
+
+   | label | guard |
+   |---|---|
+   | `vom_tag_right`, `vom_tag_left` | Vom Tag (roof, thumb grip) |
+   | `alber` | Alber (fool) |
+   | `pflug_right`, `pflug_left` | Pflug (plow) |
+   | `ochs_right`, `ochs_left` | Ochs (ox) |
+   | `langort` | Langort (long point) |
+
+   Left / right is the side of *your* body the hilt is on. Take the guard and hold still. After 1 s still, the next
+   3 s are **labelled automatically**, then the next guard comes up.
+   - A brief detection dropout pauses the timer.
+   - Moving early restarts the hold.
+   - If the blade's elevation doesn't fit the guard, the window warns you; the label still follows the prompt, and
+     `rule_ok` records the warning.
+   - Keys: SPACE skip, R redo, B back, F full screen, Q save.
+
+**Output: `data/svm/guards_<time>.csv`.** One row per sword per frame, with the stream columns plus:
+- `measured, tip_speed, base_speed, w, elev_deg, toward`;
+- `label`: the guard id, `transition` or `cut_check`;
+- `phase, prompt, rep, rule_ok`.
+
+**Output: `data/svm/guards_<time>.json`.** Purpose `svm_training`, the guards, holds, the velocity check, the speed at
+rest and the tracker flags. A copy goes into the recording folder as `svm_capture.json`.
+
+**Training.** Train on the `measured == 1` rows of the guard labels. Include `transition` as a "no guard" class.
+
 ## 6. C++ tracker
 
 ```bash

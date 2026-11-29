@@ -1689,3 +1689,43 @@ Mid-turn:
 - `UDP` now defaults to `127.0.0.1:5005` only, and adds `,127.0.0.1:5006` when `ROS=1`.
   - Checked with `make -n tracker` and `make -n tracker ROS=1`.
 - Help text for `make bridge`, the Makefile header and TUTORIAL.md's ROS 2 section now say how to turn it on.
+
+## Prompt 66 — 2026-11-29
+> i wannt to start a live stream record for capturing pose data for german messer trainig(thumbtag-roof, arbor fool, plow, and ox) also want a sanity check to make sure sword velocity is captured start stream labeled that its for svm trainig, create a make capture svm data command where it lists the needed guard and auto labels that data when I do the pose add long point for 5 guards
+
+### Mid-turn additions
+> make the commands for me big and visisble
+
+> add left and right to the guard
+
+**Summary of what was done:**
+- New `capture/svm_guards.py`: a guided prompter listening to the tracker's UDP stream on 5007.
+  - Window: big, readable across the room — red "REC SVM TRAINING CAPTURE" banner, guard name in huge letters, state colours, hold progress bar, checklist, tracking status and tip speed. Voice cues via spd-say.
+  - Phase 1, swing check: 3 cuts above 1.5 m/s on the Kalman tip speed. Mean Kalman velocity must match the measured motion perpendicular to the camera ray, over 0.3–0.8 s windows of continuous tracking (ratio 0.5–2). If depth jitter is above 15 cm per frame it reports "too noisy to verify, come closer".
+  - Phase 2, guards x reps:
+    - vom_tag_right/left, alber, pflug_right/left, ochs_right/left, langort; left/right = the fencer's side of the hilt; `--guards` accepts any `_left/_right`.
+    - Auto-label: 1 s still (tip and base < 0.3 m/s, |w| < 1.5 rad/s), then 3 s labelled with the guard. A dropout under 1 s pauses; moving early restarts.
+    - The elevation sanity rule only warns (`rule_ok` column).
+  - Output: `data/svm/guards_<time>.csv` (stream columns + measured, speeds, w, elev, toward, label, phase, prompt, rep, rule_ok) and `.json` (purpose svm_training, holds, velocity check, rest speed, flags). Also `svm_capture.json` in the recording dir.
+- Makefile:
+  - `make capture-svm` prints the guard list and runs `make up SVM=1 WORLD=camera RELOCATE=0 RECORD_DIR=recordings/svm_guards_<time>`.
+  - `SVM=1` adds UDP 5007 and a prompter pane. New variables SVM_REPS, SVM_HOLD, SVM_GUARDS, RECORD_DIR, WORLD.
+- TUTORIAL.md section 5e.
+- `tests/test_svm_guards.py` (4 tests).
+- Velocity check on replays:
+  - session 165235 (good): passed — 3 cuts, ratio 0.68 (velocity lags ~30% at 8 fps), depth jitter 1.5 cm;
+  - the user's 3 m dim take: fails (ratio 0.14, depth jitter 7 cm) — velocity not reliably captured that far away.
+
+## Prompt 67 — 2026-11-29
+> would it possible to have an adoptive fpv vs opponent svm handler?
+
+**Summary of the answer (no code yet):**
+- Yes. Map every pose into one canonical "fencer frame" before computing features: x = the fencer's right, y = toward the opponent, z = up.
+- Pick the mapping from the stream:
+  - FPV: frame_id has `@place`; camera on the fencer, so forward = +y and left/right as seen.
+  - Opponent / external view: the fencer faces the camera, so forward = -y and left/right is mirrored.
+- Use viewpoint-invariant features: blade elevation, yaw relative to forward, edge roll from the spine, and hilt position relative to the body.
+  - FPV gives hilt height relative to the head directly.
+  - The external view needs a per-session reference, e.g. the Langort hold, or a locked world frame for floor height.
+- Train one SVM on both, with view as a feature or for evaluation. Check by training on one view and testing on the other.
+- Offered to implement it in capture/svm_guards.py plus a trainer.
