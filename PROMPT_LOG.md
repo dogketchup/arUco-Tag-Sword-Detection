@@ -2342,3 +2342,24 @@ separately and overlap the ones above.*
 - `Tracker.from_flags` now also passes the branch's `texture` flag (default off, as TEXTURE=1 is opt-in); the round-trip test covers it.
 - Tests: 45 passed, 1 skipped. C++ build + parity test in the ubuntu:24.04 container: 1 passed.
 - Merge committed on shinai-pipeline (not pushed).
+
+## Prompt 101 — 2026-11-29
+> update the math tutorial to include the current kalman filter math , also additional filters should be explained
+
+**Summary of what was done:** `shinai/web/static/tutorial.html` (served at /tutorial) rewritten from section 12 on, from the current code (rigid_kf.py, kalman.py, tracker.py, lines.py, texture.py, ghost.py):
+- 12 Measurement noise: adaptive per-detection covariance (sigma_px, lateral / mono / stereo depth, line-of-sight ellipsoid, sigma_theta) vs fixed.
+- 13 Rigid-body Kalman filter (default):
+  - error state on SO(3); constant-twist F and Q; 1/60 s sub-steps; coasting damping (tau 0.15 / 0.10 s, q = 2 sigma^2 / tau, caps 0.8 m / 90 deg);
+  - cube update H with the lever arm; Joseph form; |w| clamp;
+  - gates: orientation pre-check 35 deg + chi2_3, chi2_6 / chi2_3, 4 misses -> reset; re-anchoring;
+  - adaptive q scale (NIS / 2.366, asymmetric exponents) + maneuver retry; outputs p2, v2 = v + w x (R t_tip), spine, head.kf.
+- 14 Point Kalman filter (RIGID=0, KALMAN=0) with the old content kept.
+- 15 Additional filters (toggle table + math): box contours, ROI re-detection (J_pi C J_pi^T, 3-sigma window, far-depth zoom), shaft lines (plane H, sigma, chi2_1), motion-blur velocity (u = L Z / (f tau_e), H, exposure learning, sign), texture bearings (J_n, 40 px, chi2_2, 2 s / 1 s limits), mirror check, ghost.
+- 9 LM: the analytic Jacobian. Lede, pipeline box and TOC updated; interaction / limits renumbered 16 / 17.
+- Checked: HTML well-formed; all 186 formulas typeset with MathJax 3.2.2 in Node (0 errors; the checker catches deliberate errors).
+- Not committed.
+
+## Prompt 102 — 2026-11-29
+> commit and push
+
+**Summary:** committed the tutorial update + log on `shinai-pipeline` and pushed it (with the hw-accel-refine merge) to origin.

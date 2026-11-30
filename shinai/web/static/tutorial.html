@@ -33,11 +33,13 @@
 <h1>How the tracker works</h1>
 <p class="lede">This page goes from pixels to a stream of sword poses: how a camera projects the world,
 how a square marker yields a homography and a pose, how two cameras give depth, how all tags on a
-cube are fused into one rigid pose, and how a Kalman filter turns noisy poses into smooth positions and velocities.</p>
+cube are fused into one rigid pose, how a rigid-body Kalman filter turns noisy poses into a smooth pose and twist, and how the extra filters keep a fast
+blade tracked when its tags blur or shrink.</p>
 
 <div class="box"><b>Pipeline.</b> camera → ArUco detection (id + 4 corners per tag) → per-body pose
 (stereo triangulation + Kabsch, refined by reprojection in both eyes) → world frame from the calibration rig →
-points 1 and 2 of each sword → Kalman filter → stream <code>(head, p1, p2, v1, v2)</code>.</div>
+one rigid-body Kalman filter per sword (pose + twist), also fed by box contours, ROI re-detection, shaft lines and,
+optionally, motion blur and texture → points 1 and 2 of each sword → stream <code>(head, p1, p2, v1, v2, spine)</code>.</div>
 
 <ol class="toc">
   <li><a href="#pinhole">Pinhole camera and distortion</a></li>
@@ -51,7 +53,10 @@ points 1 and 2 of each sword → Kalman filter → stream <code>(head, p1, p2, v
   <li><a href="#lm">Refinement in both eyes (Levenberg–Marquardt)</a></li>
   <li><a href="#world">World frame from the rig</a></li>
   <li><a href="#sword">The sword model and its two points</a></li>
-  <li><a href="#kalman">Kalman filter: position and velocity</a></li>
+  <li><a href="#noise">Measurement noise</a></li>
+  <li><a href="#rigid">Rigid-body Kalman filter (default)</a></li>
+  <li><a href="#pointkf">Point Kalman filter (RIGID=0)</a></li>
+  <li><a href="#extras">Additional filters and measurements</a></li>
   <li><a href="#interact">Blade–blade interaction</a></li>
   <li><a href="#limits">Practical limits</a></li>
 </ol>
@@ -150,7 +155,11 @@ final pose minimises the reprojection error of every tag corner in <i>both</i> c
 through the stereo extrinsics:</p>
 \[ \min_{\xi}\ \sum_{i \in \text{cam1}} \| u^{(1)}_i - \pi_1(T(\xi) X_i) \|^2 + \sum_{j \in \text{cam2}} \| u^{(2)}_j - \pi_2(T_{21}\,T(\xi) X_j) \|^2 , \]
 <p>where \(\xi = (\omega, t)\) is a rotation vector and a translation. Each LM step solves
-\((J^TJ + \lambda\,\mathrm{diag}(J^TJ))\,\delta = -J^T r\). Tags seen by only one eye still count. After it
+\((J^TJ + \lambda\,\mathrm{diag}(J^TJ))\,\delta = -J^T r\). The Jacobian is analytic: OpenCV's
+<code>projectPoints</code> returns \(\partial\pi/\partial(\omega_c, t_c)\) of each camera's pose. Camera 2's pose is
+\(T_{21}T\), so its rotation vector \(\omega_2 = \mathrm{Log}(R_{21}\,\mathrm{Exp}(\omega))\) is chained through the
+Rodrigues Jacobians, and \(\partial t_2/\partial t = R_{21}\). That is one projection per view per step instead of seven
+for finite differences (refine: 25.7 → 11.7 ms per frame on the synthetic benchmark). Tags seen by only one eye still count. After it
 converges, any tag whose mean corner error exceeds 4 px is dropped as an outlier (a misread id, or a tag
 partly hidden by a hand) and the pose is solved again.</p>
 
@@ -176,30 +185,206 @@ blade, which the two points alone can't.</p>
       gets a larger measurement noise (3 cm) because a 1° error over the 0.88 m shaft is 15 mm.</li>
 </ul>
 
-<h2 id="kalman">12. Kalman filter: position and velocity</h2>
-<p>Each point has state \(x = (p, v) \in \mathbb{R}^6\) with a constant-velocity model driven by white-noise
-acceleration of spectral density \(q\):</p>
+<h2 id="noise">12. Measurement noise: how much each detection is trusted</h2>
+<p>Every cube pose that reaches the filter carries its own covariance. With <code>NOISE=fixed</code> it is a
+constant per source (3 mm / 1° for stereo, 12 mm / 2.5° for one eye, 6° for an outline-only pose). The default,
+<code>NOISE=adaptive</code>, derives it from how the cube was actually seen: its distance \(Z\), the focal length
+\(f\), the cube size \(s\) (the "span"), the reprojection error and the number of tags \(n\):</p>
+\[ \sigma_{px} = \max\!\Big(0.25,\ \frac{\max(0.5,\ \mathrm{rms}_{px})}{\sqrt{n/2}}\Big),\qquad
+   \sigma_{lat} = \frac{Z\,\sigma_{px}}{f},\qquad
+   \sigma_{depth}^{mono} = \frac{Z^2\,\sigma_{px}}{f\,s} . \]
+<p>Sideways, one pixel at distance \(Z\) is \(Z/f\) metres. In depth a single eye only has the cube's apparent
+size, which is far weaker. A stereo pose adds the disparity over the baseline \(B\), and the two depth estimates
+combine like independent measurements:</p>
+\[ \sigma_{depth}^{stereo} = \Big(\big(\tfrac{Z^2 \sigma_{px}}{f B}\big)^{-2} + (\sigma_{depth}^{mono})^{-2}\Big)^{-1/2},\qquad
+   R = \sigma_{lat}^2 I + (\sigma_{depth}^2 - \sigma_{lat}^2)\, l\,l^T , \]
+<p>so \(R\) is an ellipsoid stretched along the line of sight \(l\) (each sigma is at least 1 mm). The
+orientation noise is \(\sigma_\theta = \mathrm{clip}(\sigma_{px} Z / (f s),\ 0.3^\circ,\ 20^\circ)\). A far cube
+with one blurry tag is trusted little, a near cube with four sharp tags a lot, and the filter weighs them
+accordingly.</p>
+
+<h2 id="rigid">13. Rigid-body Kalman filter (the default)</h2>
+<p>With <code>RIGID=1</code> each sword is <b>one</b> filter for the whole body, instead of two independent point
+filters. The two cubes are bolted to one stick, so the filter knows the blade length exactly and can use either
+cube, or a line along the blade, to correct the whole sword.</p>
+
+<h3>State</h3>
+<p>The nominal state is the base-cube centre \(p\), the orientation \(R \in SO(3)\) (columns: sword \(x\),
+\(y\) = spine, \(z\) = blade), the linear velocity \(v\) and the angular velocity \(\omega\) (world axes). A
+rotation can't be added like a vector, so the filter keeps a 12-dimensional <b>error state</b> with the rotation
+error applied on the left:</p>
+\[ \delta x = (\delta p,\ \delta\theta,\ \delta v,\ \delta\omega) \in \mathbb{R}^{12},\qquad
+   R = \mathrm{Exp}(\delta\theta)\,\hat R,\qquad
+   \mathrm{Exp}(\phi) = I + \tfrac{\sin\theta}{\theta}[\phi]_\times + \tfrac{1-\cos\theta}{\theta^2}[\phi]_\times^2,\ \theta = \|\phi\| . \]
+<p>\(\mathrm{Log}\) is its inverse, and \([a]_\times\) is the cross-product matrix (\([a]_\times b = a \times b\)).</p>
+
+<h3>Predict: constant twist, then a braking sword</h3>
+<p>While measurements arrive, the sword moves with a constant twist:</p>
+\[ p' = p + v\,\Delta t,\quad R' = \mathrm{Exp}(\omega\,\Delta t)\,R,\quad v' = v,\quad \omega' = \omega,\qquad
+   F = \begin{pmatrix} I & 0 & \Delta t\,I & 0 \\ 0 & \mathrm{Exp}(\omega\Delta t) & 0 & \Delta t\,I \\ 0&0&I&0 \\ 0&0&0&I \end{pmatrix} . \]
+<p>The process noise is white linear acceleration (\(q_a\) = 200 m²/s³) and white angular acceleration
+(\(q_\alpha\) = 500 rad²/s³, since a cut spins the blade up to about 20 rad/s within 0.1 s). Each (position, velocity)
+and (angle, angular velocity) pair gets the same block as in a point filter:</p>
+\[ Q_{pair} = q \begin{pmatrix} \tfrac{\Delta t^3}{3} I & \tfrac{\Delta t^2}{2} I \\ \tfrac{\Delta t^2}{2} I & \Delta t\,I \end{pmatrix},\qquad
+   P^- = F P F^T + s_q\,Q . \]
+<p>Gaps longer than 1/60 s are predicted in 1/60 s sub-steps. <b>Coasting:</b> 50 ms after the last measurement the
+fencer is assumed to brake. Velocity and spin then decay exponentially (\(\tau_v\) = 0.15 s, \(\tau_\omega\) =
+0.10 s), so a lost cut carries on through its arc and settles instead of spinning forever:</p>
+\[ v' = e^{-\Delta t/\tau_v} v,\quad p' = p + \tau_v (1 - e^{-\Delta t/\tau_v})\, v,\qquad
+   \omega' = e^{-\Delta t/\tau_\omega}\omega,\quad R' = \mathrm{Exp}\big(\tau_\omega(1 - e^{-\Delta t/\tau_\omega})\,\omega\big) R . \]
+<p>While coasting, the noise is that of a sword being moved normally (\(q = 2\sigma^2/\tau\) with \(\sigma_v\) = 1 m/s,
+\(\sigma_\omega\) = 3 rad/s). The spread is capped at what a fencer can physically do: 0.8 m of position (arm's reach)
+and 90° of orientation.</p>
+
+<h3>Update: one cube's pose</h3>
+<p>A cube mounted at \((R_c, t_c)\) in the sword frame is measured at \((R_m, t_m)\) in the world. The base cube has
+\(R_c = I, t_c = 0\); the tip cube has the measured base-to-tip transform. Its position measures the sword origin
+through the lever arm \(a = R\,t_c\), and its orientation measures \(R\) directly:</p>
+\[ y_p = t_m - (p + a),\quad H_p = \begin{pmatrix} I & -[a]_\times & 0 & 0 \end{pmatrix};\qquad
+   y_\theta = \mathrm{Log}\big(R_m (R R_c)^T\big),\quad H_\theta = \begin{pmatrix} 0 & I & 0 & 0 \end{pmatrix} . \]
+<p>So the <b>tip cube alone</b> fixes the hilt and the blade direction without an extrapolation error blowing up.
+The correction is the standard Kalman update, applied to the error state and then folded back into the nominal
+state (\(p \mathrel{+}= \delta p\), \(R \leftarrow \mathrm{Exp}(\delta\theta) R\), …). The covariance uses the
+Joseph form, which stays symmetric positive definite:</p>
+\[ S = H P^- H^T + R_n,\quad K = P^- H^T S^{-1},\quad \delta x = K y,\quad P = (I - KH) P^- (I - KH)^T + K R_n K^T . \]
+<p>\(|\omega|\) is clamped to 30 rad/s (a kendo tip tops out around 25 m/s), so one bad update can't spin the
+sword up.</p>
+
+<h3>Gates, flips and re-anchoring</h3>
+<ul>
+  <li><b>Orientation first.</b> A single flat face seen by one eye can come out <i>flipped</i> (the planar ambiguity
+      of §5; jumps of 100–145° were measured on phone footage) while its position is fine. The orientation is
+      used only if \(\|y_\theta\| < 35^\circ\) and its own NIS \(y_\theta^T S_\theta^{-1} y_\theta < \chi^2_3(0.999) =
+      16.3\). Otherwise the cube updates position only.</li>
+  <li><b>Whole update.</b> It is rejected if \(y^T S^{-1} y\) exceeds \(\chi^2_6\) = 22.5 (pose), or \(\chi^2_3\) =
+      16.3 (position only). After 4 rejections in a row the track restarts from the measurement.</li>
+  <li><b>Re-anchoring.</b> If 3 rejected orientations within 1.5 s agree with each other within 15° (2 for stereo,
+      which has no mirror ambiguity), they aren't random flips: the <i>filter</i> drifted. It takes the measured
+      orientation, zeroes the spin, and makes both uncertain again.</li>
+</ul>
+
+<h3>Adaptive process noise</h3>
+<p>\(q_a, q_\alpha\) are the <i>maximum</i> (a hard cut). A filter that always assumes a cut trusts every
+measurement blindly (normalised innovations near 0). With <code>NOISE=adaptive</code>, a scale \(s_q \in [0.0005, 1]\)
+follows the innovations toward the median of \(\chi^2_3\) (2.366):</p>
+\[ r = \frac{\max(\mathrm{NIS}_p,\ \mathrm{NIS}_\theta)}{2.366},\qquad s_q \leftarrow \mathrm{clip}\big(s_q\, r^{\,0.8 \text{ if } r>1 \text{ else } 0.15}\big) . \]
+<p>It rises fast when the motion gets less predictable (a cut spinning up) and settles slowly. <b>Manoeuvre
+retry:</b> if a measurement fails the gate while \(s_q < 1\), it was only "impossible" because the noise was turned
+down. The withheld part \((1-s_q)Q\) is added back to \(P\), \(s_q\) is reset to 1, and the update is tried once more.</p>
+
+<h3>What is streamed</h3>
+\[ p_1 = p,\qquad p_2 = p + R\,t_{tip},\qquad v_1 = v,\qquad v_2 = v + \omega \times (R\,t_{tip}),\qquad \text{spine} = R\,\hat y . \]
+<p>The blade length is exact by construction, and the tip's speed includes the swing (\(\omega \times\) lever arm),
+which two separate point filters can't see. <code>head.kf</code> carries the 1σ of the base, the tip (through the
+lever arm, \(J = [I,\ -[a]_\times]\)), the orientation and the spin.</p>
+
+<h2 id="pointkf">14. Point Kalman filter (<code>RIGID=0</code>)</h2>
+<p>Without the rigid filter, each point has its own state \(x = (p, v) \in \mathbb{R}^6\) with a constant-velocity
+model driven by white-noise acceleration of spectral density \(q\):</p>
 \[ F = \begin{pmatrix} I & \Delta t\, I \\ 0 & I \end{pmatrix},\qquad
    Q = q \begin{pmatrix} \tfrac{\Delta t^3}{3} I & \tfrac{\Delta t^2}{2} I \\ \tfrac{\Delta t^2}{2} I & \Delta t\, I \end{pmatrix}. \]
 <p><b>Predict:</b> \(x^- = F x,\ P^- = F P F^T + Q\).
-<b>Update</b> with a measured point \(z\) (\(H = [I\ 0]\), \(R = \sigma^2 I\), \(\sigma\) = 3 mm stereo, 12 mm mono, 30 mm extrapolated):</p>
+<b>Update</b> with a measured point \(z\) (\(H = [I\ 0]\), \(R\) from §12):</p>
 \[ y = z - H x^-,\quad S = H P^- H^T + R,\quad K = P^- H^T S^{-1},\quad x = x^- + K y,\quad P = (I - K H) P^- . \]
-<p><b>Gating:</b> a measurement with Mahalanobis distance \(y^T S^{-1} y > 25\) is rejected as an outlier. After 4
-rejections in a row the track restarts. If no measurement arrives for 0.25 s the sword is reported
-<code>valid=false</code>. The real \(\Delta t\) between frames is used, so dropped frames are handled.</p>
-<p><b>Choosing \(q\).</b> The steady-state velocity noise grows with \(q\). At 60 Hz with 3 mm noise,
-\(q = 0.5\) gives about 0.1 m/s and \(q = 50\) about 0.45 m/s. But a kendo strike accelerates at 100 m/s² or more,
-and a small \(q\) lags behind it. The default \(q = 200\) favours following the cut. Lower it
-(<code>--q 20</code>) for smoother velocities in slow drills.</p>
+<p>If the tip cube isn't seen, point 2 is extrapolated as \(T_{base}(0,0,L)\) with a larger noise (a 1° error over
+the 0.88 m shaft is 15 mm). <b>Gating:</b> \(y^T S^{-1} y > 25\) rejects the measurement, 4 rejections in a row
+restart the track, and after 0.25 s without a measurement the sword is <code>valid=false</code>. The spine
+direction is smoothed separately (exponential, \(\tau\) = 30 ms). <code>KALMAN=0</code> skips filtering altogether
+and streams the raw poses.</p>
+<p><b>Choosing \(q\).</b> The steady-state velocity noise grows with \(q\). At 60 Hz with 3 mm noise, \(q = 0.5\)
+gives about 0.1 m/s and \(q = 50\) about 0.45 m/s. But a kendo strike accelerates at 100 m/s² or more, and a small
+\(q\) lags behind it. The default \(q = 200\) favours following the cut. Lower it (<code>--q 20</code>) for
+smoother velocities in slow drills. The rigid filter's adaptive \(s_q\) makes this trade-off on its own.</p>
 
-<h2 id="interact">13. Blade–blade interaction</h2>
+<h2 id="extras">15. Additional filters and measurements</h2>
+<p>Decoded tags are the main input, but blades move fast and tags get small or blurred. Each extra source below
+uses the filter's <b>prediction</b> to look for weaker evidence, so it can only continue a track, never start one.
+Each one is a toggle in the web UI's "Pose sources" panel and a make variable:</p>
+<table class="t">
+  <tr><th>switch</th><th>default</th><th>what it adds</th></tr>
+  <tr><td><code>CONTOURS</code></td><td>on</td><td>poses from square outlines whose bits did not decode</td></tr>
+  <tr><td><code>ROI</code></td><td>on</td><td>re-detection in an upscaled window around each predicted cube</td></tr>
+  <tr><td><code>LINES</code></td><td>on</td><td>the bamboo shaft's edges as a plane constraint</td></tr>
+  <tr><td><code>BLUR</code></td><td>off</td><td>blade velocity from the motion-blur width (needs <code>RIGID=1</code>)</td></tr>
+  <tr><td><code>TEXTURE</code></td><td>off</td><td>undecoded cubes found by their black-and-white texture, as bearings</td></tr>
+  <tr><td>(always)</td><td></td><td>mirror check on single-face poses; ghost prediction while lost</td></tr>
+</table>
+
+<h3>Box contours</h3>
+<p>ArUco reports square outlines whose code failed to decode ("rejected"). Within 0.25 s of the last measurement,
+each tag of the cube that faces the camera is projected from the predicted pose. An outline is assigned to it if its
+centre is within 0.6 of a tag side of the prediction, its size is within 0.6–1.6×, and, over the 4 possible corner
+rotations (an unlabelled square has no top-left), the best mean corner distance is under 0.35 of a side. The
+corners then enter the same PnP / stereo / LM pose as decoded tags, with the larger "contour" noise.</p>
+
+<h3>ROI re-detection</h3>
+<p>A small far cube may be visible but too small to decode. The predicted cube centre \(X\) and its 3×3 covariance
+\(C\) (for the tip through the lever arm, \(J P J^T\)) are projected into each image with the pinhole Jacobian:</p>
+\[ J_\pi = \begin{pmatrix} f_x/Z & 0 & -f_x X/Z^2 \\ 0 & f_y/Z & -f_y Y/Z^2 \end{pmatrix},\qquad \Sigma_{img} = J_\pi C J_\pi^T . \]
+<p>The window covers the cube plus the 3σ ellipse (half-size at most 400 px). It is upscaled so the cube would be
+about 160 px even at the far end of the predicted depth range, \(Z + 2\sigma_Z\) (an uncertain depth means more
+zoom), at most 4× and within a pixel budget of 1100². ArUco runs again on that crop, and tags it finds are mapped
+back to full-image coordinates.</p>
+
+<h3>Shaft lines</h3>
+<p>The bamboo between the cubes is often a clear straight band when the tags are not. Around the predicted shaft
+segment (trimmed away from the cubes and the hands), Canny edge pixels are undistorted, and RANSAC fits the line with
+the most edge pixels within 1.5 px. It only accepts lines close to the predicted direction, which is what tells the
+shaft from door frames and table edges. With both edges found, the centreline is their middle. A line
+\((A, B, C)\) in normalised coordinates is the plane \(n\cdot x + d = 0\) through the camera centre that contains
+the blade axis. In the rigid filter it constrains both ends, \(a_s = p + R\,s\,\hat z\) with \(s \in \{0, L\}\):</p>
+\[ y = -(n\cdot(p + a_s) + d),\qquad H = \begin{pmatrix} n^T & -n^T[a_s]_\times & 0 & 0 \end{pmatrix},\qquad
+   \sigma_s = \max\!\big(4\text{ mm},\ Z_s \cdot 2\,\text{px} / f\big) \]
+<p>(×1.5 if only one edge was found), gated at \(\chi^2_1\) = 10.8. The plane fixes the blade sideways only: not
+along itself, and not its roll.</p>
+
+<h3>Motion blur → velocity</h3>
+<p>A fast blade smears sideways. Profiling across the shaft at several points gives the blur length \(L(s)\) in
+pixels. A rigid body rotating about a point blurs linearly along its length, so \(L(s) = a + b\,s\) is fitted. Over
+the exposure \(\tau_e\), a point at depth \(Z\) moving at speed \(u\) across the image smears
+\(L = u\,\tau_e f / Z\), so</p>
+\[ u = \frac{L\,Z}{f\,\tau_e},\qquad h = n\cdot\big(v + \omega \times R\,s\,\hat z\big),\qquad
+   H = \begin{pmatrix} 0 & 0 & n^T & -n^T[R\,s\,\hat z]_\times \end{pmatrix} , \]
+<p>measured at 20% and 80% along the shaft, with \(n\) the shaft-plane normal (sideways in the image). Blur is
+symmetric, so the sign comes from the prediction, and the update is skipped when the prediction is too slow to tell
+(\(|h_{pred}| < 0.3\,u\)). If \(\tau_e\) isn't given (<code>EXPOSURE_MS</code>), it is learnt as the median of
+\(L Z / (f\,|h_{pred}|)\) over frames where the cubes were measured and the blade clearly moved (> 0.8 m/s). The
+noise is \(\sigma = \sigma_L Z/(f\tau_e) + 0.15\) m/s. It is off by default: on the benchmarks it hasn't helped yet.</p>
+
+<h3>Texture bearings (gap filler)</h3>
+<p>ArUco needs about 2 px per code cell to <i>decode</i> a tag; finding one needs much less. Tags are achromatic and
+dense with strong corners where code cells meet. Near the predicted cube, the score is the density of strong
+minimum-eigenvalue corners on low-saturation pixels over a cube-sized box. The peak (above 6% density and 3× the
+window's median) is a candidate centre. It is a weak measurement (median 33 px from the true cube), so it enters as
+a <b>bearing</b>: the cube centre lies on the ray through the undistorted image point \(x_n = (X/Z, Y/Z)\):</p>
+\[ y = x_n - \tfrac{1}{Z}\begin{pmatrix} X \\ Y \end{pmatrix},\qquad
+   H = J_n R_{cw}\begin{pmatrix} I & -[a]_\times & 0 & 0 \end{pmatrix},\qquad
+   J_n = \begin{pmatrix} 1/Z & 0 & -X/Z^2 \\ 0 & 1/Z & -Y/Z^2 \end{pmatrix},\quad \sigma_n = \frac{40\text{ px}}{f} , \]
+<p>gated at \(\chi^2_2\) = 13.8. It is only used within 2 s of the last decoded cube and only in frames where no cube
+decoded, and it keeps the track "measured" for at most 1 s, so texture alone never tracks for long.</p>
+
+<h3>Mirror check (planar ambiguity)</h3>
+<p>When only the tip cube is seen, by one eye, on one face (blade pointing at the camera: Langort, Pflug, Ochs),
+IPPE's two solutions (§5) put the hilt either behind the tip or <i>in front of the fencer next to the lens</i>. Of
+the candidate poses, only those with a physically possible hilt are kept: at least 0.4 m from the camera and, if the
+base cube was seen in the last 20 s, within 1.2 m of where it was. If the base was seen in the last 3 s, the hilt
+nearest it wins. If no candidate qualifies, the measurement is dropped. The counts are streamed as
+<code>head.mirror</code>.</p>
+
+<h3>Ghost</h3>
+<p>When the sword is lost, the tracker keeps streaming the rigid filter's prediction (the coasting model above) for
+up to 8 s, as <code>source: "ghost"</code> with <code>valid: false</code> and the growing uncertainty in
+<code>head.kf</code>. The viewers draw it fading with that uncertainty, plus the predicted path ahead. Use it to keep
+the trajectory, never as a measurement.</p>
+
+<h2 id="interact">16. Blade–blade interaction</h2>
 <p>For two swords the recorder computes the closest points between the segments \(p_1^a p_2^a\) and
 \(p_1^b p_2^b\): minimise \(\| (p^a_1 + s\,d_a) - (p^b_1 + u\,d_b) \|\) over \(s, u \in [0,1]\). This is a
 2×2 linear system, clamped to the segment ends. It logs the distance, where on each blade the contact is
 (\(s, u\): 0 = base cube, 1 = tip), the relative speed of those points (interpolated from \(v_1, v_2\)), and
 <code>contact = distance &lt; 3 cm</code>. These rows go into each judge episode's <code>interactions.csv</code>.</p>
 
-<h2 id="limits">14. Practical limits</h2>
+<h2 id="limits">17. Practical limits</h2>
 <table class="t">
   <tr><th>quantity</th><th>value (this camera)</th><th>why</th></tr>
   <tr><td>Detection range, 24 mm base tags</td><td>≈ 1.4 m</td><td>tag must span ≥ ~15 px: \(z_{max} \approx f s / 15\)</td></tr>
