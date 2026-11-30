@@ -2552,3 +2552,9 @@ separately and overlap the ones above.*
 
 ### Summary of what was done
 - Only PROMPT_LOG.md had changed; committed and pushed `shinai-pipeline`.
+
+## Prompt 122 — 2026-11-30
+> merge to main and push
+
+### Summary of what was done
+- origin/main (398b21a, PR #1 merge) was an ancestor of shinai-pipeline: fast-forwarded main to shinai-pipeline (16 commits: hw-accel/refine, web camera/accel/calibration, sim demo, tunnel targets, send-data) and pushed main.
