@@ -2507,3 +2507,9 @@ separately and overlap the ones above.*
   archive), then sets each up as before.
 - Round trip tested against a local bare repo (7 pushes, rejoin + checksum OK, 67 files verified, re-run
   skips). Nothing was sent to GitHub: the user runs `make send-data` (2.38 GB, videos show people).
+
+## Prompt 97 — 2026-11-30
+
+> push this commit up
+
+**Summary:** `1caeef6` was already on origin/shinai-pipeline (pushed with prompt 96); pushed this log entry.
