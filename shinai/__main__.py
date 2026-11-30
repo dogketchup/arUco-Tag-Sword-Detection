@@ -31,6 +31,13 @@ def cmd_track(a):
     if a.source.startswith('mono') and cal.stereo:
         sys.exit('mono source with a stereo calibration: pass the single camera calibration.json from calibrate.py')
     src = Source(a.source, a.size, a.fps, a.swap)
+    if a.opencl:
+        from . import accel
+        try:
+            accel.set_opencl(True)
+            print(f"[accel] OpenCL on: {accel.opencl_info()['device']}")
+        except ValueError as e:
+            print(f'[accel] --opencl ignored: {e}')
     world = a.world
     if world == 'auto' and os.path.exists(a.world_file) and not a.relocate:
         world = a.world_file
@@ -40,11 +47,7 @@ def cmd_track(a):
                       shaft_lines=a.shaft_lines, rigid=a.rigid, noise='fixed' if a.fixed_noise else 'adaptive',
                       blur=a.blur, exposure_ms=a.exposure_ms, roi=a.roi, texture=a.texture)
     if a.place:                                 # FPV: put this (moving) camera's upright frame into a shared world
-        x, y, z, yaw = (float(v) for v in a.place.split(','))
-        c, sn = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
-        P = np.array([[c, -sn, 0, x], [sn, c, 0, y], [0, 0, 1, z], [0, 0, 0, 1.0]])
-        tracker.world.T = P @ tracker.world.T
-        tracker.world.name = f'{tracker.world.name}@place({a.place})'
+        tracker.place(*(float(v) for v in a.place.split(',')))
     only = set(a.only.split(',')) if a.only else None
     if only and not only <= {s.name for s in model.swords}:
         sys.exit(f'--only {a.only}: unknown sword (have {", ".join(s.name for s in model.swords)})')
@@ -86,13 +89,14 @@ def cmd_track(a):
         csvrec = CsvRecorder(os.path.dirname(a.csv) or '.')
         csvrec.start(a.label, a.csv)
         callbacks.append(csvrec.write)
-    frame_hook = None
+    frame_hook = frame_wanted = None
     if a.web:
         from .web.server import WebApp
-        app = WebApp(tracker, model, port=a.web, data_dir=a.data_dir)
+        app = WebApp(tracker, model, port=a.web, data_dir=a.data_dir, source=src)
         app.start()
         callbacks.append(app.on_poses)
         frame_hook = app.on_frame
+        frame_wanted = app.wants_frame
         print(f'web UI: http://localhost:{a.web}/   tutorial: http://localhost:{a.web}/tutorial')
     last_print = [0.0]
 
@@ -123,7 +127,8 @@ def cmd_track(a):
                 prev_raw(f1, f2, t)
             rec.add(f1, f2, tracker.draw(f1, f2), last_msgs[0] or [], tracker.last_points, t, tracker.frame - 1)
     try:
-        n = tracker.run(src, callback=callback, frame_hook=frame_hook, max_frames=a.max_frames, show=a.show, raw_hook=raw_hook)
+        n = tracker.run(src, callback=callback, frame_hook=frame_hook, max_frames=a.max_frames, show=a.show, raw_hook=raw_hook,
+                        frame_wanted=frame_wanted)
     except KeyboardInterrupt:
         n = tracker.frame
     if rec:
@@ -192,6 +197,8 @@ def main(argv=None):
                    help='toggle OFF the Kalman fusion: raw per-frame ArUco poses, velocity by frame differencing')
     t.add_argument('--rigid', action='store_true', help='rigid-body Kalman filter: ONE filter for the whole sword '
                    '(position, orientation, velocity, angular velocity; length exact) instead of two point filters')
+    t.add_argument('--opencl', action='store_true', help='hardware acceleration: ArUco detection through OpenCV '
+                   'OpenCL (T-API) on the GPU; needs an OpenCL runtime (also switchable in the web UI)')
     t.add_argument('--roi', action='store_true', help='re-detect undecoded cubes in an upscaled crop around their '
                    'predicted position (small / far-away tags)')
     t.add_argument('--texture', action='store_true', help='undecoded cubes found by their black/white tag texture near '

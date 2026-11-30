@@ -91,21 +91,53 @@ struct View {
     std::vector<cv::Point2d> x;
 };
 
-std::vector<double> residuals(const cv::Vec<double, 6>& p, const std::vector<View>& views, const Calibration& cal) {
-    cv::Matx44d T = fromRt({p[0], p[1], p[2]}, {p[3], p[4], p[5]});
-    std::vector<double> r;
+// Residuals (proj - obs, x/y interleaved) and their analytic Jacobian d res / d (r, t) (n x 6), as in
+// shinai/pose.py _residuals_jac: projectPoints gives d proj / d (rvec, tvec) of each camera's pose; camera 2's
+// pose is T21 * T, so its rotation is chained through r2 = log(R21 exp(r)) with the Rodrigues Jacobians, and
+// d t2 / d t = R21.
+std::vector<double> residualsJac(const cv::Vec<double, 6>& p, const std::vector<View>& views, const Calibration& cal,
+                                 cv::Mat& J) {
+    cv::Vec3d r(p[0], p[1], p[2]), t(p[3], p[4], p[5]);
+    cv::Mat R, Jr;                                        // Jr: 3 x 9, row k = d vec(R) / d r_k (row-major vec)
+    cv::Rodrigues(cv::Mat(r), R, Jr);
+    std::vector<double> res;
+    std::vector<cv::Mat> blocks;
     for (const auto& v : views) {
-        cv::Matx44d Tc = v.cam == 0 ? T : cal.T21 * T;
-        cv::Vec3d rv, tv;
-        toRt(Tc, rv, tv);
+        cv::Vec3d rv = r, tv = t;
+        cv::Mat M, Rt;                                    // chain factors for camera 2
+        if (v.cam != 0) {
+            cv::Mat R21(rotOf(cal.T21)), Jl;              // Jl: 9 x 3 = d rv / d vec(R21 R)
+            cv::Mat Rc = R21 * R;
+            cv::Rodrigues(Rc, rv, Jl);
+            tv = rotOf(cal.T21) * t + transOf(cal.T21);
+            M.create(3, 3, CV_64F);
+            for (int k = 0; k < 3; ++k) {
+                cv::Mat dR = R21 * Jr.row(k).reshape(1, 3);
+                cv::Mat col = Jl.t() * dR.reshape(1, 9);
+                col.copyTo(M.col(k));
+            }
+            Rt = R21;
+        }
         std::vector<cv::Point2d> proj;
-        cv::projectPoints(v.X, rv, tv, cal.K[v.cam], cal.D[v.cam], proj);
+        cv::Mat Jp;                                       // 2N x (10 + ndist): rvec, tvec, f, c, dist
+        cv::projectPoints(v.X, rv, tv, cal.K[v.cam], cal.D[v.cam], proj, Jp);
+        cv::Mat Jrv = Jp.colRange(0, 3), Jtv = Jp.colRange(3, 6);
+        cv::Mat B(Jp.rows, 6, CV_64F);
+        if (v.cam != 0) {
+            cv::Mat(Jrv * M).copyTo(B.colRange(0, 3));
+            cv::Mat(Jtv * Rt).copyTo(B.colRange(3, 6));
+        } else {
+            Jrv.copyTo(B.colRange(0, 3));
+            Jtv.copyTo(B.colRange(3, 6));
+        }
+        blocks.push_back(B);
         for (size_t i = 0; i < proj.size(); ++i) {
-            r.push_back(proj[i].x - v.x[i].x);
-            r.push_back(proj[i].y - v.x[i].y);
+            res.push_back(proj[i].x - v.x[i].x);
+            res.push_back(proj[i].y - v.x[i].y);
         }
     }
-    return r;
+    cv::vconcat(blocks, J);
+    return res;
 }
 
 double sq(const std::vector<double>& r) {
@@ -114,22 +146,17 @@ double sq(const std::vector<double>& r) {
     return s;
 }
 
-// Levenberg-Marquardt over (rvec, t) on the reprojection error in every view.
+// Levenberg-Marquardt over (rvec, t) on the reprojection error in every view, with the analytic Jacobian
+// (one projection per view per evaluation).
 cv::Matx44d refine(const cv::Matx44d& T0, const std::vector<View>& views, const Calibration& cal, double& rms) {
     cv::Vec3d r, t;
     toRt(T0, r, t);
     cv::Vec<double, 6> p(r[0], r[1], r[2], t[0], t[1], t[2]);
-    auto res = residuals(p, views, cal);
+    cv::Mat J;
+    auto res = residualsJac(p, views, cal, J);
     double cost = sq(res), lam = 1e-3;
     const int n = static_cast<int>(res.size());
     for (int it = 0; it < 12; ++it) {
-        cv::Mat J(n, 6, CV_64F);
-        for (int k = 0; k < 6; ++k) {
-            auto q = p;
-            q[k] += 1e-6;
-            auto rk = residuals(q, views, cal);
-            for (int i = 0; i < n; ++i) J.at<double>(i, k) = (rk[i] - res[i]) / 1e-6;
-        }
         cv::Mat A = J.t() * J, g = J.t() * cv::Mat(res);
         cv::Mat dp;
         bool improved = false;
@@ -139,10 +166,11 @@ cv::Matx44d refine(const cv::Matx44d& T0, const std::vector<View>& views, const 
             if (!cv::solve(Al, -g, dp, cv::DECOMP_CHOLESKY)) break;
             auto q = p;
             for (int k = 0; k < 6; ++k) q[k] += dp.at<double>(k);
-            auto r2 = residuals(q, views, cal);
+            cv::Mat J2;
+            auto r2 = residualsJac(q, views, cal, J2);
             double c2 = sq(r2);
             if (c2 < cost) {
-                p = q, res = r2, cost = c2, lam = std::max(lam / 3, 1e-7), improved = true;
+                p = q, res = r2, J = J2, cost = c2, lam = std::max(lam / 3, 1e-7), improved = true;
                 break;
             }
             lam *= 4;

@@ -23,7 +23,10 @@
 
 <main>
   <section class="panel cam">
-    <h2>Camera <small>(annotated stereo pair)</small></h2>
+    <div class="camhead">
+      <h2>Camera <small>(annotated stereo pair)</small></h2>
+      <button id="camBtn" class="stop" hidden>■ Turn camera off</button>
+    </div>
     <img id="video" src="/video.mjpg" alt="camera stream">
   </section>
 
@@ -74,6 +77,16 @@
     <div class="row">
       <code id="flags" class="muted"></code>
     </div>
+  </section>
+
+  <section class="panel accel">
+    <h2>Hardware acceleration</h2>
+    <div class="row">
+      <label><input type="checkbox" id="optOpencl"> OpenCL GPU marker detection (OpenCV T-API)</label>
+    </div>
+    <p id="accelOpencl" class="muted"></p>
+    <p id="accelCuda" class="muted"></p>
+    <p id="accelHw" class="muted"></p>
   </section>
 
   <section class="panel csv">

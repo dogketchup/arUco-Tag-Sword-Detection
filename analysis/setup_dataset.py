@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Set up a downloaded guard dataset (made by analysis/package_dataset.py / make dataset) for training.
 
+    python analysis/setup_dataset.py                                      # the newest dataset on this repo's releases
     python analysis/setup_dataset.py shinai_guards_20261129.zip           # a zip, or <name>.zip.001 of a split set
     python analysis/setup_dataset.py https://github.com/<owner>/<repo>/releases/download/<tag>/shinai_guards_20261129.zip
+    make setup-dataset                     # newest release dataset (skips if it is already unpacked)
     make setup-dataset DATASET=<zip path or URL>
     make train-svm SVM_CSV="data/datasets/<name>/captures/*/labels_retracked.csv"
 
+0. Without a dataset argument, the GitHub releases of --repo (default: the `origin` remote) are searched and
+   the newest release with a <name>.zip or <name>.zip.001 asset is used; if data/datasets/<name>/ already
+   exists it is up to date and nothing is downloaded.
 1. A URL is downloaded to data/datasets/_downloads/; for a split dataset (<name>.zip.001, .002, ... made by
    --split-mb) every part and <name>.zip.sha256 are fetched, until a part is missing.
 2. Parts are joined by concatenation and checked against <name>.zip.sha256, then unpacked into
@@ -20,6 +25,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -67,6 +73,43 @@ def fetch(url):
     return local + '.001'
 
 
+def origin_repo():
+    """'owner/repo' of the git remote `origin` (https or ssh GitHub URL)."""
+    try:
+        url = subprocess.run(['git', '-C', ROOT, 'remote', 'get-url', 'origin'], capture_output=True,
+                             text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit('no git remote "origin": pass --repo <owner>/<repo>')
+    m = re.search(r'github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$', url)
+    if not m:
+        sys.exit(f'origin {url} is not a GitHub repository: pass --repo <owner>/<repo>')
+    return m.group(1)
+
+
+def latest_url(repo):
+    """Download URL of the dataset (<name>.zip, or <name>.zip.001 of a split set) in the newest release of
+    `repo` that has one. GITHUB_TOKEN, if set, is sent (private repos, API rate limit)."""
+    req = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases?per_page=100',
+                                 headers={'Accept': 'application/vnd.github+json'})
+    if os.environ.get('GITHUB_TOKEN'):
+        req.add_header('Authorization', f'Bearer {os.environ["GITHUB_TOKEN"]}')
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            releases = json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit(f'GitHub releases of {repo}: HTTP {e.code} (private repo? set GITHUB_TOKEN)')
+    releases = [r for r in releases if not r.get('draft')]
+    releases.sort(key=lambda r: r.get('published_at') or r.get('created_at') or '', reverse=True)
+    for rel in releases:
+        assets = sorted((a for a in rel.get('assets', []) if re.search(r'\.zip(\.001)?$', a['name'])),
+                        key=lambda a: a['name'], reverse=True)       # newest dataset name first
+        if assets:
+            print(f'latest dataset: release {rel["tag_name"]} ({(rel.get("published_at") or "")[:10]}), '
+                  f'{assets[0]["name"]}', flush=True)
+            return assets[0]['browser_download_url']
+    sys.exit(f'no release of {repo} has a dataset (<name>.zip or <name>.zip.001) attached')
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, 'rb') as fh:
@@ -78,7 +121,9 @@ def sha256(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('dataset', help='<name>.zip (single or the last file of a split archive), or its URL')
+    ap.add_argument('dataset', nargs='?', help='<name>.zip or <name>.zip.001 (split archive), or its URL; '
+                    'omitted = the newest dataset in the GitHub releases of --repo')
+    ap.add_argument('--repo', help='owner/repo whose releases are searched (default: the git remote origin)')
     ap.add_argument('--dest', default=DEST)
     ap.add_argument('--no-verify', action='store_true', help='skip the sha256 check (faster)')
     ap.add_argument('--force', action='store_true', help='replace an existing unpacked dataset of the same name')
@@ -86,6 +131,12 @@ def main():
     for tool in ('zip', 'unzip'):
         if not shutil.which(tool):
             sys.exit(f'{tool} not found (sudo apt install zip unzip)')
+    if not a.dataset:
+        a.dataset = latest_url(a.repo or origin_repo())
+        name = re.sub(r'\.zip(\.001)?$', '', a.dataset.rsplit('/', 1)[1])
+        if os.path.isdir(os.path.join(a.dest, name)) and not a.force:
+            print(f'{os.path.relpath(os.path.join(a.dest, name), ROOT)} already set up: up to date (--force re-downloads)')
+            return
     zp = fetch(a.dataset) if a.dataset.startswith(('http://', 'https://')) else os.path.abspath(a.dataset)
     if zp.endswith('.001'):
         zp = zp[:-4]                                                  # <name>.zip, from its parts

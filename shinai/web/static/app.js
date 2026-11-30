@@ -159,6 +159,29 @@ function onEvent(d) {
   }
   if (d.flags) $('flags').textContent = 'flags: ' + JSON.stringify(d.flags);
   if (d.csv) renderCsv(d.csv);
+  if (d.camera) renderCamera(d.camera);
+  if (d.accel) renderAccel(d.accel);
+}
+
+function renderAccel(a) {
+  const cb = $('optOpencl');
+  cb.checked = a.opencl.on;
+  cb.disabled = !a.opencl.available;
+  $('accelOpencl').textContent = a.opencl.available
+    ? `OpenCL: ${a.opencl.device}${a.opencl.on ? ' (in use)' : ''}` : `OpenCL unavailable: ${a.opencl.reason}`;
+  $('accelCuda').textContent = a.cuda.available
+    ? `CUDA: ${a.cuda.devices} device(s), ${a.cuda.reason}` : `CUDA unavailable: ${a.cuda.reason}`;
+  const g = a.gpus.map((x) => `${x.name} [${x.driver}]`).join(', ') || 'none found';
+  $('accelHw').textContent = `GPU: ${g}  ·  CPU: ${a.cpu.cores} threads, OpenCV uses ${a.cpu.opencv_threads}`;
+}
+
+function renderCamera(c) {
+  const b = $('camBtn');
+  b.hidden = !c.live;
+  b.disabled = false;
+  b.dataset.on = c.on ? '1' : '';
+  b.textContent = c.on ? '■ Turn camera off' : '● Turn camera on';
+  b.className = c.on ? 'stop' : 'go';
 }
 
 function connect() {
@@ -206,5 +229,13 @@ $('jDiscard').onclick = () => post('/api/judge', { action: 'discard' });
 for (const b of document.querySelectorAll('#labelBox [data-label]')) {
   b.onclick = () => { post('/api/judge', { action: 'label', label: b.dataset.label, note: $('note').value }); $('note').value = ''; };
 }
+$('optOpencl').onchange = () => post('/api/accel', { opencl: $('optOpencl').checked });
+$('camBtn').onclick = async () => {
+  const b = $('camBtn'), on = !b.dataset.on;
+  b.disabled = true;
+  b.textContent = on ? 'turning on ...' : 'turning off ...';
+  await post('/api/camera', { on });
+  if (on) $('video').src = '/video.mjpg?' + Date.now();   // reconnect the stream to the fresh frames
+};
 $('csvBtn').onclick = () => post('/api/csv', $('csvBtn').dataset.active
   ? { action: 'stop' } : { action: 'start', label: $('csvLabel').value });

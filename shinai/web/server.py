@@ -8,6 +8,8 @@
   /api/status       recorder state
   POST /api/judge   {"action": "start"|"stop"|"label"|"discard", "label": ..., "note": ..., "judge": ...}
   POST /api/csv     {"action": "start"|"stop", "label": ...}
+  POST /api/camera  {"on": true|false}   switch the live camera off (device released) / back on
+  POST /api/accel   {"opencl": true|false}   hardware acceleration (OpenCL T-API for marker detection)
 """
 import json
 import os
@@ -16,7 +18,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
+import numpy as np
 
+from .. import accel
 from ..recording import CsvRecorder, JudgeSession
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
@@ -24,8 +28,10 @@ TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 
 
 
 class WebApp:
-    def __init__(self, tracker, model, port=8080, host='0.0.0.0', data_dir='data', jpeg_width=1280, jpeg_fps=15):
+    def __init__(self, tracker, model, port=8080, host='0.0.0.0', data_dir='data', jpeg_width=1280, jpeg_fps=15,
+                 source=None):
         self.tracker = tracker
+        self.source = source
         self.model = model
         self.port = port
         self.host = host
@@ -37,12 +43,19 @@ class WebApp:
         self._jpeg = None
         self._jpeg_t = 0.0
         self._frame_cv = threading.Condition()
+        self._viewers = 0                           # open /video.mjpg streams
         self._msgs = []
         self._pose_cv = threading.Condition()
         self._pose_seq = 0
 
     # tracker hooks ------------------------------------------------------
+    def wants_frame(self):
+        """Only draw + encode the annotated frame when someone watches the stream and the JPEG is due."""
+        return self._viewers > 0 and not self.camera_off() and time.time() - self._jpeg_t >= self.jpeg_dt
+
     def on_frame(self, vis):
+        if self.camera_off():
+            return                                  # a late frame must not replace the "camera off" picture
         now = time.time()
         if now - self._jpeg_t < self.jpeg_dt:
             return
@@ -63,6 +76,30 @@ class WebApp:
             self._pose_seq += 1
             self._pose_cv.notify_all()
 
+    def camera_off(self):
+        return bool(self.source is not None and self.source.paused)
+
+    def set_camera(self, on):
+        src = self.source
+        if src is None or not src.live:
+            raise ValueError('the camera can only be switched for a live source (not a video / images)')
+        if on:
+            src.resume()                            # RuntimeError if the camera cannot be opened
+        else:
+            src.pause()
+            img = np.zeros((480, 1280, 3), np.uint8)
+            cv2.putText(img, 'camera off', (480, 250), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (200, 200, 200), 2, cv2.LINE_AA)
+            ok, buf = cv2.imencode('.jpg', img)
+            with self._frame_cv:
+                self._jpeg = buf.tobytes()
+                self._frame_cv.notify_all()
+
+    def _accel_status(self):
+        now = time.time()                           # gpus() reads sysfs: cache it for the 4/s status pushes
+        if now - getattr(self, '_accel_t', 0) > 5:
+            self._accel_cache, self._accel_t = accel.status(), now
+        return {**self._accel_cache, 'opencl': {**self._accel_cache['opencl'], 'on': accel.opencl_on()}}
+
     def status(self):
         return {'judge': self.judge.status(),
                 'csv': {'active': self.csv.active, 'path': self.csv.path, 'rows': self.csv.rows, 'label': self.csv.label},
@@ -72,7 +109,9 @@ class WebApp:
                             'adaptive_noise': self.tracker.noise == 'adaptive', 'blur': self.tracker.blur,
                             'roi': self.tracker.roi},
                 'flags': self.tracker.flags(),
-                'world_locked': self.tracker.world.locked}
+                'world_locked': self.tracker.world.locked,
+                'accel': self._accel_status(),
+                'camera': {'live': bool(self.source is not None and self.source.live), 'on': not self.camera_off()}}
 
     # server --------------------------------------------------------------
     def start(self):
@@ -160,6 +199,11 @@ class WebApp:
                             tr.roi = bool(body['roi'])
                         if 'blur' in body:
                             tr.blur = bool(body['blur']) and tr.rigid
+                    elif self.path == '/api/accel':
+                        if 'opencl' in body:
+                            accel.set_opencl(bool(body['opencl']))   # ValueError (400) if no OpenCL runtime
+                    elif self.path == '/api/camera':
+                        app.set_camera(bool(body.get('on')))
                     elif self.path == '/api/csv':
                         if act == 'start':
                             app.csv.start(body.get('label', ''))
@@ -171,6 +215,8 @@ class WebApp:
                         return self._send(404, {'error': 'not found'})
                 except ValueError as e:
                     return self._send(400, {'error': str(e)})
+                except RuntimeError as e:             # camera could not be re-opened
+                    return self._send(500, {'error': str(e)})
                 self._send(200, app.status())
 
             def _mjpeg(self):
@@ -179,6 +225,8 @@ class WebApp:
                 self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
                 last = None
+                with app._frame_cv:
+                    app._viewers += 1
                 try:
                     while True:
                         with app._frame_cv:
@@ -191,6 +239,9 @@ class WebApp:
                                          + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n')
                 except (BrokenPipeError, ConnectionResetError):
                     pass
+                finally:
+                    with app._frame_cv:
+                        app._viewers -= 1
 
             def _sse(self):
                 self.send_response(200)

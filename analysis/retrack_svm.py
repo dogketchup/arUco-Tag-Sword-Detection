@@ -6,7 +6,8 @@ captures don't need to be redone).
     make svm-retrack CSV=data/svm/guards_20261129_011824.csv
 
 The capture's session recording (raw.avi + frames.csv timestamps) is run through the tracker with the flags the
-capture used (meta tracker_flags, upright camera frame, --place if the capture was fpv). The labels, phases, prompts
+capture used (meta tracker_flags -> Tracker.from_flags, the same set-up as `python -m shinai track`: Kalman, rigid,
+contours, shaft lines, ROI, noise, blur + exposure, OpenCL; upright camera frame; Tracker.place if the capture was fpv). The labels, phases, prompts
 and reps of the original CSV are joined by frame number. The fencer frame is rebuilt the way the capture tool builds
 it: each completed Langort hold resets the reference to that hold's median hilt. Writes
 data/svm/retracked/guards_<time>.csv + .json (same columns; train with
@@ -53,9 +54,7 @@ def main():
     calib = calib if os.path.isabs(calib) else os.path.join(ROOT, calib)
     cal = Calibration(calib)
     model = Model()
-    tr = Tracker(model, cal, world='camera', rigid=flags.get('rigid', True), contours=flags.get('contours', True),
-                 shaft_lines=flags.get('shaft_lines', True), roi=flags.get('roi', True),
-                 noise=flags.get('noise', 'adaptive'))
+    tr = Tracker.from_flags(model, cal, flags, world='camera')      # set up exactly like the native pipeline
     fid = None
     place = None
     for line in open(os.path.join(sess, 'stream.jsonl')):           # the capture's frame name (fpv: @place(...))
@@ -65,9 +64,7 @@ def main():
             break
     if fid and '@place(' in fid:
         place = [float(v) for v in fid.split('@place(')[1].rstrip(')').split(',')]
-        x, y, z, yaw = place
-        c, sn = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
-        tr.world.T = np.array([[c, -sn, 0, x], [sn, c, 0, y], [0, 0, 1, z], [0, 0, 0, 1.0]]) @ tr.world.T
+        tr.place(*place)
         tr.world.name = fid
     raw = next((q for q in (os.path.join(sess, 'raw.avi'), os.path.join(sess, 'raw.mp4')) if os.path.exists(q)),
                os.path.join(sess, 'raw.avi'))                  # raw.mp4: a packaged dataset (package_dataset.py)
