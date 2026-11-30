@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
+from . import accel
 from .rigid_kf import GHOST_MAX, RigidBodyKF, skew
 from .kalman import DirectionFilter, PointKF
 from .pose import estimate, estimate_with_contours, make_detector, planar_candidates, triangulate
@@ -349,10 +350,35 @@ class Tracker:
         self._tprev = t
         return msgs
 
+    @classmethod
+    def from_flags(cls, model, cal, flags, **kw):
+        """A tracker set up the way the native pipeline (python -m shinai track / make up) was when it wrote these
+        flags (head.flags of every message, = Tracker.flags(); SVM captures keep them as meta tracker_flags).
+        Missing flags take the make-up defaults (rigid, ROI, shaft lines on). kw: world=..., q=... etc."""
+        f = flags or {}
+        rigid = f.get('rigid', True)
+        blur = bool(f.get('blur', False)) and rigid
+        tr = cls(model, cal, use_kalman=f.get('kalman', True), rigid=rigid, contours=f.get('contours', True),
+                 shaft_lines=f.get('shaft_lines', True), roi=f.get('roi', True), noise=f.get('noise', 'adaptive'),
+                 blur=blur, exposure_ms=f.get('exposure_ms') if blur else None, **kw)
+        if f.get('opencl'):
+            try:
+                accel.set_opencl(True)
+            except ValueError as e:                 # same poses either way: OpenCL only moves where detection runs
+                print(f'[accel] OpenCL requested by the flags but unavailable ({e}): detecting on the CPU')
+        return tr
+
+    def place(self, x, y, z, yaw_deg):
+        """FPV --place: put this (moving) camera's upright frame into a shared world (metres, yaw about z)."""
+        c, sn = np.cos(np.radians(yaw_deg)), np.sin(np.radians(yaw_deg))
+        P = np.array([[c, -sn, 0, x], [sn, c, 0, y], [0, 0, 1, z], [0, 0, 0, 1.0]])
+        self.world.T = P @ self.world.T
+        self.world.name = f'{self.world.name}@place({x:g},{y:g},{z:g},{yaw_deg:g})'
+
     def flags(self):
         """Every pose-source / filter switch, as sent in each message (head.flags) - for benchmarking."""
         return {'kalman': self.use_kalman, 'rigid': self.rigid, 'noise': self.noise, 'contours': self.contours,
-                'shaft_lines': self.shaft_lines, 'blur': self.blur, 'roi': self.roi,
+                'shaft_lines': self.shaft_lines, 'blur': self.blur, 'roi': self.roi, 'opencl': accel.opencl_on(),
                 'exposure_ms': self.exposure_ms if self.exposure_ms else
                 (None if self.exposure_est_ms is None else round(self.exposure_est_ms, 2))}
 
@@ -795,9 +821,11 @@ class Tracker:
         return vis
 
     # ------------------------------------------------------------------
-    def run(self, source, callback=None, frame_hook=None, max_frames=None, show=False, realtime_clock=True, raw_hook=None):
+    def run(self, source, callback=None, frame_hook=None, max_frames=None, show=False, realtime_clock=True, raw_hook=None,
+            frame_wanted=None):
         """Process frames until the source ends. callback(msgs) gets every frame's sword messages;
-        frame_hook(annotated_bgr) gets the drawn image (only computed if a hook or show is set);
+        frame_hook(annotated_bgr) gets the drawn image (only computed if a hook or show is set, and, when
+        frame_wanted() is given, only on frames it returns True for: drawing costs ~7 ms at 3200x1200);
         raw_hook(left, right, t) gets the raw frames (e.g. for a dense stereo cloud)."""
         n = 0
         try:
@@ -813,9 +841,10 @@ class Tracker:
                     callback(msgs)
                 if raw_hook:
                     raw_hook(f1, f2, t)
-                if frame_hook or show:
+                hook = frame_hook if frame_hook and (frame_wanted is None or frame_wanted()) else None
+                if hook or show:
                     vis = self.draw(f1, f2)
-                    if frame_hook:
+                    if hook:
                         frame_hook(vis)
                     if show:
                         s = 1600 / vis.shape[1]

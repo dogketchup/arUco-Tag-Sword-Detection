@@ -51,6 +51,7 @@ the SVM prompter speaks the guards with it.
 | `make fpv` | first-person: the camera is WORN by the fencer (default: the same stereo camera) |
 | `make fpv FPV2=... CALIB2=...` | two fencers, one worn camera each, into one viewer |
 | `make tracker` / `make viewer` | just one part, in this terminal |
+| `make webserver` | web UI server alone (tracker + http://localhost:8080, no tmux / MuJoCo viewer / OpenCV window), opens the browser; `OPEN=0`, `WEB=8081`, `REPLAY=<take>`, `OPENCL=1` (GPU marker detection, needs an OpenCL runtime) |
 | `make demo` | MuJoCo viewer with synthetic sparring swords (no camera) |
 | `make down` | stop everything (also finalises recordings: always stop with this) |
 | `make attach` / `make status` | re-attach to the tmux session / show each pane's last lines |
@@ -185,7 +186,10 @@ gh release create dataset-2026-11-29 export/dataset/shinai_guards_20261129.zip.*
 **Download and set up** (what others run, from a clone of this repository after `make setup`):
 
 ```bash
-# straight from the release (fetches every piece + the checksum file):
+# the newest dataset in this repo's GitHub releases (skips the download if it is already unpacked):
+make setup-dataset
+make setup-dataset FORCE=1                     # re-download / replace it;  REPO=owner/repo for another repo
+# a specific release (fetches every piece + the checksum file):
 make setup-dataset DATASET=https://github.com/<owner>/<repo>/releases/download/dataset-2026-11-29/shinai_guards_20261129.zip.001
 # or files you downloaded yourself (the pieces must sit next to each other):
 make setup-dataset DATASET=~/Downloads/shinai_guards_20261129.zip.001
@@ -193,6 +197,9 @@ make setup-dataset DATASET=~/Downloads/shinai_guards_20261129.zip           # th
 ```
 
 `setup-dataset`:
+0. with no `DATASET`, asks the GitHub API for this repository's releases (the `origin` remote, or `REPO=`) and
+   takes the newest published one with a `<name>.zip` or `<name>.zip.001` attached (set `GITHUB_TOKEN` for a
+   private repo or the API rate limit); if `data/datasets/<name>/` already exists it stops: up to date;
 1. downloads every piece (`.001`, `.002`, ... until one is missing) and the `.sha256` file, when given a URL;
 2. joins the pieces and checks them against the `.sha256`; a missing or damaged piece stops it;
 3. unzips into **`data/datasets/<name>/`** (`DATASET_DEST=other/folder` to change; it refuses to overwrite an

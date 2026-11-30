@@ -252,3 +252,21 @@ def test_tilted_worn_camera_matches_opponent(tmp_path):
     rep = json.loads((tmp_path / 'guard_svm_report.json').read_text())
     for k in ('fpv->opponent', 'opponent->fpv'):
         assert rep['cross_view'][k]['accuracy'] > 0.85, (k, rep['cross_view'][k]['accuracy'])
+
+
+def test_tracker_from_flags_matches_native_pipeline():
+    """The SVM re-tracker (analysis/retrack_svm.py) sets the tracker up from the capture's flags exactly like the
+    native pipeline: every flag round-trips through Tracker.flags() -> Tracker.from_flags()."""
+    from shinai.camera import Calibration
+    from shinai.model import Model
+    from shinai.tracker import Tracker
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+    cal = Calibration(os.path.join(root, 'calibration', 'stereo.json'))
+    native = Tracker(Model(), cal, world='camera', use_kalman=False, rigid=True, contours=False, shaft_lines=False,
+                     roi=True, noise='fixed', blur=True, exposure_ms=4.0)
+    again = Tracker.from_flags(Model(), cal, native.flags(), world='camera')
+    assert again.flags() == native.flags()
+    assert Tracker.from_flags(Model(), cal, {}, world='camera').flags()['rigid']          # missing -> make-up defaults
+    native.place(0.0, 2.5, 1.5, 180)
+    again.place(0.0, 2.5, 1.5, 180)
+    assert np.allclose(native.world.T, again.world.T) and np.allclose(native.world.T[:3, 3], [0, 2.5, 1.5])

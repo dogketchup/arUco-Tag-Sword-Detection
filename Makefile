@@ -12,6 +12,7 @@
 #   make record-all         same as `make up`, but records every feed: raw.avi + combined.avi (annotated camera +
 #                           MuJoCo from the camera's own viewpoint + orbit view, with axes) + stream.jsonl
 #   make calibrate          automatic stereo calibration: move the rig around, pairs are captured on their own
+#   make webserver          web UI server only (tracker + http://localhost:8080, no tmux / viewer); OPEN=0 no browser
 #   make down               stop everything (tmux session + ROS bridge container)
 #   make attach             re-attach to the running session
 #   make help               all targets and variables, plus the filter flags and which ones to use
@@ -44,12 +45,16 @@ DURATION   ?=
 DATASET_SPLIT_MB ?=
 DATASET    ?=
 DATASET_DEST ?= data/datasets
+REPO       ?=
+FORCE      ?= 0
 SVM_CSV    ?=
 RECORD_DIR ?=
 WORLD      ?=
 REPLAY     ?=
 RELOCATE   ?= 1
 SHOW       ?= 1
+OPEN       ?= 1
+OPENCL     ?= 0
 ATTACH     ?= 1
 TRACK_ARGS ?=
 ARGS       ?=
@@ -91,7 +96,7 @@ BENCH_CONFIGS ?= all
 BENCH_VIDEOS ?= all
 
 # filter flags shared by every tracker launch (BLUR needs RIGID=1)
-FLAG_ARGS := $(if $(filter 1,$(ROI)),--roi,) $(if $(filter 1,$(BLUR)),--blur,) $(if $(EXPOSURE_MS),--exposure-ms $(EXPOSURE_MS),) \
+FLAG_ARGS := $(if $(filter 1,$(OPENCL)),--opencl,) $(if $(filter 1,$(ROI)),--roi,) $(if $(filter 1,$(BLUR)),--blur,) $(if $(EXPOSURE_MS),--exposure-ms $(EXPOSURE_MS),) \
              $(if $(filter fixed,$(NOISE)),--fixed-noise,)
 
 ifneq ($(REPLAY),)
@@ -125,7 +130,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: webserver setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -271,9 +276,9 @@ capture-svm-fpv: ## SVM TRAINING capture, first-person camera ON you (FPV1=..., 
 dataset:         ## zip all SVM captures + recordings for sharing (export/dataset/; DATASET_VIDEO=h264|raw|none DATASET_SPLIT_MB=95)
 	$(PY) analysis/package_dataset.py --video $(DATASET_VIDEO) $(if $(DATASET_SPLIT_MB),--split-mb $(DATASET_SPLIT_MB),)
 
-setup-dataset:   ## unpack + verify a downloaded dataset into data/datasets/<name>/ (DATASET=<zip or release URL> DATASET_DEST=...)
-	@test -n "$(DATASET)" || { echo "usage: make setup-dataset DATASET=<name>.zip (or its GitHub release URL)"; exit 1; }
-	$(PY) analysis/setup_dataset.py "$(DATASET)" --dest $(DATASET_DEST)
+setup-dataset:   ## download + verify the NEWEST release dataset into data/datasets/<name>/ (or DATASET=<zip/URL>, REPO=owner/repo, FORCE=1)
+	$(PY) analysis/setup_dataset.py $(if $(DATASET),"$(DATASET)",) --dest $(DATASET_DEST) \
+	    $(if $(REPO),--repo $(REPO),) $(if $(filter 1,$(FORCE)),--force,)
 
 svm-snapshots:   ## pictures of the captured poses: one still per hold + contact sheet (latest capture, or CSV=...)
 	$(PY) analysis/svm_snapshots.py $(CSV)
@@ -316,6 +321,12 @@ bridge:          ## ROS 2 bridge only (Docker); the tracker must send to 5006 to
 
 rviz:            ## RViz with the shinai config (needs ROS 2 Jazzy on the host)
 	source /opt/ros/jazzy/setup.bash && rviz2 -d ros2/shinai.rviz
+
+webserver:       ## start the web UI server alone: tracker + web UI on :8080 (no tmux/viewer/window; WEB=, OPEN=0, OPENCL=1, REPLAY=...)
+	@test -x $(PY) || { echo "$(PY) missing: run 'make setup' first"; exit 1; }
+	@if curl -s -o /dev/null http://localhost:$(WEB)/api/status; then echo "port $(WEB) already serves the web UI (make down, or WEB=8081)"; exit 1; fi
+	@echo "web UI: http://localhost:$(WEB)   tutorial: http://localhost:$(WEB)/tutorial   stop: Ctrl-C"
+	@if [ "$(OPEN)" = "1" ]; then ( for i in $$(seq 60); do 	  curl -s -o /dev/null http://localhost:$(WEB)/api/status && { xdg-open http://localhost:$(WEB) >/dev/null 2>&1 || true; break; }; 	  sleep 0.5; done ) & fi; 	$(MAKE) --no-print-directory tracker SHOW=0
 
 web:             ## open the web UI in the browser
 	xdg-open http://localhost:$(WEB) >/dev/null 2>&1 || echo "open http://localhost:$(WEB)"

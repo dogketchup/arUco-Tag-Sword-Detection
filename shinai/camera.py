@@ -193,34 +193,11 @@ class Source:
         self.swap = swap
         self.live = kind in ('sbs', 'dual', 'mono')
         self._files = None
-        if kind == 'sbs':
-            cap = _open(resolve_device(arg, kind), w, h, fps)
-
-            def rd():
-                ok, f = cap.read()
-                if not ok:
-                    return None
-                m = f.shape[1] // 2
-                return f[:, :m], f[:, m:], time.time()
-            self._caps = [cap]
-        elif kind == 'dual':
-            a, b = (int(v) for v in arg.split(','))
-            caps = [_open(a, w, h, fps), _open(b, w, h, fps)]
-
-            def rd():
-                for c in caps:
-                    c.grab()
-                t = time.time()
-                f = [c.retrieve()[1] for c in caps]
-                return (f[0], f[1], t) if all(x is not None for x in f) else None
-            self._caps = caps
-        elif kind == 'mono':
-            cap = _open(resolve_device(arg, kind), w, h, fps)
-
-            def rd():
-                ok, f = cap.read()
-                return (f, None, time.time()) if ok else None
-            self._caps = [cap]
+        self._open_args = (kind, arg, w, h, fps)
+        self._lock = threading.Lock()
+        self.paused = False
+        if self.live:
+            rd, self._caps = self._open_live()
         elif kind == 'video':
             path, _, flag = arg.partition(',')
             cap = _open(path)
@@ -259,6 +236,38 @@ class Source:
         self._thr = _Threaded(rd) if self.live else None
         self._rd = rd
 
+    def _open_live(self):
+        """Open the camera(s) of a live source -> (read function, [VideoCapture])."""
+        kind, arg, w, h, fps = self._open_args
+        if kind == 'sbs':
+            cap = _open(resolve_device(arg, kind), w, h, fps)
+
+            def rd():
+                ok, f = cap.read()
+                if not ok:
+                    return None
+                m = f.shape[1] // 2
+                return f[:, :m], f[:, m:], time.time()
+            caps = [cap]
+        elif kind == 'dual':
+            a, b = (int(v) for v in arg.split(','))
+            caps = [_open(a, w, h, fps), _open(b, w, h, fps)]
+
+            def rd():
+                for c in caps:
+                    c.grab()
+                t = time.time()
+                f = [c.retrieve()[1] for c in caps]
+                return (f[0], f[1], t) if all(x is not None for x in f) else None
+        elif kind == 'mono':
+            cap = _open(resolve_device(arg, kind), w, h, fps)
+
+            def rd():
+                ok, f = cap.read()
+                return (f, None, time.time()) if ok else None
+            caps = [cap]
+        return rd, caps
+
     def read(self):
         if self._files is not None:
             if self._i >= len(self._files):
@@ -266,8 +275,12 @@ class Source:
             l, r = self._files[self._i]
             self._i += 1
             out = (cv2.imread(l), cv2.imread(r) if r else None, self._i / 30.0)
-        elif self._thr:
-            out = self._thr.read()
+        elif self.live:
+            thr = self._thr
+            if thr is None:                   # camera switched off (pause): idle instead of spinning
+                time.sleep(0.05)
+                return None
+            out = thr.read()
         else:
             out = self._rd()
         if out is None:
@@ -275,6 +288,36 @@ class Source:
         if self.swap and out[1] is not None:
             out = (out[1], out[0], out[2])
         return out
+
+    def pause(self):
+        """Switch a live camera off: stop grabbing and release the device (frees it, LED off)."""
+        if not self.live:
+            return
+        with self._lock:
+            if self.paused:
+                return
+            self.paused = True
+            thr, self._thr = self._thr, None
+            if thr:
+                thr.close()
+            for c in self._caps:
+                c.release()
+            self._caps = []
+
+    def resume(self):
+        """Re-open the camera after pause(); raises RuntimeError / SystemExit if it cannot be opened."""
+        if not self.live:
+            return
+        with self._lock:
+            if not self.paused:
+                return
+            try:
+                rd, self._caps = self._open_live()
+            except SystemExit as e:           # resolve_device exits when the camera is unplugged
+                raise RuntimeError(str(e)) from None
+            self._rd = rd
+            self._thr = _Threaded(rd)
+            self.paused = False
 
     def close(self):
         if self._thr:

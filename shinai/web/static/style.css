@@ -17,6 +17,9 @@ main { display: grid; gap: 14px; padding: 14px 20px 30px; grid-template-columns:
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
 .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; margin: 0 0 10px; color: var(--muted); }
 .panel h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.camhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.camhead h2 { margin: 0; }
+.camhead button { padding: 4px 12px; font-size: 13px; }
 .cam img { width: 100%; border-radius: 6px; background: #000; min-height: 200px; display: block; }
 #three { width: 100%; height: clamp(320px, 42vw, 560px); border-radius: 6px; overflow: hidden; }
 #three canvas { display: block; }

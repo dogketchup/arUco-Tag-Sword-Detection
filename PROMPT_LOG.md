@@ -2021,3 +2021,171 @@ Mid-turn:
 > push
 
 **Summary:** pushed `shinai-pipeline` (README dataset section + logs).
+
+## Prompt 87 — 2026-11-29
+> change data download with make to pull most recent dataset
+
+**Summary of what was done:**
+- `analysis/setup_dataset.py`: the dataset argument is now optional. Without it, it reads `owner/repo` from the
+  `origin` remote (or `--repo`), lists the GitHub releases (API, optional `GITHUB_TOKEN`), skips drafts, and
+  takes the newest release's `<name>.zip` / `<name>.zip.001`. If `data/datasets/<name>/` already exists, it
+  prints "up to date" and stops (`--force` re-downloads).
+- `Makefile`: `make setup-dataset` with no `DATASET` pulls the newest one; new `REPO=` and `FORCE=1` variables.
+- README "Download and set up" updated.
+- Tested: the selection logic against a mocked release list (newest release, `.001` chosen over
+  `.002`/`.sha256`, drafts ignored). The live call works. Right now it reports "no release ... has a dataset"
+  because the repo has no releases yet.
+- Open: the full download path still needs a test once a release is published.
+
+## Prompt 88 — 2026-11-29
+> set up uv and python so set up works
+
+**Summary of what was done:**
+- Installed uv 0.13.10 to `~/.local/bin` (official astral.sh installer). `~/.profile` already adds it to PATH,
+  so new login shells find it.
+- Ran `make setup`. `.venv/` now has Python 3.14.4 + requirements.txt (numpy 2.5.5, opencv-python 5.1.0.95,
+  mujoco 4.0.1, scipy 1.18.1, scikit-learn 1.9.1, pytest 9.2.0).
+- `make test`: 40 passed, 1 skipped (the C++ parity test, because the C++ tracker is not built).
+- `make setup-dataset` now runs from the venv. It still reports "no release has a dataset" because no release is
+  published yet.
+
+## Prompt 89 — 2026-11-29
+> launch webui and see if it works
+
+## Prompt 90 — 2026-11-29
+> what filters does it use, also add a turn camera off button the lens are on
+> (mid-turn) lens cover is on*
+
+**Summary of what was done:**
+- Filters in use (= `make up` defaults): ArUco + rigid-body Kalman (pose + twist), adaptive noise, box contours, shaft-line RANSAC, ROI re-detection; motion blur off. All of these can be toggled live in the "Pose sources" panel.
+- Black image: the lens cover was on. Checked the camera directly: auto exposure on (3), exposure 156, gain 120, frames arrive (mean 2.3/255). The camera is fine.
+- Camera on/off button:
+  - `shinai/camera.py`: the live-camera open moved into `Source._open_live()`; new `pause()` (stops the grab thread and releases the device) and `resume()` (reopens it); `read()` idles while off.
+  - `shinai/web/server.py`: `POST /api/camera {"on": bool}`, `camera` in the status, and a "camera off" frame on the MJPEG stream; `__main__` passes `source=src`.
+  - `index.html` / `app.js` / `style.css`: a "Turn camera off / on" button in the Camera panel header (only shown for live sources).
+- Live test: off frees `/dev/video0` (another process opened and read it), on restores about 29 fps; 3 off/on cycles all returned 200; no errors.
+
+## Prompt 91 — 2026-11-29
+> profile discrete gpu on this and asses what can be hardware excelerated
+
+**Summary of what was done (assessment only, no code changed):**
+- GPU: NVIDIA Quadro K4200 (Kepler GK104, sm_30) on nouveau. No NVIDIA driver, no CUDA, no OpenCL ICD; the OpenCV 5.1 pip build has no CUDA/OpenCL (`cv2.ocl.haveOpenCL()` False). CPU: i7-4790, 8 threads. CUDA for sm_30 ended with CUDA 10.2 and needs the legacy 470 driver, which is unlikely to build on kernel 7.0. nouveau cannot reclock Kepler on its own (stuck at boot clocks). So the GPU itself could not be profiled; there is no usable compute path.
+- CPU profile (cProfile; 300-frame synthetic 3200x1200 SBS swing, make-up filters, web on): 70.6 ms/frame under the profiler; without the profiler 49.7 ms/frame (about 20 fps, 249% CPU).
+  - `pose.refine` LM ~25 ms (finite-difference Jacobian: 86k `_residuals` / 173k `projectPoints` calls);
+  - `detectMarkers` 11 ms (both eyes + ROI);
+  - video decode 7.8 ms; web resize + JPEG 5.3 ms; draw/hstack 2 ms.
+  - Micro-timings: MJPG decode 3200x1200 12.1 ms; detectMarkers per eye 3.6 ms; resize INTER_AREA 3200->1280 5.2 ms; JPEG encode 1.3 ms.
+- Verdict: the best gains are on the CPU:
+  - analytic Jacobian in `refine` (projectPoints already returns it), also in the C++ port;
+  - a cheaper web downscale.
+  - The GPU would only help with image work (decode / detect), and only with a modern GPU + CUDA build. The Intel iGPU (VAAPI JPEG decode) is not visible, probably disabled in the BIOS.
+- Note: synthetic frames; real cluttered frames cost more in detectMarkers.
+
+## Prompt 92 — 2026-11-29
+> could a cuda version 12 downgrade work?
+
+**Summary of what was done (answer only, no changes):** No. The K4200 is GK104 = compute capability 3.0.
+- CUDA 11.0 dropped sm_30, and CUDA 12 dropped all of Kepler. The last CUDA for this card is 10.2 with the legacy 470 driver.
+- The 470 driver is end-of-life and unlikely to build on kernel 7.0. CUDA 10.2 needs gcc <= 8 to build OpenCV.
+- OpenCV has no CUDA ArUco detector anyway, so the payoff would be small (warp/resize/colour conversion only).
+- Recommended: the CPU analytic-Jacobian fix, or a newer NVIDIA card (Turing or newer) if a GPU path is wanted.
+
+## Prompt 93 — 2026-11-29
+> would a zero-copy dma buffer solve the copy to and from?
+
+**Summary of what was done (answer only, no changes):** Not in a way that matters.
+- The camera sends MJPEG over USB into system RAM. A DMA-BUF (V4L2 EXPBUF) only saves a CPU-side memcpy; the GPU still reads the data over PCIe.
+- The data is compressed JPEG, so it would still need decoding, and Kepler has no hardware JPEG decoder.
+- Importing a dma-buf into CUDA needs the NVIDIA driver; nouveau has no CUDA.
+- Correction to my earlier answer: the transfer itself is small. About 3.5 MB of JPEG or 11.5 MB decoded per frame, about 1 ms over PCIe 3.0 x16; the results coming back (tag corners) are tiny. The real limits are the missing CUDA stack and that the slowest part (`refine`) is not GPU work.
+
+## Prompt 94 — 2026-11-29
+> new branch for  hardware acceleration  and refine
+> (mid-turn) check docker gpg keys tried to install via installation tools
+
+**Summary of what was done:**
+- New branch `hw-accel-refine` (the uncommitted camera-button / setup-dataset / log changes from main came along).
+- `shinai/pose.py`: `refine` uses an analytic Jacobian (`_residuals_jac`).
+  - projectPoints gives d proj / d (rvec, tvec) directly.
+  - Camera 2 is chained through r2 = log(R21 exp r) with the Rodrigues Jacobians, and d t2 / d t = R21.
+  - One projection per view per evaluation, instead of 7.
+  - The finite-difference `_residuals` stays as the reference.
+- New `tests/test_refine_jacobian.py`: the analytic Jacobian matches central differences (with weights, both cameras), and refine recovers an exact pose.
+- `cpp/src/tracker.cpp`: same change (`residualsJac` + refine). NOT COMPILED: no g++/cmake/OpenCV dev files/docker on this machine, and the parity test is still skipped.
+- Draw only when the web stream needs a frame:
+  - `Tracker.run(frame_wanted=...)`;
+  - `WebApp.wants_frame()` = a /video.mjpg viewer is connected, the camera is on and the JPEG is due (15 fps);
+  - the viewer count is tracked in `_mjpeg`.
+- Results (300-frame synthetic 3200x1200, make-up filters):
+  - `refine` 25.7 -> 11.7 ms/frame (profiler);
+  - whole run without web 16.2 -> 11.7 s;
+  - with web on and nobody watching 18.3 -> 11.8 s (about 16 -> 25 fps);
+  - with a viewer 13.2 s (150 JPEGs streamed).
+  - Accuracy vs ground truth unchanged: base median 3.04 -> 2.96 mm, tip 4.93 -> 5.04 mm, same max.
+- Tests: 42 passed, 1 skipped (C++ parity).
+- Docker check:
+  - nothing installed: no key in /etc/apt/keyrings, no docker apt source, no packages;
+  - bash history shows `apt install docker-ce ...` was run without adding Docker's repository first;
+  - Docker's repo does have `resolute` (26.04); key fingerprint 9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88 (official);
+  - gave the setup commands (they need sudo, so the user runs them).
+
+## Prompt 95 — 2026-11-29
+> istalled podman docker
+
+**Summary of what was done:**
+- Podman 5.7.0 (rootless) with the docker CLI shim works.
+- C++ verified in an ubuntu:24.04 container (copy of the repo, host cpp/build untouched): g++ + cmake + OpenCV 4.6 contrib. `cpp/src/tracker.cpp` with the analytic-Jacobian refine compiles with no errors/warnings; `tests/test_cpp_parity.py` 1 passed (C++ matches Python + truth). Script: scratchpad `ctr/run.sh`.
+
+## Prompt 96 — 2026-11-29
+> clone and build gpu opencv for the existing gpu cuda architecture
+
+**Summary (stopped before building; asked the user):**
+- K4200 = sm_30.
+- Ubuntu 26.04 has no nvidia-driver-470/390; the oldest is 535 (no Kepler).
+- nvidia/cuda 10.2 images are gone from Docker Hub (404); 11.0.3 exists but has no sm_30.
+- A CUDA 10.2 + OpenCV build in an 18.04 container is possible (hours) but cannot run without the EOL 470 driver on kernel 7.0 replacing nouveau. Asked which way to go.
+
+> (answer) Check driver first (Recommended)
+
+**Driver check result:** the NVIDIA 470.256.02 kernel module does NOT build for kernel 7.0.0-44.
+- Setup: official .run (sha256 d6451862...), extracted only and compiled in an ubuntu:26.04 container with gcc 15.2 (same compiler as the kernel) against the host headers. Nothing was installed on the host. Secure Boot is off.
+- Raw: 5011 errors.
+- After two fixes (EXTRA_CFLAGS -> ccflags-y; -std=gnu11 for conftest, since gcc 15 defaults to C23): 3034 errors, 69 distinct.
+- What remains are real kernel API removals/changes: get_user_pages signature, read-only vm_flags, DRM_UNLOCKED / DRM_DEBUG / drm_driver.date removed, drm_gem vmap API, proc_create_data, in_irq, __set_close_on_exec, dma_is_direct, ...
+- Conclusion: CUDA on the K4200 needs either a large unofficial port of the 470 driver to kernel 7.0, or booting an older kernel (~6.8, e.g. Ubuntu 24.04's) with 470. So the OpenCV CUDA build was not started.
+- Files: scratchpad `nv/` (`build.sh`, `build.log`).
+
+## Prompt 97 — 2026-11-29
+> add an option to the webui for hardware acceleration
+
+**Prompt 97 progress (interrupted by the next prompt):**
+- New `shinai/accel.py`: OpenCL / CUDA / GPU / CPU status; `set_opencl`; OpenCL off by default.
+- `pose.detect` runs ArUco on a `cv2.UMat` when OpenCL is on.
+- `--opencl` flag; `POST /api/accel`; status `accel`; `opencl` in the flags.
+- Web panel "Hardware acceleration" (OpenCL toggle, disabled with the reason when unavailable; CUDA/GPU/CPU info).
+- Tested on this machine: shows nouveau 10de:11b4 and "no OpenCL runtime"; the toggle is refused with HTTP 400; `--opencl` is ignored with a message.
+- The OpenCL path itself (UMat detection) is NOT yet tested. A pocl CPU OpenCL test was started in the scratchpad and interrupted.
+
+## Prompt 98 — 2026-11-29
+> add a webserver start to makefile
+
+**Summary of what was done:**
+- `make webserver`: runs the tracker with the web UI alone (SHOW=0: no tmux, MuJoCo viewer or OpenCV window).
+  - It refuses if the port already serves the UI.
+  - It prints the URLs and opens the browser once `/api/status` answers (OPEN=0 skips this).
+  - It works with WEB=, REPLAY=, SOURCE= and the filter flags.
+- New Makefile variables OPEN=1 and OPENCL=0 (OPENCL=1 adds `--opencl` to every tracker launch). Header comment and README table row added.
+- Tested with REPLAY=synthetic video on WEB=8096: page 200, status 30 fps; a second start on the same port is refused.
+
+## Prompt 99 — 2026-11-29
+> svm labeler should reflect how python native pipline works, commit changes and return to shinai-pipeline
+
+**Summary of what was done:**
+- SVM labeler = `analysis/retrack_svm.py`. It built its tracker by hand from part of the capture's flags (it ignored kalman, blur + exposure, opencl) and had its own copy of the FPV place matrix.
+- New `Tracker.from_flags(model, cal, flags, **kw)`: the native pipeline's set-up from `Tracker.flags()` / meta tracker_flags (missing flags -> make-up defaults; opencl applied when available) and `Tracker.place(x, y, z, yaw)`.
+  - `__main__` uses `place`; `retrack_svm` uses both.
+- New test `test_tracker_from_flags_matches_native_pipeline` (every flag round-trips; place matches). Suite: 43 passed, 1 skipped.
+- No local SVM capture (data/svm missing), so retrack was not run end to end.
+- Committed everything on `hw-accel-refine` (not pushed) and checked out `shinai-pipeline`, tracking origin; nothing merged.
+- Note: origin/shinai-pipeline has 8 commits not on main (texture gap filler, 120 fps raw takes, ...) that touch tracker.py / camera.py / __main__.py / setup_dataset.py / Makefile / README / PROMPT_LOG. Merging hw-accel-refine will need conflict resolution, and `from_flags` must learn its new `texture` flag. Prompt numbers in this log overlap with that branch's (87+).
+- Git identity: none was configured; the user chose jordanirgang <jordanirgang@gmail.com> (repo-local config).

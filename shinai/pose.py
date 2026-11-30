@@ -14,6 +14,8 @@ import math
 import cv2
 import numpy as np
 
+from . import accel
+
 
 def make_detector(dictionary='DICT_ARUCO_ORIGINAL'):
     d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary))
@@ -39,7 +41,10 @@ def make_detector(dictionary='DICT_ARUCO_ORIGINAL'):
         if img is None:
             return out
         g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-        corners, ids, rejected = fn3(g)[:3]
+        if accel.opencl_on():                    # OpenCL (T-API): detect on a UMat, bring the results back
+            corners, ids, rejected = (_host(v) for v in fn3(cv2.UMat(g))[:3])
+        else:
+            corners, ids, rejected = fn3(g)[:3]
         if ids is not None:
             for c, i in zip(corners, ids.flatten()):
                 out.setdefault(int(i), c.reshape(4, 2).astype(np.float64))   # duplicate id in one image: keep first
@@ -47,6 +52,15 @@ def make_detector(dictionary='DICT_ARUCO_ORIGINAL'):
         out.gray = g
         return out
     return detect
+
+
+def _host(v):
+    """UMat (or a tuple of them, as the T-API returns) -> numpy."""
+    if isinstance(v, cv2.UMat):
+        return v.get()
+    if isinstance(v, (tuple, list)):
+        return [x.get() if isinstance(x, cv2.UMat) else x for x in v]
+    return v
 
 
 class Detections(dict):
@@ -112,20 +126,42 @@ def _residuals(r, t, views, cal):
     return np.concatenate(out)
 
 
+def _residuals_jac(r, t, views, cal):
+    """Residuals and their analytic Jacobian d res / d (r, t) (n x 6). projectPoints gives d proj / d (rvec, tvec)
+    of each camera's pose; camera 2's pose is T21 @ T, so its rotation part is chained through
+    r2 = log(R21 exp(r)) with the Rodrigues Jacobians, and d t2 / d t = R21."""
+    R, Jr = cv2.Rodrigues(np.asarray(r, float).reshape(3))            # Jr[k] = d vec(R) / d r_k
+    out, jac = [], []
+    for v in views:
+        cam, X, x = v[:3]
+        w = v[3] if len(v) > 3 else 1.0          # optional weight (contour-only tags count less)
+        if cam == 0:
+            rv, tv, M, Rt = r, t, None, None
+        else:
+            R21 = cal.T21[:3, :3]
+            rv, Jl = cv2.Rodrigues(R21 @ R)                              # Jl: d rv / d vec(R21 R) (9 x 3)
+            rv = rv.reshape(3)
+            tv = R21 @ t + cal.T21[:3, 3]
+            M = np.stack([Jl.T @ (R21 @ Jr[k].reshape(3, 3)).reshape(9) for k in range(3)], axis=1)
+            Rt = R21
+        proj, J = cv2.projectPoints(X, rv, tv, cal.K[cam], cal.D[cam])
+        Jrv, Jtv = J[:, :3], J[:, 3:6]
+        if M is not None:
+            Jrv, Jtv = Jrv @ M, Jtv @ Rt
+        out.append((proj.reshape(-1, 2) - x).reshape(-1) * w)
+        jac.append(np.hstack([Jrv, Jtv]) * w)
+    return np.concatenate(out), np.vstack(jac)
+
+
 def refine(T, views, cal, iters=12):
-    """LM over (rvec, t) on the reprojection error of every view (cam index, 3D body pts, 2D pts)."""
+    """LM over (rvec, t) on the reprojection error of every view (cam index, 3D body pts, 2D pts),
+    with the analytic Jacobian from projectPoints (one projection per view per evaluation)."""
     r, t = rt_from_T(T)
     p = np.concatenate([r, t])
-    res = _residuals(p[:3], p[3:], views, cal)
+    res, J = _residuals_jac(p[:3], p[3:], views, cal)
     cost = res @ res
     lam = 1e-3
     for _ in range(iters):
-        J = np.empty((len(res), 6))
-        for k in range(6):
-            h = 1e-6 if k < 3 else 1e-6
-            q = p.copy()
-            q[k] += h
-            J[:, k] = (_residuals(q[:3], q[3:], views, cal) - res) / h
         A = J.T @ J
         g = J.T @ res
         while True:
@@ -134,10 +170,10 @@ def refine(T, views, cal, iters=12):
             except np.linalg.LinAlgError:
                 return T_from_rt(p[:3], p[3:]), float(np.sqrt(cost / len(res) * 2))
             q = p + dp
-            r2 = _residuals(q[:3], q[3:], views, cal)
+            r2, J2 = _residuals_jac(q[:3], q[3:], views, cal)
             c2 = r2 @ r2
             if c2 < cost:
-                p, res, cost = q, r2, c2
+                p, res, J, cost = q, r2, J2, c2
                 lam = max(lam / 3, 1e-7)
                 break
             lam *= 4
