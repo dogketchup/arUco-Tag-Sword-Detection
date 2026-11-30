@@ -2513,3 +2513,42 @@ separately and overlap the ones above.*
 > push this commit up
 
 **Summary:** `1caeef6` was already on origin/shinai-pipeline (pushed with prompt 96); pushed this log entry.
+
+## Prompt 113 — 2026-11-30
+> start detacthed webserver
+
+### Summary of what was done
+- Checked: the detached `make webserver` from Prompt 112 is still running (tracker PID 5080, `--sim-fallback`, web on :8080, HTTP 200). No restart needed.
+
+## Prompt 114 — 2026-11-30
+> start cloudflare
+
+### Summary of what was done
+- `make tunnel`: cloudflared container already up (18 h), 13 connections registered; public URL -> 200.
+
+## Prompt 115-118 — 2026-11-30
+> how to connect to remote control session
+> can you see the usb camera
+> is remote set up again?
+> check permisions for webcam again
+> added permisions both
+
+### Summary of what was done
+- Explained connecting to Remote Control (`/remote-control`, claude.ai/code or the Claude app); `/remote-env` only sets the cloud environment.
+- Camera 32e4:2b10 enumerated again as /dev/video0+1 but EACCES: user not in `video`, uaccess ACL went to gdm-greeter (no local login). User ran `setfacl -m u:onearm:rw` and `usermod -aG video onearm`.
+- Verified open OK; POST /api/camera {"on":true} switched the running tracker from the sim demo to the live camera (sim off, ~30 fps).
+
+## Prompt 119-120 — 2026-11-30
+> need remote control link again
+> camera is not showing up. Why?
+
+### Summary of what was done
+- Gave the session link (claude.ai/code/session_...); `/remote-control` reprints it.
+- Camera dropped off USB at 18:14:29 and re-enumerated as /dev/video1+2 (18:15 reset, descriptor read error -110: flaky cable/port/power). The tracker held the deleted /dev/video0. The setfacl entry was lost with the old nodes, and the `video` group only applies to processes started after a re-login (`sg` not installed).
+- Restarted `make webserver` detached (PID 31133): sim fallback, "cannot open camera/video 1" (permission). Asked the user to re-run setfacl on the new nodes (or re-login), then turn the camera on.
+
+## Prompt 121 — 2026-11-30
+> push code up
+
+### Summary of what was done
+- Only PROMPT_LOG.md had changed; committed and pushed `shinai-pipeline`.
