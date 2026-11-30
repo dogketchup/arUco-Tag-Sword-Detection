@@ -10,6 +10,8 @@
   POST /api/csv     {"action": "start"|"stop", "label": ...}
   POST /api/camera  {"on": true|false}   switch the live camera off (device released) / back on
   POST /api/accel   {"opencl": true|false}   hardware acceleration (OpenCL T-API for marker detection)
+  POST /api/calib   {"action": "start"|"finish"|"cancel", "pairs", "min_tags", "max_time", "k3", "install"}
+                    stereo calibration like `make calibrate` (shinai/web/calib.py)
 """
 import json
 import os
@@ -21,6 +23,7 @@ import cv2
 import numpy as np
 
 from .. import accel
+from .calib import CalibrationSession
 from ..recording import CsvRecorder, JudgeSession
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
@@ -44,6 +47,7 @@ class WebApp:
         self._jpeg_t = 0.0
         self._frame_cv = threading.Condition()
         self._viewers = 0                           # open /video.mjpg streams
+        self.calib = CalibrationSession(self)
         self._msgs = []
         self._pose_cv = threading.Condition()
         self._pose_seq = 0
@@ -51,10 +55,17 @@ class WebApp:
     # tracker hooks ------------------------------------------------------
     def wants_frame(self):
         """Only draw + encode the annotated frame when someone watches the stream and the JPEG is due."""
-        return self._viewers > 0 and not self.camera_off() and time.time() - self._jpeg_t >= self.jpeg_dt
+        return self._viewers > 0 and self.frames_flowing() and time.time() - self._jpeg_t >= self.jpeg_dt
+
+    def simulating(self):
+        return bool(self.source is not None and getattr(self.source, 'simulating', False))
+
+    def frames_flowing(self):
+        """Frames reach the tracker: the camera is on, or the simulated demo stands in for it."""
+        return not self.camera_off() or self.simulating()
 
     def on_frame(self, vis):
-        if self.camera_off():
+        if not self.frames_flowing():
             return                                  # a late frame must not replace the "camera off" picture
         now = time.time()
         if now - self._jpeg_t < self.jpeg_dt:
@@ -66,6 +77,16 @@ class WebApp:
             with self._frame_cv:
                 self._jpeg = buf.tobytes()
                 self._jpeg_t = now
+                self._frame_cv.notify_all()
+
+    def publish_frame(self, img):
+        """Put an image on the MJPEG stream now (calibration view, "camera off" card)."""
+        s = self.jpeg_width / img.shape[1]
+        small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else img
+        ok, buf = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        if ok:
+            with self._frame_cv:
+                self._jpeg = buf.tobytes()
                 self._frame_cv.notify_all()
 
     def on_poses(self, msgs):
@@ -83,16 +104,17 @@ class WebApp:
         src = self.source
         if src is None or not src.live:
             raise ValueError('the camera can only be switched for a live source (not a video / images)')
+        if not on and self.calib.state in ('capturing', 'solving'):
+            raise ValueError(f'calibration is {self.calib.state}: cancel it first')
         if on:
             src.resume()                            # RuntimeError if the camera cannot be opened
         else:
             src.pause()
+            if self.simulating():
+                return                              # the simulated demo takes over the stream
             img = np.zeros((480, 1280, 3), np.uint8)
             cv2.putText(img, 'camera off', (480, 250), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (200, 200, 200), 2, cv2.LINE_AA)
-            ok, buf = cv2.imencode('.jpg', img)
-            with self._frame_cv:
-                self._jpeg = buf.tobytes()
-                self._frame_cv.notify_all()
+            self.publish_frame(img)
 
     def _accel_status(self):
         now = time.time()                           # gpus() reads sysfs: cache it for the 4/s status pushes
@@ -111,7 +133,12 @@ class WebApp:
                 'flags': self.tracker.flags(),
                 'world_locked': self.tracker.world.locked,
                 'accel': self._accel_status(),
-                'camera': {'live': bool(self.source is not None and self.source.live), 'on': not self.camera_off()}}
+                'calib': self.calib.status(),
+                'camera': {'live': bool(self.source is not None and self.source.live), 'on': not self.camera_off(),
+                           'sim': self.simulating(), 'can_switch': bool(self.source is not None and self.source.live
+                                                                        and self.source.kind != 'sim'),
+                           'error': getattr(self.source, 'open_error', None)},
+                'sim': self.source.sim.status() if self.simulating() else None}
 
     # server --------------------------------------------------------------
     def start(self):
@@ -202,6 +229,18 @@ class WebApp:
                     elif self.path == '/api/accel':
                         if 'opencl' in body:
                             accel.set_opencl(bool(body['opencl']))   # ValueError (400) if no OpenCL runtime
+                    elif self.path == '/api/calib':
+                        c = app.calib
+                        if act == 'start':
+                            c.start(pairs=body.get('pairs', 25), min_tags=body.get('min_tags', 5),
+                                    max_time=body.get('max_time', 600), k3=body.get('k3', False),
+                                    install=body.get('install', True))
+                        elif act == 'finish':
+                            c.finish()
+                        elif act == 'cancel':
+                            c.cancel()
+                        else:
+                            return self._send(400, {'error': 'action?'})
                     elif self.path == '/api/camera':
                         app.set_camera(bool(body.get('on')))
                     elif self.path == '/api/csv':

@@ -30,7 +30,13 @@ def cmd_track(a):
     cal = Calibration(a.calib)
     if a.source.startswith('mono') and cal.stereo:
         sys.exit('mono source with a stereo calibration: pass the single camera calibration.json from calibrate.py')
-    src = Source(a.source, a.size, a.fps, a.swap)
+    sim = None
+    if a.source == 'sim' or a.sim_fallback:
+        from .sim import SimRenderer
+        sim = SimRenderer(model, cal, sword=a.sim_sword)
+        print(f'[sim] simulated demo: {sim.sword.name} cycling the guards ({sim.anim.period:.0f} s loop)'
+              + ('' if a.source == 'sim' else ' - shown while the camera is off or missing'))
+    src = Source(a.source, a.size, a.fps, a.swap, sim=sim)
     if a.opencl:
         from . import accel
         try:
@@ -89,7 +95,7 @@ def cmd_track(a):
         csvrec = CsvRecorder(os.path.dirname(a.csv) or '.')
         csvrec.start(a.label, a.csv)
         callbacks.append(csvrec.write)
-    frame_hook = frame_wanted = None
+    frame_hook = frame_wanted = intercept = None
     if a.web:
         from .web.server import WebApp
         app = WebApp(tracker, model, port=a.web, data_dir=a.data_dir, source=src)
@@ -97,6 +103,7 @@ def cmd_track(a):
         callbacks.append(app.on_poses)
         frame_hook = app.on_frame
         frame_wanted = app.wants_frame
+        intercept = app.calib.intercept             # web UI stereo calibration takes the frames while it runs
         print(f'web UI: http://localhost:{a.web}/   tutorial: http://localhost:{a.web}/tutorial')
     last_print = [0.0]
 
@@ -128,7 +135,7 @@ def cmd_track(a):
             rec.add(f1, f2, tracker.draw(f1, f2), last_msgs[0] or [], tracker.last_points, t, tracker.frame - 1)
     try:
         n = tracker.run(src, callback=callback, frame_hook=frame_hook, max_frames=a.max_frames, show=a.show, raw_hook=raw_hook,
-                        frame_wanted=frame_wanted)
+                        frame_wanted=frame_wanted, intercept=intercept)
     except KeyboardInterrupt:
         n = tracker.frame
     if rec:
@@ -174,7 +181,7 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     sub = ap.add_subparsers(dest='cmd', required=True)
     t = sub.add_parser('track')
-    t.add_argument('--source', default='sbs:auto', help='sbs:auto (the 3D USB Camera, found by USB id) | sbs:N | sbs:VID:PID | dual:A,B | mono:N | video:PATH[,sbs] | images:LGLOB[,RGLOB]')
+    t.add_argument('--source', default='sbs:auto', help='sbs:auto (the 3D USB Camera, found by USB id) | sbs:N | sbs:VID:PID | dual:A,B | mono:N | video:PATH[,sbs] | images:LGLOB[,RGLOB] | sim (simulated demo)')
     t.add_argument('--size', default='3200x1200', help='capture size (whole SBS frame for sbs)')
     t.add_argument('--fps', type=int, default=60, help='requested camera fps (the 3D USB camera does 60 at 3200x1200)')
     t.add_argument('--swap', action='store_true', help='swap left/right eyes')
@@ -197,6 +204,10 @@ def main(argv=None):
                    help='toggle OFF the Kalman fusion: raw per-frame ArUco poses, velocity by frame differencing')
     t.add_argument('--rigid', action='store_true', help='rigid-body Kalman filter: ONE filter for the whole sword '
                    '(position, orientation, velocity, angular velocity; length exact) instead of two point filters')
+    t.add_argument('--sim-fallback', action='store_true', help='simulated demo (shinai/sim.py: the sword cycling '
+                   'through the guards, rendered with the calibration) whenever the camera is off or missing; '
+                   '--source sim = simulation only. Messages carry head.flags.sim')
+    t.add_argument('--sim-sword', help='sword the simulation animates (default: the first in swords.json)')
     t.add_argument('--opencl', action='store_true', help='hardware acceleration: ArUco detection through OpenCV '
                    'OpenCL (T-API) on the GPU; needs an OpenCL runtime (also switchable in the web UI)')
     t.add_argument('--roi', action='store_true', help='re-detect undecoded cubes in an upscaled crop around their '

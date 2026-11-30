@@ -2363,3 +2363,126 @@ separately and overlap the ones above.*
 > commit and push
 
 **Summary:** committed the tutorial update + log on `shinai-pipeline` and pushed it (with the hw-accel-refine merge) to origin.
+- Follow-up: origin switched to git@github.com:dogketchup/arUco-Tag-Sword-Detection.git (SSH key authenticates as dogketchup); pushed shinai-pipeline.
+
+## Prompt 103 — 2026-11-29
+> set up docker compose file for fowarding webtraffic from here
+
+**Prompt 103 outcome:** the existing compose file already has a Cloudflare tunnel placeholder; I asked who should be able to reach the web UI (Caddy + login / named tunnel / quick tunnel). The user rejected the question and moved on; nothing was changed.
+
+## Prompt 104 — 2026-11-29
+> add a calibration tab to run and save the stereo camera with the webui like how the pipeline handles it UI wise
+
+**Summary of what was done:**
+- `calibration/auto_calibrate.py` refactored, same behaviour for `make calibrate`:
+  - `PairCollector` (pair-keeping rules, frame saving, resume, coverage-view drawing);
+  - `solve_and_install()` (stereo_refine.py with streamed log, sanity check 40-80 mm / < 1 px, install with stereo_before_<time>.* and world.json moved aside);
+  - `main()` uses both.
+- New `shinai/web/calib.py` `CalibrationSession`:
+  - start (pairs / min tags / max time / k3 / install), finish (>= 8 pairs), cancel;
+  - while capturing it takes the tracker's frames (new `Tracker.run(intercept=...)`) and streams the coverage view;
+  - it solves in a background thread, installs, and hot-swaps via the new `Tracker.set_calibration()` (filters restart, rig world frame searched again, size re-checked);
+  - only for live stereo sources.
+- Server: `POST /api/calib`, `calib` in status, `publish_frame()`; camera-off is refused while calibrating.
+- UI: header tabs Tracking | Calibration (one MJPEG connection at a time; tab remembered).
+  - Calibration tab: instructions, current file, settings, Start / Finish now / Cancel, state pill;
+  - progress bar, 3x3 coverage grid (red 0 / amber 1 / green >= 2), near/mid/far, status, timer;
+  - result table (baseline, rotation, epipolar, OK / SUSPICIOUS, installed); log.
+- Tests: new `tests/test_calib_web.py` (3: collector rules, intercept + set_calibration keeps tracking, unavailable for recordings); suite 48 passed, 1 skipped.
+- End-to-end (scratchpad, temp out dir): synthetic rig pairs through the session -> 20 pairs, solved baseline 59.90 mm (truth 59.925), rotation 0.976 deg (1.013), epipolar 0.286 px, installed + previous files moved aside + hot reload called.
+- HTTP with a replay: calib unavailable ("needs a live camera"), start -> 400.
+- Not tested live: the stereo camera was unplugged (no /dev/video*).
+- README row added. Not committed.
+
+## Prompt 105 — 2026-11-29
+> see if podman compose brings a tunnel zerotrust up
+
+**Summary of what was done:**
+- `.env` had `CLOUDFLARE_TUNNEL: <token>`, so compose saw an empty CLOUDFLARE_TUNNEL_TOKEN. Rewrote it to `CLOUDFLARE_TUNNEL_TOKEN=<token>` (the backup was moved out of the repo to the scratchpad, since `.env.bak` is not git-ignored).
+- Mistake: an earlier inspection command printed the token into the session (the redaction pattern did not match that line format). The user was told and advised to rotate the token.
+- `podman compose` needs the Podman API socket: `systemctl --user start podman.socket` (started, not enabled).
+- `podman compose --profile tunnel up -d --no-deps cloudflared` (tracker container skipped, camera unplugged): pulled cloudflared 2024.12.2; 4 "Registered tunnel connection" (ewr07/15/17/18, quic); metrics ha_connections 4. Zero Trust tunnel is UP.
+- No remote ingress / public hostname was pushed to the connector (no "Updated to new configuration" log line), and nothing listens on :8080, so no web traffic flows yet. Left the container running.
+- `cloudflare/README.md`: Podman socket, the exact .env line, the --no-deps form, how to verify.
+
+## Prompt 106 — 2026-11-29
+> add make file command for bring tunnel up
+
+**Summary of what was done:**
+- Makefile: `make tunnel` checks `.env` has `CLOUDFLARE_TUNNEL_TOKEN=<non-empty>` (the old `CLOUDFLARE_TUNNEL:` form is rejected) without printing it. It uses podman compose (starts the user podman.socket, sets DOCKER_HOST) or docker compose, runs `--profile tunnel up -d --no-deps cloudflared`, waits up to 30 s for "Registered tunnel connection", reports the count (or the masked last log lines and exit 1), and notes if nothing serves :$(WEB).
+- `make tunnel-down` (rm -sf cloudflared only); `make tunnel-logs` (follow). All output passes through a token mask.
+- Header comment, .PHONY, README table row, cloudflare/README shortcut line added.
+- Tested: down -> up (4 connections, exit 0) -> up again (Running, exit 0) -> down (container removed); 0 token strings in all output. Left the tunnel up again (as before the test).
+
+## Prompt 107 — 2026-11-29
+> usb camera should still be plugged in why not detected
+
+**Summary (diagnosis only, nothing changed):**
+- No /dev/video*. The 3D USB Camera (32e4:2b10) is not on the USB bus at all: only root hubs + the internal 8087 hubs. uvcvideo is loaded, with nothing to bind.
+- Kernel log:
+  - camera on port 1-3 since 2026-11-27 20:46;
+  - **2026-11-29 22:44:21 "usb 1-3: USB disconnect"**;
+  - 22 s later it re-appeared, but enumeration failed twice with "device descriptor read/64, error -71" (EPROTO: a USB signalling error, typically cable / connector / power, or a hung camera) and the kernel gave up.
+- Port usb1-port3 is now "not attached" (nothing electrically present); over_current_count 0.
+- Fix: physically re-plug (or another rear port / cable); the alternative is a root port power-cycle via sysfs. Then `ls /dev/video*` / `make webserver`.
+
+## Prompt 108 — 2026-11-29
+> check if camera is up
+
+**Summary:** the camera is NOT up.
+- The machine rebooted at 2026-11-29 23:26:18 (new boot).
+- In this boot, no device at all was seen on any external USB port: not even a failed enumeration attempt, only the internal 8087 hubs; every port is "not attached" or suspended. No /dev/video*.
+- A reboot power-cycles USB, so a hung camera would have come back. Nothing is electrically detected, which points to the cable / connector / port (or the camera itself).
+- Side effect of the reboot: the cloudflared container and podman.socket are stopped (`make tunnel` brings both back).
+
+## Prompt 109 — 2026-11-29
+> see if tunnel is up and working
+
+**Summary:**
+- The tunnel was down after the reboot (container exited, podman.socket inactive). `make tunnel` brought it up: 4 connections.
+- Cloudflare pushed the ingress config: swordtrack.jordanirgangportfolio.com -> http://localhost:8080 (catch-all 404).
+- End-to-end test (camera unplugged, so the web UI ran on a synthetic replay on :8080):
+  - public `/`, `/tutorial`, `/static/app.js`, `/api/status` all returned 200 via Cloudflare (EWR, ~0.36 s);
+  - with nothing on :8080 the public URL gives 502.
+- Security finding: NO Cloudflare Access in front. The public URL serves the page and the JSON API without any login, so the control endpoints (camera off, calibration, judge / CSV recording) are reachable by anyone with the hostname. The user was told to add an Access application before running the tracker behind it.
+- Tunnel left up; the replay web server was stopped afterwards (public URL back to 502).
+
+## Prompt 110 — 2026-11-29
+> (pasted Zero Trust route table: swordtrack.jordanirgangportfolio.com -> Published application -> http://localhost:8080, defaults)
+> woould route work or does ip address need to be diffrent
+
+**Summary (answer only):** the route works as is. The cloudflared service runs with `network_mode: host`, so localhost inside it is this machine, and that was verified in prompt 109 (public URL 200 with the web UI on :8080, 502 without). A different address is only needed if cloudflared runs in a bridged container (host.containers.internal:8080 for podman / host.docker.internal for docker) or on another machine (that machine's IP, e.g. WireGuard 10.98.48.20:8080). Reminder: add Cloudflare Access.
+
+## Prompt 111 — 2026-11-29
+> getting bad gateway
+
+**Summary (diagnosis only):**
+- The tunnel is up. The 502 is because nothing listens on :8080: the test server was stopped, and the tracker can't start because the camera is still unplugged.
+- cloudflared log: "dial tcp [::1]:8080: connect: connection refused".
+- Advice: reconnect the camera + `make webserver OPEN=0` (or REPLAY= for a recording). Use `http://127.0.0.1:8080` as the route's service (cloudflared tries IPv6 ::1 for localhost; the web server binds IPv4 0.0.0.0). Add Access first.
+
+## Prompt 112 — 2026-11-29
+> if camera off have a 3d model simulator and pipe that into the camera feed as a simulate demo, have animation cycle through guards that the svm need to track
+> (mid-turn) launch,commit, and push when done
+
+**Summary of what was done:**
+- New `shinai/sim.py`:
+  - `GuardAnimation` cycles capture/svm_guards.py's DEFAULT_GUARDS (Langort, Vom Tag r/l, Alber, Pflug r/l, Ochs r/l; poses = tests/synth_guards.py's GUARD_POSE, spine-up roll); hold 3 s, smoothstep move 1.2 s, breathing sway; 33.6 s loop.
+  - `SimRenderer`: fast renderer (tag warps only in their bounding boxes, ~16 ms per stereo pair at 1600x1200), real calibration, shaft band, gradient + noise, "SIMULATED DEMO <guard>" label right-aligned; paced `frame()`; `status()`.
+  - Fencer 1.30 m in front of the camera, hilt 0.30 m below it, turned 12 deg (tuned over 4 placements: every guard valid in 100% of hold frames).
+- `Source(sim=...)`:
+  - a live camera that is off (pause) or missing at start (open error kept in `open_error`) is replaced by the simulator; `--source sim` = simulation only;
+  - `simulating` property; resume raises RuntimeError if the camera is still missing.
+- Tracker: `sim_active`, `flags.sim` in every message head.
+- `__main__`: `--sim-fallback`, `--sim-sword`, `--source sim`.
+- Web: frames flow while simulating; the "camera off" card only without the sim; status `camera.sim / can_switch / error` + `sim` (guard, phase); calibration refuses while simulating.
+- UI: orange "SIMULATED DEMO · <guard>" banner + explanation under the video; the camera button shows the open error.
+- Makefile:
+  - SIM_DEMO (default 0, adds --sim-fallback);
+  - `make webserver` turns it on (WEB_SIM=1, WEB_SIM=0 disables);
+  - capture-svm and record-all force SIM_DEMO=0, so real data stays real.
+  - README row.
+- Tests: new `tests/test_sim.py` (3: guard order, every guard tracks on rendered frames, Source fallback + flags.sim); suite 51 passed, 1 skipped.
+- Live (camera unplugged): `make webserver` started on the sim (16 fps, stereo+line poses, banner state, flags.sim True); "turn camera on" -> 500 with the missing-camera message.
+- Launched detached (`setsid nohup make webserver OPEN=0`, log in the scratchpad). Public https://swordtrack.jordanirgangportfolio.com -> 200 via the tunnel. Still no Cloudflare Access in front.
+- Committed and pushed `shinai-pipeline`.

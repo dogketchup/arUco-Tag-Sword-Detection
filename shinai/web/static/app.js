@@ -159,9 +159,64 @@ function onEvent(d) {
   }
   if (d.flags) $('flags').textContent = 'flags: ' + JSON.stringify(d.flags);
   if (d.csv) renderCsv(d.csv);
-  if (d.camera) renderCamera(d.camera);
+  if (d.camera) renderCamera(d.camera, d.sim);
   if (d.accel) renderAccel(d.accel);
+  if (d.calib) renderCalib(d.calib);
 }
+
+// ---------------------------------------------------------------- tabs
+function showTab(name) {
+  for (const b of document.querySelectorAll('.tab')) b.setAttribute('aria-selected', b.dataset.tab === name);
+  $('tab-track').hidden = name !== 'track';
+  $('tab-calib').hidden = name !== 'calib';
+  // one MJPEG connection at a time: the hidden tab's image is disconnected
+  $('video').src = name === 'track' ? '/video.mjpg?' + Date.now() : '';
+  $('calVideo').src = name === 'calib' ? '/video.mjpg?' + Date.now() : '';
+  try { localStorage.setItem('shinaiTab', name); } catch (e) { /* storage blocked */ }
+}
+for (const b of document.querySelectorAll('.tab')) b.onclick = () => { location.hash = b.dataset.tab; showTab(b.dataset.tab); };
+let startTab = location.hash.slice(1);
+if (!['track', 'calib'].includes(startTab)) { try { startTab = localStorage.getItem('shinaiTab'); } catch (e) { startTab = null; } }
+showTab(['track', 'calib'].includes(startTab) ? startTab : 'track');
+
+// ---------------------------------------------------------------- calibration
+function renderCalib(c) {
+  const busy = c.state === 'capturing' || c.state === 'solving';
+  $('calState').textContent = c.state;
+  $('calState').className = 'pill ' + (c.state === 'capturing' ? 'rec' : c.state === 'done' ? 'on' : c.state === 'failed' ? 'off' : '');
+  $('calCurrent').textContent = c.current || '–';
+  $('calStart').disabled = busy || !c.available;
+  $('calFinish').disabled = c.state !== 'capturing' || (c.pairs || 0) < c.min_pairs;
+  $('calCancel').disabled = c.state !== 'capturing';
+  for (const id of ['calPairs', 'calMinTags', 'calMaxTime', 'calK3', 'calInstall']) $(id).disabled = busy;
+  $('calMsg').textContent = !c.available ? `Unavailable: ${c.why}` : (c.message || '');
+  const target = c.target || Number($('calPairs').value) || 25, n = c.pairs || 0;
+  $('calBar').max = target; $('calBar').value = n;
+  $('calCount').textContent = `${n} / ${target} pairs` + (c.state === 'capturing' && n < c.min_pairs ? ` (finish needs ${c.min_pairs})` : '');
+  const g = c.grid || [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  $('calGrid').innerHTML = g.flat().map((v) => `<div class="${v >= 2 ? 'ok' : v === 1 ? 'one' : ''}">${v}</div>`).join('');
+  const d = c.dist || [0, 0, 0];
+  $('calDist').textContent = `near ${d[0]} · mid ${d[1]} · far ${d[2]}`;
+  $('calStatus').textContent = c.state === 'capturing' ? `${c.status}${c.why_kept ? ' — ' + c.why_kept : ''}`
+    : c.state === 'solving' ? 'solving the stereo calibration …' : (c.frames ? `frames: ${c.frames}` : '–');
+  $('calTime').textContent = c.state === 'capturing' && c.elapsed != null ? `${Math.round(c.elapsed)} s of ${Math.round(c.max_time)} s` : '';
+  const r = c.result;
+  $('calResult').innerHTML = !r ? '<tr><td class="muted">no result yet</td></tr>' : !r.ok
+    ? `<tr><td>failed</td><td>${r.message || ''}</td></tr>`
+    : `<tr><td>baseline</td><td>${r.baseline_mm} mm</td></tr><tr><td>rotation between eyes</td><td>${r.rotation_deg}°</td></tr>
+       <tr><td>epipolar error</td><td>${r.epipolar_px} px</td></tr>
+       <tr><td>check</td><td>${r.sane ? '<span class="pill on">OK</span>' : '<span class="pill off">SUSPICIOUS</span>'}</td></tr>
+       <tr><td>installed</td><td>${r.installed ? 'yes' : 'no'}${r.json ? ` — <code>${r.json}</code>` : ''}</td></tr>`;
+  const log = $('calLog'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  const text = (c.log || []).join('\n');
+  if (log.textContent !== text) { log.textContent = text; if (atEnd) log.scrollTop = log.scrollHeight; }
+}
+$('calStart').onclick = () => post('/api/calib', {
+  action: 'start', pairs: Number($('calPairs').value), min_tags: Number($('calMinTags').value),
+  max_time: Number($('calMaxTime').value), k3: $('calK3').checked, install: $('calInstall').checked,
+});
+$('calFinish').onclick = () => post('/api/calib', { action: 'finish' });
+$('calCancel').onclick = () => post('/api/calib', { action: 'cancel' });
 
 function renderAccel(a) {
   const cb = $('optOpencl');
@@ -175,13 +230,23 @@ function renderAccel(a) {
   $('accelHw').textContent = `GPU: ${g}  ·  CPU: ${a.cpu.cores} threads, OpenCV uses ${a.cpu.opencv_threads}`;
 }
 
-function renderCamera(c) {
+function renderCamera(c, sim) {
   const b = $('camBtn');
-  b.hidden = !c.live;
+  b.hidden = !c.can_switch;
   b.disabled = false;
   b.dataset.on = c.on ? '1' : '';
   b.textContent = c.on ? '■ Turn camera off' : '● Turn camera on';
   b.className = c.on ? 'stop' : 'go';
+  b.title = !c.on && c.error ? c.error : '';
+  const banner = $('simBanner');
+  banner.hidden = !c.sim;
+  if (c.sim && sim) {
+    banner.textContent = `SIMULATED DEMO · ${sim.name}${sim.phase === 'hold' ? '' : ' (moving)'}`;
+    $('simInfo').textContent = `Camera ${c.error ? 'not found' : 'off'}: a 3-D model of ${sim.sword} cycles through ` +
+      `the guards the SVM is trained on (hold ${sim.hold_s} s, move ${sim.move_s} s, ${sim.cycle_s} s loop). ` +
+      `Detection, filters and the stream run for real on the rendered images; messages carry flags.sim = true.`;
+  }
+  $('simInfo').hidden = !c.sim;
 }
 
 function connect() {
@@ -199,7 +264,7 @@ async function post(url, body) {
   if (!r.ok) { alertBox(d.error || 'request failed'); return; }
   onEvent(d);
 }
-function alertBox(t) { $('jLast').textContent = t; }
+function alertBox(t) { $('jLast').textContent = t; $('calMsg').textContent = t; }
 
 function renderJudge(j) {
   const st = $('jState');
@@ -235,7 +300,7 @@ $('camBtn').onclick = async () => {
   b.disabled = true;
   b.textContent = on ? 'turning on ...' : 'turning off ...';
   await post('/api/camera', { on });
-  if (on) $('video').src = '/video.mjpg?' + Date.now();   // reconnect the stream to the fresh frames
+  if (on && !$('tab-track').hidden) $('video').src = '/video.mjpg?' + Date.now();   // reconnect to the fresh frames
 };
 $('csvBtn').onclick = () => post('/api/csv', $('csvBtn').dataset.active
   ? { action: 'stop' } : { action: 'start', label: $('csvLabel').value });

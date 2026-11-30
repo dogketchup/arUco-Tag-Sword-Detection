@@ -200,9 +200,22 @@ class _Threaded:
 
 
 class Source:
-    def __init__(self, spec, size=None, fps=None, swap=False):
+    def __init__(self, spec, size=None, fps=None, swap=False, sim=None):
+        """sim: a shinai.sim.SimRenderer. With it, a live camera that is switched off (pause) or can't be opened at
+        start (unplugged) is replaced by the simulated demo; spec 'sim' is the simulation alone."""
         self.spec = spec
         kind, _, arg = spec.partition(':')
+        self.sim = sim
+        self.open_error = None
+        if kind == 'sim':
+            if sim is None:
+                raise ValueError('--source sim needs a SimRenderer')
+            self.kind, self.swap, self.live, self._files = 'sim', swap, True, None
+            self._open_args = (kind, arg, None, None, fps)
+            self._lock = threading.Lock()
+            self.paused, self._caps, self._thr, self._rd = True, [], None, None
+            self.open_error = 'simulation only (--source sim)'
+            return
         w, h = (int(v) for v in size.lower().split('x')) if size else (None, None)
         self.kind = kind
         self.swap = swap
@@ -212,7 +225,14 @@ class Source:
         self._lock = threading.Lock()
         self.paused = False
         if self.live:
-            rd, self._caps = self._open_live()
+            try:
+                rd, self._caps = self._open_live()
+            except (SystemExit, RuntimeError) as e:
+                if sim is None:
+                    raise
+                self.open_error = str(e)                    # camera missing: start on the simulated demo
+                print(f'[camera] {e}\n[camera] showing the SIMULATED DEMO until the camera is turned on')
+                rd, self._caps, self.paused = None, [], True
         elif kind == 'video':
             path, _, flag = arg.partition(',')
             cap = _open(path)
@@ -248,7 +268,7 @@ class Source:
             self._caps = []
         else:
             raise ValueError(f'unknown source {spec!r} (sbs:auto|N|VID:PID, dual:A,B, mono:N|VID:PID, video:PATH[,sbs], images:L[,R])')
-        self._thr = _Threaded(rd) if self.live else None
+        self._thr = _Threaded(rd) if self.live and rd is not None else None
         self._rd = rd
 
     def _open_live(self):
@@ -292,10 +312,14 @@ class Source:
             out = (cv2.imread(l), cv2.imread(r) if r else None, self._i / 30.0)
         elif self.live:
             thr = self._thr
-            if thr is None:                   # camera switched off (pause): idle instead of spinning
-                time.sleep(0.05)
-                return None
-            out = thr.read()
+            if thr is None:                   # camera off / missing: the simulated demo, or idle
+                if self.sim is not None:
+                    out = self.sim.frame()
+                else:
+                    time.sleep(0.05)
+                    return None
+            else:
+                out = thr.read()
         else:
             out = self._rd()
         if out is None:
@@ -319,10 +343,18 @@ class Source:
                 c.release()
             self._caps = []
 
+    @property
+    def simulating(self):
+        """True while the frames come from the simulated demo."""
+        return bool(self.live and self.sim is not None and self._thr is None)
+
     def resume(self):
-        """Re-open the camera after pause(); raises RuntimeError / SystemExit if it cannot be opened."""
+        """Re-open the camera after pause() (or after it was missing at start); raises RuntimeError if it cannot be
+        opened."""
         if not self.live:
             return
+        if self.kind == 'sim':
+            raise RuntimeError('simulation only (--source sim): restart with a camera source')
         with self._lock:
             if not self.paused:
                 return
@@ -333,6 +365,7 @@ class Source:
             self._rd = rd
             self._thr = _Threaded(rd)
             self.paused = False
+            self.open_error = None
 
     def close(self):
         if self._thr:

@@ -158,6 +158,8 @@ class Tracker:
             if undistort_detect:
                 cal, self.maps = ucal, umaps
         self.cal = cal
+        self._undistort, self._undistort_detect, self._q = undistort, undistort_detect, q
+        self._check_size = True                     # check the image size against the calibration on the next frame
         self._uf = (None, None)
         self.detect = make_detector(model.dictionary)
         self.world = WorldFrame(world, world_save)
@@ -190,6 +192,7 @@ class Tracker:
         self.points_enabled = True
         self.fps = 0.0
         self._tprev = None
+        self.sim_active = False                     # frames come from the simulated demo (shinai/sim.py)
 
     # ------------------------------------------------------------------
     def check_size(self, f1):
@@ -208,8 +211,31 @@ class Tracker:
             raise SystemExit(f'camera image is {w}x{h} per eye but {self.cal.path} was calibrated at {cw}x{ch}: '
                              f'capture at the calibrated size (sbs: --size {2 * cw}x{ch}) or recalibrate at this size')
 
+    def set_calibration(self, cal):
+        """Swap in a new camera calibration while running (web UI Calibration tab). The sword filters restart (their
+        state was in the old camera geometry) and a rig-based world frame is searched again (a new calibration moves
+        the camera frame; the installer moved world.json aside)."""
+        self.raw_cal = cal
+        self.maps, self.view_maps, self.view_cal = None, None, cal
+        if self._undistort is not None:
+            ucal, umaps = cal.undistorted(self._undistort)
+            self.view_maps, self.view_cal = umaps, ucal
+            if self._undistort_detect:
+                cal, self.maps = ucal, umaps
+        self.cal = cal
+        self._uf = (None, None)
+        self._check_size = True
+        if self.world.auto or self.world.save_path and self.world.name not in ('camera_upright', 'camera1'):
+            self.world = WorldFrame('auto', self.world.save_path, self.world.n_lock)
+        self.tracks = [SwordTrack(s, self._q) for s in self.model.swords]
+        for tr_ in self.tracks:
+            tr_.rkf.adaptive_q = self.noise == 'adaptive'
+        self.last_dets, self.last_poses, self.last_points = ({}, {}), {}, None
+        self._exp_samples, self.exposure_est_ms = [], None
+
     def process(self, f1, f2, t):
-        if self.frame == 0:
+        if self._check_size:
+            self._check_size = False
             self.check_size(f1)
         if self.maps is not None:
             f1 = cv2.remap(f1, *self.maps[0], cv2.INTER_LINEAR)
@@ -399,6 +425,7 @@ class Tracker:
         """Every pose-source / filter switch, as sent in each message (head.flags) - for benchmarking."""
         return {'kalman': self.use_kalman, 'rigid': self.rigid, 'noise': self.noise, 'contours': self.contours,
                 'shaft_lines': self.shaft_lines, 'blur': self.blur, 'roi': self.roi, 'texture': self.texture, 'opencl': accel.opencl_on(),
+                'sim': self.sim_active,
                 'exposure_ms': self.exposure_ms if self.exposure_ms else
                 (None if self.exposure_est_ms is None else round(self.exposure_est_ms, 2))}
 
@@ -877,11 +904,12 @@ class Tracker:
 
     # ------------------------------------------------------------------
     def run(self, source, callback=None, frame_hook=None, max_frames=None, show=False, realtime_clock=True, raw_hook=None,
-            frame_wanted=None):
+            frame_wanted=None, intercept=None):
         """Process frames until the source ends. callback(msgs) gets every frame's sword messages;
         frame_hook(annotated_bgr) gets the drawn image (only computed if a hook or show is set, and, when
         frame_wanted() is given, only on frames it returns True for: drawing costs ~7 ms at 3200x1200);
-        raw_hook(left, right, t) gets the raw frames (e.g. for a dense stereo cloud)."""
+        raw_hook(left, right, t) gets the raw frames (e.g. for a dense stereo cloud).
+        intercept(left, right, t) -> True takes a frame away from tracking (the web UI's stereo calibration)."""
         n = 0
         try:
             while max_frames is None or n < max_frames:
@@ -891,6 +919,9 @@ class Tracker:
                         continue
                     break
                 f1, f2, t = fr
+                self.sim_active = bool(getattr(source, 'simulating', False))
+                if intercept is not None and intercept(f1, f2, t):
+                    continue
                 msgs = self.process(f1, f2, t)
                 if callback:
                     callback(msgs)

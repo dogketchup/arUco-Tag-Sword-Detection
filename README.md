@@ -52,6 +52,8 @@ the SVM prompter speaks the guards with it.
 | `make fpv FPV2=... CALIB2=...` | two fencers, one worn camera each, into one viewer |
 | `make tracker` / `make viewer` | just one part, in this terminal |
 | `make webserver` | web UI server alone (tracker + http://localhost:8080, no tmux / MuJoCo viewer / OpenCV window), opens the browser; `OPEN=0`, `WEB=8081`, `REPLAY=<take>`, `OPENCL=1` (GPU marker detection, needs an OpenCL runtime) |
+| `make webserver` (camera off / unplugged) | **simulated demo**: a 3-D model of the sword cycles through the SVM guards (Langort, Vom Tag, Alber, Pflug, Ochs), rendered with the calibration and tracked for real; banner + `flags.sim`. `SOURCE=sim` = simulation only, `WEB_SIM=0` disables, `make up SIM_DEMO=1` opts in (never during SVM capture / recording) |
+| `make tunnel` / `make tunnel-down` / `make tunnel-logs` | Cloudflare Zero Trust tunnel for the web UI (podman or docker; `CLOUDFLARE_TUNNEL_TOKEN=` in `.env`), see `cloudflare/README.md` |
 | `make demo` | MuJoCo viewer with synthetic sparring swords (no camera) |
 | `make down` | stop everything (also finalises recordings: always stop with this) |
 | `make attach` / `make status` | re-attach to the tmux session / show each pane's last lines |
@@ -267,6 +269,7 @@ first-person, test facing-camera, and back).
 | `python analysis/sword_analysis.py <clip> --calib ...` | single-camera (e.g. phone) footage: cuts, guards, slow-motion MuJoCo |
 | `make measure-sword SWORD=... VIDEO=...` | base-to-tip transform of a sword (`WRITE=1` saves it) |
 | `make calibrate` / `make calibrate-fpv` | stereo calibration / self-calibrate a mono camera from the base cube |
+| web UI → **Calibration** tab | the same automatic stereo calibration as `make calibrate`, run on the tracker's own camera (`make webserver` / `make up`): coverage grid + live view, Finish / Cancel, solve, install if sane, and hot-reload into the running tracker |
 
 ## 7. Layout
 

@@ -19,6 +19,7 @@ main { display: grid; gap: 14px; padding: 14px 20px 30px; grid-template-columns:
 .panel h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .camhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .camhead h2 { margin: 0; }
+.pill.sim { color: #fff; background: #b06a00; border-color: #b06a00; font-weight: 600; margin-left: auto; }
 .camhead button { padding: 4px 12px; font-size: 13px; }
 .cam img { width: 100%; border-radius: 6px; background: #000; min-height: 200px; display: block; }
 #three { width: 100%; height: clamp(320px, 42vw, 560px); border-radius: 6px; overflow: hidden; }
@@ -41,4 +42,17 @@ button.ghost { background: transparent; color: var(--muted); }
 .pill.off, .pill.rec { color: var(--stop); border-color: var(--stop); }
 .muted { color: var(--muted); }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+.tabs { display: flex; gap: 4px; margin-left: 12px; }
+.tab { padding: 5px 14px; border-radius: 99px; background: transparent; color: var(--muted); }
+.tab[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.calwrap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.calgrid { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 40px); gap: 4px; }
+.calgrid div { border: 2px solid var(--stop); border-radius: 4px; display: flex; align-items: center;
+  justify-content: center; font-weight: 600; color: var(--stop); }
+.calgrid div.one { border-color: var(--left); color: var(--left); }
+.calgrid div.ok { border-color: var(--go); color: var(--go); }
+progress { width: min(360px, 60vw); height: 12px; accent-color: var(--go); }
+table.kv td { padding: 3px 10px 3px 0; border: 0; }
+pre.log { max-height: 260px; overflow: auto; margin: 0; font-size: 12px; white-space: pre-wrap;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }

@@ -18,16 +18,22 @@
   <span id="conn" class="pill off">connecting</span>
   <span id="fps" class="pill">– fps</span>
   <span id="world" class="pill">world –</span>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" data-tab="track">Tracking</button>
+    <button class="tab" role="tab" data-tab="calib">Calibration</button>
+  </div>
   <nav><a href="/tutorial">Tutorial: the math →</a></nav>
 </header>
 
-<main>
+<main id="tab-track">
   <section class="panel cam">
     <div class="camhead">
       <h2>Camera <small>(annotated stereo pair)</small></h2>
+      <span id="simBanner" class="pill sim" hidden>SIMULATED DEMO</span>
       <button id="camBtn" class="stop" hidden>■ Turn camera off</button>
     </div>
-    <img id="video" src="/video.mjpg" alt="camera stream">
+    <img id="video" alt="camera stream">
+    <p id="simInfo" class="muted" hidden></p>
   </section>
 
   <section class="panel scene">
@@ -96,6 +102,64 @@
       <button id="csvBtn" class="go">● Record CSV</button>
       <span id="csvState" class="muted"></span>
     </div>
+  </section>
+</main>
+
+<main id="tab-calib" hidden>
+  <section class="panel cam">
+    <div class="camhead">
+      <h2>Camera <small>(coverage view while calibrating)</small></h2>
+      <span id="calState" class="pill">idle</span>
+    </div>
+    <img id="calVideo" alt="calibration view">
+  </section>
+
+  <section class="panel">
+    <h2>Stereo calibration <small>(same procedure as <code>make calibrate</code>)</small></h2>
+    <p class="muted">Hold the corner calibration rig (Target 1, tags 80–91) in front of the stereo camera and move it
+      around: into every cell of the 3&times;3 grid, near, mid and far, tilted. Hold still for a moment in each place:
+      a pair is kept on its own when both eyes see the rig sharply somewhere new. When enough pairs are kept the
+      calibration is solved, and installed only if it is sane (baseline 40–80 mm, epipolar error &lt; 1 px).
+      The previous calibration is kept as <code>stereo_before_&lt;time&gt;.*</code>.</p>
+    <p class="muted">Current calibration: <code id="calCurrent">–</code></p>
+    <div class="row">
+      <label>Pairs <input id="calPairs" type="number" min="8" max="60" value="25" style="width:5em"></label>
+      <label>Min tags per eye <input id="calMinTags" type="number" min="4" max="12" value="5" style="width:4em"></label>
+      <label>Max time (s) <input id="calMaxTime" type="number" min="60" max="1800" step="60" value="600" style="width:6em"></label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="calK3"> 3rd radial distortion term (k3)</label>
+      <label><input type="checkbox" id="calInstall" checked> install if sane</label>
+    </div>
+    <div class="row">
+      <button id="calStart" class="go">● Start calibration</button>
+      <button id="calFinish" disabled>Finish now &amp; solve</button>
+      <button id="calCancel" class="ghost" disabled>Cancel</button>
+    </div>
+    <p id="calMsg" class="muted"></p>
+  </section>
+
+  <section class="panel">
+    <h2>Progress</h2>
+    <div class="row"><progress id="calBar" max="25" value="0"></progress> <span id="calCount">0 / 25 pairs</span></div>
+    <div class="calwrap">
+      <div id="calGrid" class="calgrid" aria-label="coverage of the left image, 3 by 3"></div>
+      <div>
+        <p>Distance: <span id="calDist">near 0 · mid 0 · far 0</span></p>
+        <p id="calStatus" class="muted">–</p>
+        <p id="calTime" class="muted"></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Result</h2>
+    <table class="kv"><tbody id="calResult"><tr><td class="muted">no result yet</td></tr></tbody></table>
+  </section>
+
+  <section class="panel table">
+    <h2>Log</h2>
+    <pre id="calLog" class="log"></pre>
   </section>
 </main>
 <script type="module" src="/static/app.js"></script>

@@ -13,6 +13,7 @@
 #                           MuJoCo from the camera's own viewpoint + orbit view, with axes) + stream.jsonl
 #   make calibrate          automatic stereo calibration: move the rig around, pairs are captured on their own
 #   make webserver          web UI server only (tracker + http://localhost:8080, no tmux / viewer); OPEN=0 no browser
+#   make tunnel             Cloudflare Zero Trust tunnel for the web UI (token in .env); make tunnel-down stops it
 #   make down               stop everything (tmux session + ROS bridge container)
 #   make attach             re-attach to the running session
 #   make help               all targets and variables, plus the filter flags and which ones to use
@@ -56,6 +57,10 @@ REPLAY     ?=
 RELOCATE   ?= 1
 SHOW       ?= 1
 OPEN       ?= 1
+# simulated demo (shinai/sim.py) while the camera is off or missing: on for `make webserver`, opt-in elsewhere
+# (never on for SVM capture / recording: their data must be real). SOURCE=sim = simulation only.
+SIM_DEMO   ?= 0
+WEB_SIM    ?= 1
 OPENCL     ?= 0
 ATTACH     ?= 1
 TRACK_ARGS ?=
@@ -110,7 +115,7 @@ endif
 TRACK_CMD := $(PY) -m shinai track $(SRC_ARG) --udp $(UDP) --web $(WEB) --print \
              $(if $(filter 1,$(RELOCATE)),--relocate,) $(if $(filter 1,$(SHOW)),--show,) \
              $(if $(RECORD_DIR),--record $(RECORD_DIR),$(if $(filter 1,$(RECORD)),--record,)) $(if $(WORLD),--world $(WORLD),) \
-             $(if $(filter 1,$(UNDISTORT)),--undistort,) \
+             $(if $(filter 1,$(UNDISTORT)),--undistort,) $(if $(filter 1,$(SIM_DEMO)),--sim-fallback,) \
              $(if $(filter 0,$(KALMAN)),--no-kalman,) $(if $(filter 0,$(CONTOURS)),--no-contours,) \
              $(if $(filter 1,$(LINES)),--shaft-lines,) $(if $(filter 1,$(RIGID)),--rigid,) $(FLAG_ARGS) $(TRACK_ARGS)
 VIEW_CMD  := $(PY) viz/mujoco_viewer.py --port 5005
@@ -133,7 +138,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -272,7 +277,7 @@ svm-intro:
 
 capture-svm:     ## SVM TRAINING capture, camera FACING you (opponent view): Messer guards, prompted big, auto-labelled, recorded
 	@$(MAKE) --no-print-directory svm-intro VIEW_NAME="opponent view: the stereo camera faces you"
-	$(MAKE) up SVM=1 WORLD=camera RELOCATE=0 RECORD_DIR=recordings/svm_guards_$$(date +%Y%m%d_%H%M%S)
+	$(MAKE) up SIM_DEMO=0 SVM=1 WORLD=camera RELOCATE=0 RECORD_DIR=recordings/svm_guards_$$(date +%Y%m%d_%H%M%S)
 
 capture-svm-fpv: ## SVM TRAINING capture, first-person camera ON you (FPV1=..., fpv view): same prompts and labels
 	@$(MAKE) --no-print-directory svm-intro VIEW_NAME="fpv view: the camera is worn by you (FPV1=$(FPV1))"
@@ -296,7 +301,7 @@ train-svm:       ## train the guard SVM on every data/svm/guards_*.csv, or SVM_C
 	$(PY) analysis/train_guard_svm.py $(SVM_CSV)
 
 record-all:      ## make up + record every feed to recordings/session_<time>/ (stop with make down to finalise the files)
-	$(MAKE) up RECORD=1
+	$(MAKE) up SIM_DEMO=0 RECORD=1
 
 down:            ## stop the session and the ROS bridge container
 	-@for p in $$(tmux list-panes -s -t $(SESSION) -F '#{pane_id}' 2>/dev/null); do tmux send-keys -t $$p C-c 2>/dev/null; done
@@ -331,11 +336,38 @@ bridge:          ## ROS 2 bridge only (Docker); the tracker must send to 5006 to
 rviz:            ## RViz with the shinai config (needs ROS 2 Jazzy on the host)
 	source /opt/ros/jazzy/setup.bash && rviz2 -d ros2/shinai.rviz
 
-webserver:       ## start the web UI server alone: tracker + web UI on :8080 (no tmux/viewer/window; WEB=, OPEN=0, OPENCL=1, REPLAY=...)
+# compose through podman (rootless: needs its API socket) or docker; the tunnel token never reaches the terminal
+COMPOSE_SH = if command -v podman >/dev/null 2>&1; then \
+	  systemctl --user start podman.socket 2>/dev/null || true; \
+	  export DOCKER_HOST=unix://$${XDG_RUNTIME_DIR:-/run/user/$$(id -u)}/podman/podman.sock PODMAN_COMPOSE_WARNING_LOGS=false; \
+	  C="podman compose"; else C="docker compose"; fi
+MASK_TOKEN = sed -E 's/eyJ[A-Za-z0-9_=-]{20,}/<token>/g'
+
+tunnel:          ## Cloudflare Zero Trust tunnel up (cloudflared only, token from .env), waits for its connections
+	@test -f .env || { echo "no .env: cp .env.example .env and set CLOUDFLARE_TUNNEL_TOKEN=<token>"; exit 1; }
+	@grep -qE '^CLOUDFLARE_TUNNEL_TOKEN=[^[:space:]]+' .env || { echo ".env needs a line CLOUDFLARE_TUNNEL_TOKEN=<token> (Zero Trust -> Networks -> Tunnels -> your tunnel)"; exit 1; }
+	@$(COMPOSE_SH); \
+	$$C --profile tunnel up -d --no-deps cloudflared 2>&1 | $(MASK_TOKEN) | grep -vE '^\s*$$|Executing external' ; \
+	for i in $$(seq 30); do \
+	  n=$$($$C --profile tunnel logs cloudflared 2>/dev/null | grep -c 'Registered tunnel connection'); \
+	  [ "$$n" -ge 4 ] && break; sleep 1; done; \
+	if [ "$${n:-0}" -ge 1 ]; then echo "tunnel up: $$n connection(s) registered with Cloudflare"; \
+	else echo "tunnel did not connect - last log lines:"; $$C --profile tunnel logs --tail 15 cloudflared 2>&1 | $(MASK_TOKEN); exit 1; fi; \
+	curl -s -o /dev/null --max-time 2 http://localhost:$(WEB)/ || \
+	  echo "note: nothing serves http://localhost:$(WEB) yet - start the web UI (make webserver / make up)"; \
+	echo "public URL: the hostname set on this tunnel in Zero Trust (keep a Cloudflare Access policy on it). Stop: make tunnel-down"
+
+tunnel-down:     ## stop + remove the Cloudflare tunnel container (leaves the tracker alone)
+	@$(COMPOSE_SH); $$C --profile tunnel rm -sf cloudflared 2>&1 | $(MASK_TOKEN) | grep -vE '^\s*$$|Executing external'
+
+tunnel-logs:     ## follow the Cloudflare tunnel's log (Ctrl-C stops following, not the tunnel)
+	@$(COMPOSE_SH); $$C --profile tunnel logs -f --tail 30 cloudflared 2>&1 | $(MASK_TOKEN)
+
+webserver:       ## start the web UI server alone: tracker + web UI on :8080 (no tmux/viewer/window; simulated demo while the camera is off/missing: WEB_SIM=0 disables; SOURCE=sim; WEB=, OPEN=0, OPENCL=1, REPLAY=...)
 	@test -x $(PY) || { echo "$(PY) missing: run 'make setup' first"; exit 1; }
 	@if curl -s -o /dev/null http://localhost:$(WEB)/api/status; then echo "port $(WEB) already serves the web UI (make down, or WEB=8081)"; exit 1; fi
 	@echo "web UI: http://localhost:$(WEB)   tutorial: http://localhost:$(WEB)/tutorial   stop: Ctrl-C"
-	@if [ "$(OPEN)" = "1" ]; then ( for i in $$(seq 60); do 	  curl -s -o /dev/null http://localhost:$(WEB)/api/status && { xdg-open http://localhost:$(WEB) >/dev/null 2>&1 || true; break; }; 	  sleep 0.5; done ) & fi; 	$(MAKE) --no-print-directory tracker SHOW=0
+	@if [ "$(OPEN)" = "1" ]; then ( for i in $$(seq 60); do 	  curl -s -o /dev/null http://localhost:$(WEB)/api/status && { xdg-open http://localhost:$(WEB) >/dev/null 2>&1 || true; break; }; 	  sleep 0.5; done ) & fi; 	$(MAKE) --no-print-directory tracker SHOW=0 SIM_DEMO=$(WEB_SIM)
 
 web:             ## open the web UI in the browser
 	xdg-open http://localhost:$(WEB) >/dev/null 2>&1 || echo "open http://localhost:$(WEB)"
