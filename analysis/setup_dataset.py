@@ -6,6 +6,8 @@
     python analysis/setup_dataset.py https://github.com/<owner>/<repo>/releases/download/<tag>/shinai_guards_20261129.zip
     make setup-dataset                     # newest release dataset (skips if it is already unpacked)
     make setup-dataset DATASET=<zip path or URL>
+    make setup-dataset DATASET=git          # every dataset sent over SSH (make send-data): refs/datasets/* on origin
+    make setup-dataset DATASET=git:shinai_takes_20261129
     make train-svm SVM_CSV="data/datasets/<name>/captures/*/labels_retracked.csv"
 
 0. Without a dataset argument, the GitHub releases of --repo (default: the `origin` remote) are searched and
@@ -110,6 +112,43 @@ def latest_url(repo):
     sys.exit(f'no release of {repo} has a dataset (<name>.zip or <name>.zip.001) attached')
 
 
+def fetch_git(spec, dest, force, url=None):
+    """DATASET=git or git:<name>: datasets pushed by analysis/publish_dataset.py to refs/datasets/<name> of the
+    origin remote (fetched with your normal git access - SSH key or https). Each is fetched into a scratch repo,
+    its parts written to <dest>/_downloads/, and this script runs once per dataset."""
+    url = url or subprocess.check_output(['git', '-C', ROOT, 'remote', 'get-url', 'origin'], text=True).strip()
+    want = spec.split(':', 1)[1] if ':' in spec else ''
+    refs = [ln.split()[1] for ln in subprocess.check_output(['git', 'ls-remote', url, 'refs/datasets/*'],
+                                                            text=True).splitlines() if ln.strip()]
+    names = [r.rsplit('/', 1)[1] for r in refs if not want or r.rsplit('/', 1)[1] == want]
+    if not names:
+        sys.exit(f'no refs/datasets/{want or "*"} on {url} (send them with make send-data)')
+    work = os.path.join(dest, '_downloads', '_git')
+    os.makedirs(work, exist_ok=True)
+    if not os.path.isdir(os.path.join(work, '.git')):
+        subprocess.run(['git', 'init', '-q', work], check=True)
+    for name in names:
+        if os.path.isdir(os.path.join(dest, name)) and not force:
+            print(f'{name}: already set up (FORCE=1 re-downloads)')
+            continue
+        print(f'{name}: fetching refs/datasets/{name} ...', flush=True)
+        subprocess.run(['git', '-C', work, 'fetch', '-q', '--depth', '1', url,
+                        f'+refs/datasets/{name}:refs/datasets/{name}'], check=True)
+        out = os.path.join(dest, '_downloads')
+        arc = subprocess.Popen(['git', '-C', work, 'archive', f'refs/datasets/{name}'], stdout=subprocess.PIPE)
+        subprocess.run(['tar', '-x', '-C', out], stdin=arc.stdout, check=True)
+        if arc.wait():
+            sys.exit(f'{name}: git archive failed')
+        first = os.path.join(out, name + '.zip.001')
+        first = first if os.path.exists(first) else os.path.join(out, name + '.zip')
+        subprocess.run([sys.executable, os.path.abspath(__file__), first, '--dest', dest] +
+                       (['--force'] if force else []), check=True)
+        for f in glob.glob(os.path.join(out, name + '.zip*')):       # the unpacked copy is what is kept
+            os.remove(f)
+        subprocess.run(['git', '-C', work, 'update-ref', '-d', f'refs/datasets/{name}'], check=True)
+    subprocess.run(['git', '-C', work, 'gc', '-q', '--prune=now'], check=False)
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, 'rb') as fh:
@@ -125,6 +164,7 @@ def main():
                     'omitted = the newest dataset in the GitHub releases of --repo')
     ap.add_argument('--repo', help='owner/repo whose releases are searched (default: the git remote origin)')
     ap.add_argument('--dest', default=DEST)
+    ap.add_argument('--remote', help='DATASET=git: git URL to fetch from (default: the origin remote)')
     ap.add_argument('--no-verify', action='store_true', help='skip the sha256 check (faster)')
     ap.add_argument('--force', action='store_true', help='replace an existing unpacked dataset of the same name')
     a = ap.parse_args()
@@ -137,6 +177,8 @@ def main():
         if os.path.isdir(os.path.join(a.dest, name)) and not a.force:
             print(f'{os.path.relpath(os.path.join(a.dest, name), ROOT)} already set up: up to date (--force re-downloads)')
             return
+    if a.dataset == 'git' or a.dataset.startswith('git:'):
+        return fetch_git(a.dataset, a.dest, a.force, a.remote)
     zp = fetch(a.dataset) if a.dataset.startswith(('http://', 'https://')) else os.path.abspath(a.dataset)
     if zp.endswith('.001'):
         zp = zp[:-4]                                                  # <name>.zip, from its parts

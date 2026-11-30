@@ -2486,3 +2486,24 @@ separately and overlap the ones above.*
 - Live (camera unplugged): `make webserver` started on the sim (16 fps, stereo+line poses, banner state, flags.sim True); "turn camera on" -> 500 with the missing-camera message.
 - Launched detached (`setsid nohup make webserver OPEN=0`, log in the scratchpad). Public https://swordtrack.jordanirgangportfolio.com -> 200 via the tunnel. Still no Cloudflare Access in front.
 - Committed and pushed `shinai-pipeline`.
+
+## Prompt 96 — 2026-11-30
+
+> need make setup command to send all data
+
+### Mid-turn addition
+> can it just work with my ssh key for github
+
+**Summary of what was done:**
+- Pulled 5 newer commits from origin first (another session: newest-release `setup-dataset`, etc.).
+- New `analysis/publish_dataset.py` / `make send-data`:
+  - default `--via git`: each dataset's parts are committed in a scratch repo (export/.send/) and pushed with
+    the user's SSH key to `refs/datasets/<name>` on origin (hidden ref: clones/pulls don't fetch it); batches
+    < 1.5 GB per push, parts must be < 100 MB;
+  - `SEND_VIA=release`: GitHub release upload via REST API (needs GITHUB_TOKEN; SSH keys can't use the API),
+    draft by default, resumable;
+  - `SEND_BUILD=1` rebuilds the guard and raw-take datasets first.
+- `setup_dataset.py`: `DATASET=git` / `git:<name>` fetches refs/datasets/* (ls-remote, shallow fetch, git
+  archive), then sets each up as before.
+- Round trip tested against a local bare repo (7 pushes, rejoin + checksum OK, 67 files verified, re-run
+  skips). Nothing was sent to GitHub: the user runs `make send-data` (2.38 GB, videos show people).

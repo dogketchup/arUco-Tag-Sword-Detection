@@ -189,7 +189,21 @@ make dataset-takes TAKES="recordings/raw125_*" DATASET_SPLIT_MB=95   # export/da
 Each take is packed as `takes/<id>/video.mp4` (x264 crf 16, every frame kept), `frames.csv` and `meta.json`, with
 the calibration. `make setup-dataset` unpacks it the same way and prints the command to track a take.
 
-**Upload to GitHub.** A repository can't hold files over 100 MB, so use a **release**:
+**Send everything with your SSH key** (no token, no web upload):
+
+```bash
+make send-data                  # every dataset in export/dataset/ -> GitHub, with your git SSH key
+make send-data SEND_BUILD=1     # rebuild both datasets first (guards + every recordings/raw* take), then send
+```
+
+- Each dataset goes to its own hidden ref, `refs/datasets/<name>`, on `origin`. It is not a branch:
+  `git clone` / `git pull` never download it, so the code repository stays small.
+- Pushes are cut into batches under 1.5 GB (GitHub refuses pushes over 2 GB); every part is under 100 MB.
+- Re-sending a dataset replaces it. Delete one: `git push origin --delete refs/datasets/<name>`.
+- Anyone who can read the repository can fetch the data: `make setup-dataset DATASET=git` (below).
+
+**Or upload to a GitHub release** (`make send-data SEND_VIA=release` with a `GITHUB_TOKEN`, or by hand). A
+repository can't hold files over 100 MB, so use a **release**:
 1. On the repository page: Releases -> Draft a new release.
 2. Tag it, e.g. `dataset-2026-11-29`.
 3. Attach either the single `.zip` (release files may be up to 2 GB), or every `.zip.0NN` piece plus the
@@ -205,6 +219,9 @@ gh release create dataset-2026-11-29 export/dataset/shinai_guards_20261129.zip.*
 **Download and set up** (what others run, from a clone of this repository after `make setup`):
 
 ```bash
+# everything sent with make send-data (SSH or https, whatever your clone uses):
+make setup-dataset DATASET=git
+make setup-dataset DATASET=git:shinai_takes_20261129       # just one
 # the newest dataset in this repo's GitHub releases (skips the download if it is already unpacked):
 make setup-dataset
 make setup-dataset FORCE=1                     # re-download / replace it;  REPO=owner/repo for another repo

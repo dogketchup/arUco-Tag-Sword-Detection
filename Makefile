@@ -48,6 +48,7 @@ DURATION   ?=
 DATASET_SPLIT_MB ?=
 DATASET    ?=
 DATASET_DEST ?= data/datasets
+SEND_VIA     ?= git
 REPO       ?=
 FORCE      ?= 0
 SVM_CSV    ?=
@@ -138,7 +139,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -290,7 +291,14 @@ dataset-takes:   ## zip raw record / record-fast takes for annotating later (TAK
 	@test -n "$(TAKES)" || { echo 'usage: make dataset-takes TAKES="recordings/raw125_*" [DATASET_SPLIT_MB=95]'; exit 1; }
 	$(PY) analysis/package_dataset.py --takes $(TAKES) $(if $(DATASET_SPLIT_MB),--split-mb $(DATASET_SPLIT_MB),)
 
-setup-dataset:   ## download + verify the NEWEST release dataset into data/datasets/<name>/ (or DATASET=<zip/URL>, REPO=owner/repo, FORCE=1)
+send-data:       ## send every dataset in export/dataset/ to GitHub with your SSH key (refs/datasets/<name>; SEND_BUILD=1 rebuilds first, SEND_VIA=release uses a token)
+ifeq ($(SEND_BUILD),1)
+	$(PY) analysis/package_dataset.py --video $(DATASET_VIDEO) --split-mb 95
+	$(PY) analysis/package_dataset.py --takes $(or $(TAKES),$(wildcard recordings/raw*)) --split-mb 95
+endif
+	$(PY) analysis/publish_dataset.py --via $(SEND_VIA) $(if $(SEND_TAG),--tag $(SEND_TAG),) $(if $(filter 1,$(SEND_PUBLISH)),--publish,)
+
+setup-dataset:   ## download + verify the NEWEST release dataset into data/datasets/<name>/ (or DATASET=git for everything sent by send-data, DATASET=<zip/URL>, REPO=owner/repo, FORCE=1)
 	$(PY) analysis/setup_dataset.py $(if $(DATASET),"$(DATASET)",) --dest $(DATASET_DEST) \
 	    $(if $(REPO),--repo $(REPO),) $(if $(filter 1,$(FORCE)),--force,)
 
