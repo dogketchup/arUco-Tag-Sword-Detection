@@ -110,6 +110,9 @@ def send_git(files, names, batch_mb, url=None):
         shutil.rmtree(work, ignore_errors=True)
         os.makedirs(work)
         git(['init', '-q'], work)
+        for k, v in (('core.compression', '0'), ('pack.window', '0'), ('core.bigFileThreshold', '1m'),
+                     ('advice.pushUpdateRejected', 'false')):
+            git(['config', k, v], work)        # zip parts don't compress or delta: skip that work before the push
         git(['config', 'user.name', subprocess.check_output(['git', 'config', 'user.name'], cwd=ROOT,
                                                             text=True).strip() or 'dataset'], work)
         git(['config', 'user.email', subprocess.check_output(['git', 'config', 'user.email'], cwd=ROOT,
@@ -133,6 +136,7 @@ def send_git(files, names, batch_mb, url=None):
             print(f'  push {k}/{len(batches)}: {len(batch)} files, {mb:.0f} MB ...', flush=True)
             t0 = time.time()
             r = subprocess.run(['git', 'push', '--force', '--no-verify', url, f'HEAD:{ref}'], cwd=work)
+            # (GitHub warns about files over 50 MB - only a recommendation; its hard limit is 100 MB)
             if r.returncode:
                 sys.exit(f'push failed - run make send-data again (the scratch repo is rebuilt, the ref replaced)')
             print(f'  done in {time.time() - t0:.0f} s ({mb / max(time.time() - t0, 1e-3):.1f} MB/s)')

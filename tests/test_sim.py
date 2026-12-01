@@ -14,7 +14,7 @@ from shinai.sim import GUARD_POSE, GUARDS, GuardAnimation, SimRenderer  # noqa: 
 from shinai.tracker import Tracker  # noqa: E402
 import svm_guards as sg  # noqa: E402
 
-CAL = Calibration(os.path.join(ROOT, 'calibration', 'stereo.json'))
+CAL = Calibration(os.path.join(ROOT, 'calibration', 'sim_stereo.json'))   # fixed synthetic camera
 
 
 def test_animation_cycles_the_svm_guards():

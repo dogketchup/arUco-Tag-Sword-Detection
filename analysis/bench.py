@@ -101,8 +101,17 @@ def discover():
     for d in sorted(glob.glob(os.path.join(ROOT, 'recordings', 'session_*'))):
         f = os.path.join(d, 'raw.avi')
         if os.path.exists(f):
-            vids.append({'name': os.path.basename(d), 'kind': 'stereo live', 'spec': f'video:{f},sbs',
-                         'calib': os.path.join(ROOT, 'calibration', 'stereo.json'), 'frames': None})
+            # the calibration recorded in meta.json (two camera units share one USB id: 11-27 sessions were
+            # recorded with unit B -> stereo_unitB_20261127.json); else the current calibration/stereo.json
+            cal = os.path.join(ROOT, 'calibration', 'stereo.json')
+            try:
+                c = json.load(open(os.path.join(d, 'meta.json'))).get('calibration') or ''
+                c = c if os.path.isabs(c) else os.path.join(ROOT, c)
+                cal = c if c.endswith('.json') and os.path.exists(c) else cal
+            except (OSError, ValueError):
+                pass
+            vids.append({'name': os.path.basename(d), 'kind': f'stereo live ({os.path.basename(cal)})',
+                         'spec': f'video:{f},sbs', 'calib': cal, 'frames': None})
     for d in sorted(glob.glob(os.path.join(ROOT, 'recordings', 'sword*_*'))):
         f = os.path.join(d, 'video.avi')
         if not os.path.exists(f):

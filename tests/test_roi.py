@@ -16,7 +16,7 @@ from shinai.pose import make_detector  # noqa: E402
 from shinai.tracker import Tracker  # noqa: E402
 from synth import look_at, render, swing  # noqa: E402
 
-CAL = os.path.join(ROOT, 'calibration', 'stereo.json')
+CAL = os.path.join(ROOT, 'calibration', 'sim_stereo.json')   # fixed synthetic camera
 
 
 def test_centre_aligned_mapping_back_from_an_upscaled_crop():

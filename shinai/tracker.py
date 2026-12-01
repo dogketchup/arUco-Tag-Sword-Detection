@@ -192,6 +192,8 @@ class Tracker:
         self.points_enabled = True
         self.fps = 0.0
         self._tprev = None
+        self._rows = []                  # rectified row offsets of tag corners seen by both eyes (calibration check)
+        self.calib_warning = None
         self.sim_active = False                     # frames come from the simulated demo (shinai/sim.py)
 
     # ------------------------------------------------------------------
@@ -233,6 +235,30 @@ class Tracker:
         self.last_dets, self.last_poses, self.last_points = ({}, {}), {}, None
         self._exp_samples, self.exposure_est_ms = [], None
 
+    def _check_calibration(self, d1, d2, need=400, max_rows_px=3.0):
+        """Do the two eyes agree with the calibration? The same tag corner must land on the same rectified row in
+        both eyes. Two units of the 3D USB Camera share one USB id, and a calibration from the other unit (or a
+        knocked camera) gives tags triangulated 1.5-3.5x their size while every eye on its own still fits:
+        measured 7-9 px row offsets then, ~1 px with the right calibration. Checked once on the first `need`
+        corners; the warning is printed and kept in self.calib_warning ('' = OK)."""
+        c = self.cal
+        for i in set(d1) & set(d2):
+            a = cv2.undistortPoints(d1[i].reshape(-1, 1, 2), c.K[0], c.D[0], R=c.R1, P=c.P1).reshape(-1, 2)
+            b = cv2.undistortPoints(d2[i].reshape(-1, 1, 2), c.K[1], c.D[1], R=c.R2, P=c.P2).reshape(-1, 2)
+            self._rows.extend(b[:, 1] - a[:, 1])
+        if len(self._rows) < need:
+            return
+        med = float(np.median(self._rows))
+        if abs(med) * 1600 / c.size[0][0] > max_rows_px:      # in full-size (1600 px wide eye) pixels
+            self.calib_warning = (f'{c.path} does not fit this camera: tag corners sit {med:+.1f} px apart '
+                                  'between the eyes (~1 px when it fits). Another camera unit, or it moved: stereo '
+                                  'depth is wrong. Check: make check-calib VIDEO=<a recording>; refit: '
+                                  'python calibration/selfcal_stereo.py')
+            print('[tracker] WARNING: ' + self.calib_warning, file=sys.stderr)
+        else:
+            self.calib_warning = ''
+        self._rows = []
+
     def process(self, f1, f2, t):
         if self._check_size:
             self._check_size = False
@@ -246,6 +272,8 @@ class Tracker:
         self.last_lines = []
         d1 = self.detect(f1)
         d2 = fut.result() if fut else {}
+        if d2 and self.calib_warning is None:
+            self._check_calibration(d1, d2)
         self.last_roi = []
         roi_new = self._roi_redetect(d1, d2, t) if self.roi else {}
         self.last_dets = (d1, d2)
