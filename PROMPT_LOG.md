@@ -2628,3 +2628,9 @@ SE(3) Kalman filter per sword with shaft lines (on), blur velocity / texture (of
   ~17x too large, triangulated line end points for along-axis position.
 - Not done: re-tracking the SVM captures and rebuilding the datasets with the new calibration (the
   datasets packaged earlier contain the unit-B stereo.json).
+
+## Prompt 103 — 2026-11-30
+
+> push changes
+
+**Summary:** pushed `shinai-pipeline` (calibration fix 74f543d + this log entry).
