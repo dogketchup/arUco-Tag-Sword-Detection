@@ -33,7 +33,17 @@ the SVM prompter speaks the guards with it.
   - If it isn't found: check `lsusb | grep 32e4`, try another USB port or cable, or force a device with `SOURCE=sbs:N`.
 - Calibration:
   - `calibration/stereo.json` (made by `make calibrate`) must match the capture size. A size mismatch stops the
-    tracker with a message saying so.
+    tracker with a message saying so. Half-size 120 fps modes are scaled automatically.
+  - **The calibration belongs to one camera unit.** Two units of the 3D USB Camera share the USB id 32e4:2b10, and
+    a calibration from the other unit (or a knocked camera) makes stereo depth wrong by 1.5-3.5x while each eye
+    still looks fine. The tracker checks this on the first ~400 tag corners seen by both eyes and prints
+    `WARNING: ... does not fit this camera` when the eyes disagree by more than 3 px.
+  - `make check-calib VIDEO=recordings/<take>/raw.avi` scores every calibration on a recording (row offset ~0,
+    tag scale ~1.00 when it fits). `make selfcal SELFCAL_TRAIN="recordings/<take>/raw.avi ..."` refines
+    `stereo.json` from ordinary footage, using the sword cubes as the target (calibration/selfcal_stereo.py).
+  - Calibrations: `stereo.json` = the unit in use since 11-29 (`stereo_v2.json` refined on the 11-29 footage),
+    `stereo_unitB_20261127.json` = the unit used on 11-27 16:30-17:15, `sim_stereo.json` = the fixed virtual
+    camera of the simulated demo (`--source sim`).
   - The calibration rig is "Target 1" (tags 80–91). Hold it in view ~2 s at start-up to lock the world frame (saved
     as `calibration/world.json`).
 - Swords:

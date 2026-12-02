@@ -2558,6 +2558,82 @@ separately and overlap the ones above.*
 
 ### Summary of what was done
 - origin/main (398b21a, PR #1 merge) was an ancestor of shinai-pipeline: fast-forwarded main to shinai-pipeline (16 commits: hw-accel/refine, web camera/accel/calibration, sim demo, tunnel targets, send-data) and pushed main.
+## Prompt 98 — 2026-11-30
+
+> (pasted `make send-data` output) asses if this workking
+
+**Summary:** guard dataset pushed OK to refs/datasets/shinai_guards_20261129 (1.13 GB, ~8 min; the 50 MB
+warnings are only GitHub's recommendation, hard limit 100 MB). The takes push did not complete (no ref on
+GitHub; a resume from export/.send/ exited 128). publish_dataset.py: scratch repo with core.compression 0 /
+pack.window 0 (zip parts don't compress; uncommitted).
+
+## Prompt 99 — 2026-11-30
+
+> just zip all the data and tell me where its at
+
+**Summary:** interrupted by the user before any work; withdrawn in the next prompt ("disreguard zip command").
+
+## Prompt 100 — 2026-11-30
+
+> disreguard zip command , is there a point of the depth camera and does pnp fully bypass the stereography by handling aruco tags? can it be used to give accurate depth information?
+
+**Summary of what was done:** Explained: `shinai/pose.py estimate` triangulates tags seen by both eyes
+(Kabsch + joint two-eye reprojection refine) and uses PnP only for one-eye views; stereo's value is depth
+(baseline 60 mm vs a 24 mm tag) and resolving the planar mirror flip. Measured on recordings (scratch scripts):
+the live stereo geometry does NOT match calibration/stereo.json - tags triangulate 1.45-3.45x their true size,
+stereo depth 15-120% farther than PnP (e.g. 1.60 vs 0.90 m), epipolar error 6-13 px (calibration's own pairs:
+0.62 px), rectified rows offset +3..+9 px. So the 4 px per-tag check drops one eye and the tracker runs almost
+entirely on PnP; the few stereo poses that survive are biased 8-20 cm far. Recommended: recalibrate
+(make calibrate), then re-check with the tag-size test; offered a tag-based extrinsic refinement.
+
+## Prompt 101 — 2026-11-30
+
+> what is the calibration pipeline using?
+> [Request interrupted by user for tool use]
+> i meant the detection pipeline
+
+**Summary:** Explained the per-frame detection chain: OpenCV ArUco (DICT_ARUCO_ORIGINAL, sub-pixel corners,
+OpenCL when available) on both eyes in parallel -> ROI re-detection of predicted cubes -> per-cube pose
+(stereo triangulation + joint two-eye refine, else PnP; mirror check; matched undecoded outlines) -> rigid
+SE(3) Kalman filter per sword with shaft lines (on), blur velocity / texture (off), coasting up to 8 s.
+
+## Prompt 102 — 2026-11-30
+
+> fix the stereo calibration from the existing footage
+
+### Mid-turn addition
+> could the contour and line detector need to have their depth captured as a better addition to the kalman filter?
+
+**Summary of what was done:**
+- Diagnosis: 11-27 sessions recorded right after `stereo.json` was made fit it (tag scale 0.99-1.00, rows
+  ~1 px); every 11-29 recording is off by 7-8 px. `stereo_v2.json` (the camera unit from before the 11-27
+  switch) fits 11-29 footage (scale 0.995, rows 1.4 px on FPV): two units share USB id 32e4:2b10 and the
+  11-29+ unit is the v2 one.
+- New `calibration/selfcal_stereo.py` (bundle adjustment on tag cubes seen by both eyes: camera-2 pose +
+  principal points + k1, k2; Huber; outlier pass; held-out scoring; `--check` mode). Refined v2 on 5 recordings
+  (701 observations, 26k corners, rms 2.09 px / median 1.36 px). Held out: rows 4.0 -> 2.8 px and -0.7 px;
+  far-tag scale varies 0.90-1.11 between sessions (few far tags / slight movement between sessions).
+- Installed as `calibration/stereo.json` (+ .yaml); old one kept as `stereo_unitB_20261127.json`;
+  11-27 session meta.json point at it; bench reads each session's calibration from meta.json.
+- Tracker (first 1500 frames, rigid+lines+roi), old -> new: FPV guards coverage 25.5 -> 72.6%, jitter median
+  200 -> 19 mm; session 002526 jitter 642 -> 56 mm; 120 fps take jumps 15.2 -> 6.2 /100, p90 140 -> 62 mm.
+- Tracker warns when the eyes disagree with the calibration (rectified row offset > 3 px on the first 400
+  shared corners). `make check-calib VIDEO=...`, `make selfcal SELFCAL_TRAIN=...`. README calibration notes.
+- Simulated demo / synthetic tests: the scene was tuned for unit B optics; `calibration/sim_stereo.json`
+  (fixed virtual camera) for `--source sim`, test_sim and test_roi. Camera-missing fallback still renders with
+  the live calibration (cramped framing with the current lens). Tests: 52 passed.
+- Answer to the mid-turn question: contours already get depth (outlines matched in both eyes are
+  triangulated like decoded tags) and lines already do (one plane per eye; two planes = the 3D shaft line),
+  but both relied on the wrong calibration. Remaining options: retune the filter's image noise now that it is
+  ~17x too large, triangulated line end points for along-axis position.
+- Not done: re-tracking the SVM captures and rebuilding the datasets with the new calibration (the
+  datasets packaged earlier contain the unit-B stereo.json).
+
+## Prompt 103 — 2026-11-30
+
+> push changes
+
+**Summary:** pushed `shinai-pipeline` (calibration fix 74f543d + this log entry).
 
 ## Prompt 123 — 2026-12-01
 > download data from here https://drive.google.com/drive/folders/1pDtu5Kbmbdr7KM6uYzYCv52mY8XQRPFr

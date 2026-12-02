@@ -141,7 +141,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: fights fights-synth fights-pose gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: check-calib selfcal fights fights-synth fights-pose gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -409,6 +409,14 @@ record:          ## record a stereo take (NAME=sword1_tipcube)
 
 calibrate:       ## AUTOMATIC stereo calibration: move the rig around; pairs are captured on their own, then solved
 	$(PY) calibration/auto_calibrate.py --device $(patsubst sbs:%,%,$(SOURCE)) --size $(SIZE) --pairs $(CAL_PAIRS)
+
+check-calib:     ## which stereo calibration fits a recording? (VIDEO=recordings/<take>/raw.avi CALIBS="calibration/stereo*.json")
+	@test -n "$(VIDEO)" || { echo 'usage: make check-calib VIDEO=recordings/<take>/raw.avi [CALIBS="a.json b.json"]'; exit 1; }
+	$(PY) calibration/selfcal_stereo.py --check $(or $(CALIBS),calibration/stereo.json calibration/stereo_v2.json calibration/stereo_unitB_20261127.json) --val $(VIDEO)
+
+selfcal:         ## refine calibration/stereo.json from recordings (tags in both eyes): SELFCAL_TRAIN="recordings/a/raw.avi ..." [SELFCAL_VAL=...]
+	@test -n "$(SELFCAL_TRAIN)" || { echo 'usage: make selfcal SELFCAL_TRAIN="recordings/<take>/raw.avi ..." [SELFCAL_VAL="..."]'; exit 1; }
+	$(PY) calibration/selfcal_stereo.py --init calibration/stereo.json --train $(SELFCAL_TRAIN) $(if $(SELFCAL_VAL),--val $(SELFCAL_VAL),)
 
 calibrate-manual: ## manual: SPACE keeps a pair, then the robust stereo calibration
 	$(PY) calibration/capture_sbs_pairs.py --device $(patsubst sbs:%,%,$(SOURCE)) --size $(SIZE) --out calibration/stereo_frames

@@ -37,7 +37,8 @@ NAMES = {'langort': 'LANGORT', 'vom_tag_right': 'VOM TAG right', 'vom_tag_left':
          'pflug_right': 'PFLUG right', 'pflug_left': 'PFLUG left', 'ochs_right': 'OCHS right', 'ochs_left': 'OCHS left'}
 HOLD_S = 3.0
 MOVE_S = 1.2
-SIM_DISTANCE = 1.30        # m, camera to the fencer's Langort hilt (tuned: every guard tracks 100% in its hold)
+SIM_DISTANCE = 1.30        # m, camera to the fencer's Langort hilt (tuned on calibration/sim_stereo.json - the fixed
+                           # virtual camera of --source sim - every guard tracks 100% in its hold)
 SIM_HEIGHT = -0.30         # m, Langort hilt below the camera (the guards span ~1.9 m vertically)
 SIM_YAW_DEG = 12.0         # fencer turned so Langort's point passes beside the lens
 BG = 150

@@ -28,6 +28,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def cmd_track(a):
     model = Model(a.model)
     cal = Calibration(a.calib)
+    if a.source == 'sim':
+        # the simulated demo renders AND tracks with its own fixed virtual camera (the optics the scene was tuned
+        # for), whatever camera calibration/stereo.json currently describes
+        cal = Calibration(os.path.join(ROOT, 'calibration', 'sim_stereo.json'))
     if a.source.startswith('mono') and cal.stereo:
         sys.exit('mono source with a stereo calibration: pass the single camera calibration.json from calibrate.py')
     sim = None
