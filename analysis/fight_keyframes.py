@@ -789,10 +789,11 @@ def main():
     ap.add_argument('--dataset', help='the raw-take dataset (default: data/datasets/<same name>)')
     ap.add_argument('--takes', help='comma list of take ids (or suffixes)')
     ap.add_argument('--no-render', action='store_true')
+    ap.add_argument('--calib', help="stereo calibration (default: the dataset's calibration/stereo.json; for the 11-29 takes use calibration/stereo.json - the dataset ships the other camera unit's)")
     a = ap.parse_args()
     fights = os.path.abspath(a.fights)
     ds = os.path.abspath(a.dataset or os.path.join(ROOT, 'data', 'datasets', os.path.basename(fights)))
-    run(fights, ds, a.takes, render=not a.no_render)
+    run(fights, ds, a.takes, render=not a.no_render, calib=a.calib)
 
 
 def take_dirs(fights, takes=None):
@@ -802,7 +803,7 @@ def take_dirs(fights, takes=None):
     return out
 
 
-def run(fights, ds, takes=None, render=True, synth=None, suffix='', summary_keys=()):
+def run(fights, ds, takes=None, render=True, synth=None, suffix='', summary_keys=(), calib=None):
     """Every tracked take of data/fights/<dataset> -> per-take files + fight_dataset<suffix>.csv,
     summary<suffix>.json (and keyframes_all.csv for the measured pass)."""
     takes = take_dirs(fights, takes)
@@ -813,7 +814,8 @@ def run(fights, ds, takes=None, render=True, synth=None, suffix='', summary_keys
         name = os.path.basename(d)
         video = os.path.join(ds, 'takes', name, 'video.mp4')
         ev, cols, rows = process_take(d, render=render, video=video if os.path.exists(video) else None,
-                                      cal_path=os.path.join(ds, 'calibration', 'stereo.json'), synth=synth,
+                                      cal_path=os.path.abspath(calib) if calib else
+                                      os.path.join(ds, 'calibration', 'stereo.json'), synth=synth,
                                       suffix=suffix)
         if cols0 is None:
             cols0 = cols

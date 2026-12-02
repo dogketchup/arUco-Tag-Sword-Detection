@@ -84,9 +84,10 @@ def main():
     ap.add_argument('--takes', help='comma list of take ids (or their suffixes); default: every take')
     ap.add_argument('--jobs', type=int, default=3)
     ap.add_argument('--force', action='store_true')
+    ap.add_argument('--calib', help="stereo calibration (default: the dataset's calibration/stereo.json; for the 11-29 takes use calibration/stereo.json - the dataset ships the other camera unit's)")
     a = ap.parse_args()
     ds = os.path.abspath(a.dataset)
-    cal = os.path.join(ds, 'calibration', 'stereo.json')
+    cal = os.path.abspath(a.calib) if a.calib else os.path.join(ds, 'calibration', 'stereo.json')
     takes = sorted(glob.glob(os.path.join(ds, 'takes', '*')))
     if a.takes:
         want = a.takes.split(',')

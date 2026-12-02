@@ -2827,3 +2827,27 @@ Mid-turn addition (verbatim):
 ## Prompt 130 (2026-12-02)
 
 > commit, merge the calibration fix and rerun fights
+
+Mid-turn addition (verbatim):
+
+> when calibration complete create a new bench mark comparing opencv and yolo
+
+**Summary of what was done:**
+- Committed 34535b1 (fight pipeline, synthetic opponent, YOLO pose, gallery, scripts); merged origin/shinai-pipeline
+  (9983a6b: the teammate's stereo calibration fix; Makefile .PHONY and PROMPT_LOG conflicts resolved keeping both
+  sides, the other session's entries 100-103 first). Tests 68 passed, 1 skipped.
+- `make check-calib`-style score on take 133136: the dataset's calibration = unit B (rows +7.9 px, tag scale 1.70,
+  PnP/stereo z 0.73); `calibration/stereo.json` (refined v2) fits (+1.6 px, 0.991, 1.04). Added `--calib` to
+  fight_track / fight_pose / fight_keyframes / fight_synth and `FIGHT_CALIB ?= calibration/stereo.json` to the
+  fight make targets (dataset files untouched).
+- Re-ran everything with it (old outputs kept in /mnt/shared/shinai-data/fights_unitB_calib_20261202): tracks
+  smoother (132904 sword_1 keyframes 2171 -> 1431), YOLO stereo usable 1 % -> 61 % of samples, YOLO hands vs tag
+  hilt 0.73 -> 0.36 m without any range correction; stops 170 -> 73 (most were jitter), synthetic actions 56 -> 24,
+  none next to a measured opponent sword (no validation pair now); only 2 of 16 measured contacts give a stop
+  (thresholds were tuned on the jittery tracks: open issue). Results: 133136 sword_2 1-0, others no confident
+  hits. Renders + gallery rebuilt.
+- New benchmark `analysis/bench_opencv_yolo.py` (`make bench-opponent`) -> docs/BENCH_OPENCV_VS_YOLO.md +
+  bench_opencv_vs_yolo.json: coverage ArUco 4 % vs YOLO 80 % (either 80 %), agreement 0.43 m median (n=174,
+  range bias 0.26 m; baseline calibration 0.71 m), YOLO stereo 61 % vs 1 %, speed ArUco detection 11 ms vs YOLO
+  253 ms per stereo frame (i7-4790, 2 threads, load ~9 from the live tracker), whole tracker 72 ms/frame.
+- README / fight_pose docstring / gallery tiles updated to the fixed-calibration numbers.

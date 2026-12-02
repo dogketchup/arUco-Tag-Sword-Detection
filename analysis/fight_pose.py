@@ -18,8 +18,9 @@ Per take, every frame at --rate Hz (of the ~119 fps video):
    body-length depth; a keypoint whose own stereo depth is > KP_DZ off it is placed on its ray at the torso depth
    (elbows and wrists: on their rays at the upper-arm / forearm length from the shoulder / elbow, on the near
    side - the opponent's hands are well in front of the body in a thrust or bind). Otherwise 'mono': depth = the nearer of shoulder width (SHOULDER_M) and torso length
-   (TORSO_M) cues. NOTE: the takes' calibration does not rectify the 1600x600 recording mode well (background
-   features: -6 px rows, negative disparities), so on these takes nearly everything is 'mono';
+   (TORSO_M) cues. NOTE: use the calibration of the camera unit that shot the takes (--calib calibration/stereo.json for
+   the 11-29 takes; their dataset ships the other unit's): with the wrong one stereo fails (rows -6 px, negative
+   disparities) and ~99 % falls back to 'mono'; with the right one ~60 % is stereo;
 4. -> the upright camera frame (as poses.csv).
 Output data/fights/<dataset>/<take>/opponent_pose.csv: frame, t (capture time), mode (stereo | mono | none), score,
 depth, per keypoint pixel (left eye) + confidence + 3-D, and the derived HANDS (mean of the visible wrists = the
@@ -347,13 +348,14 @@ def main():
     ap.add_argument('--jobs', type=int, default=3)
     ap.add_argument('--force', action='store_true')
     ap.add_argument('--download', action='store_true', help=f'fetch the model into {os.path.relpath(MODEL, ROOT)}')
+    ap.add_argument('--calib', help="stereo calibration (default: the dataset's calibration/stereo.json; for the 11-29 takes use calibration/stereo.json - the dataset ships the other camera unit's)")
     a = ap.parse_args()
     if a.download or not os.path.exists(MODEL):
         if not a.download:
             sys.exit(f'{os.path.relpath(MODEL, ROOT)} missing: run with --download')
         download()
     ds = os.path.abspath(a.dataset)
-    cal = os.path.join(ds, 'calibration', 'stereo.json')
+    cal = os.path.abspath(a.calib) if a.calib else os.path.join(ds, 'calibration', 'stereo.json')
     takes = sorted(glob.glob(os.path.join(ds, 'takes', '*')))
     if a.takes:
         takes = [d for d in takes if any(os.path.basename(d).endswith(x) for x in a.takes.split(','))]

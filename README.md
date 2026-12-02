@@ -351,22 +351,29 @@ it is synthesised from the wearer's sword by rules, for two-tempo exchanges (par
 **Opponent pose (`make fights-pose`, `analysis/fight_pose.py`).** The opponent's sword tags are tiny, but the
 opponent is a large, fully visible person: a YOLOv8n-pose ONNX model (run by OpenCV DNN, no torch; `DOWNLOAD=1`
 fetches it into `data/models/`, AGPL-3.0 weights, kept out of git) finds them in both eyes at 20 Hz (the person
-with a head - the wearer's own arms have none). Depth comes from body lengths (the nearer of shoulder-width and
-torso-length cues; the takes' calibration does not rectify the 1600x600 mode well enough for stereo), elbows and
-wrists are placed along the arm at real bone lengths. `opponent_pose.csv` feeds the opponent's BODY in
+with a head - the wearer's own arms have none). Depth: stereo triangulation of the keypoints when it agrees with
+the body-length depth (the nearer of shoulder-width and torso-length cues), else the body-length depth; elbows and
+wrists without a trusted stereo depth are placed along the arm at real bone lengths. `opponent_pose.csv` feeds the opponent's BODY in
 `fight_keyframes.py` (body_source `pose`, ~80 % of the time: most earlier "hits on the opponent" disappear - the
 blade was passing in front of a person ~2 m away) and the synthetic opponent's HANDS in `fight_synth.py` (after
-the opponent's tag-measured hilt nearby in time). Checked against the tag-measured hilt (165 frames): hands
-0.73 m off raw, 0.34 m with a range correction fitted on the other takes (applied to contacts only).
+the opponent's tag-measured hilt nearby in time). Checked against the tag-measured hilt (174 frames, fixed
+calibration): hands 0.36 m off (median); with the dataset's unit-B calibration stereo failed (1 % of samples) and
+they were 0.73 m off. Full comparison with the tag tracker: `make bench-opponent` -> `docs/BENCH_OPENCV_VS_YOLO.md`.
+
+**Calibration:** the 11-29 takes were shot with the camera unit `calibration/stereo.json` describes; the dataset
+ships the other unit's calibration (`make check-calib`: rows +7.9 px, tag scale 1.70 vs +1.6 px, 0.99), so the
+fight targets use `FIGHT_CALIB=calibration/stereo.json`. With it the tracks are much smoother: 73 abrupt stops
+instead of 170 (most earlier "stops" were jitter).
 
 Measured opponent poses always win over synthetic ones. Outputs per take: `synth_events.json` (every stop,
 accepted or why not), `synth_keyframes.csv`, `trajectory_synth.csv` (same columns; `sword_2_kind` =
 `synth_guard / synth_prepare / synth_strike / synth_parry / synth_riposte / synth_recover` where synthetic),
 `mujoco_synth.mp4` (magenta = synthetic), `review_synth.jpg`; and `fight_dataset_synth.csv`,
-`synth_validation.json` for the set. Validation (6 takes): 170 stops, 54 synthetic actions; at the 4 actions
-where the opponent's sword was also measured, the blades were within 10 cm every time, and the synthetic hilt was
-0.17 m off (idle-guard baseline 0.45 m), the blade 58 deg (74 deg) - a prior for imitation learning, not a
-measurement. Filter on `sword_2_kind` to train on measured rows only.
+`synth_validation.json` for the set. Validation (6 takes, fixed calibration): 73 stops, 24 synthetic actions; none
+of them has the opponent's sword measured nearby, so there is no direct check yet (with the old calibration: 4
+checked actions, blades within 10 cm every time, synthetic hilt 0.17 m off vs 0.45 m for the idle-guard baseline).
+Only 2 of 16 measured blade contacts show up as a stop now - the stop thresholds were tuned on the jittery tracks.
+A prior for imitation learning, not a measurement. Filter on `sword_2_kind` to train on measured rows only.
 
 ### 6c. Gallery
 

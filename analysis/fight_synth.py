@@ -670,12 +670,14 @@ def main():
     ap.add_argument('--no-render', action='store_true')
     ap.add_argument('--no-gate', action='store_true', help='synthesise at every stop (ignore the covered-guard rule)')
     ap.add_argument('--no-pose', action='store_true', help="ignore opponent_pose.csv (the opponent's observed hands)")
+    ap.add_argument('--calib', help="stereo calibration (default: the dataset's calibration/stereo.json; for the 11-29 takes use calibration/stereo.json - the dataset ships the other camera unit's)")
     a = ap.parse_args()
     fights = os.path.abspath(a.fights)
     ds = os.path.abspath(a.dataset or os.path.join(ROOT, 'data', 'datasets', os.path.basename(fights)))
     scales, pose_rep = hand_scales(fk.take_dirs(fights, a.takes)) if not a.no_pose else ({}, {})
     syn = Synth(guard_svm(a.guards), gate=not a.no_gate, hand_scale=scales, use_pose=not a.no_pose)
-    fk.run(fights, ds, a.takes, render=not a.no_render, synth=syn, suffix='_synth', summary_keys=('synthetic_fraction',))
+    fk.run(fights, ds, a.takes, render=not a.no_render, synth=syn, suffix='_synth', summary_keys=('synthetic_fraction',),
+           calib=a.calib)
     val = pooled_validation(syn.results)
     val['pose_hands'] = pose_rep
     val['per_take'] = {k: {kk: v[kk] for kk in ('stops', 'accepted', 'by_mode', 'by_confidence', 'rejected',

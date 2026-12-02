@@ -318,9 +318,13 @@ def progress(fight_totals, cover):
         {'label': 'opponent body (pose)', 'value': f"{100 * cover.get('pose', 0):.0f} %", 'note': 'YOLOv8 pose'},
         {'label': 'synthetic actions', 'value': str(fight_totals['actions']),
          'note': f"from {fight_totals['stops']} stops"},
-        {'label': 'synthetic hilt error', 'value': f"{val.get('synthetic', {}).get('hilt_err_m', float('nan')):.2f} m",
-         'note': f"baseline {val.get('guard_baseline', {}).get('hilt_err_m', float('nan')):.2f} m, "
-                 f"n={val.get('synthetic', {}).get('n', 0)}"},
+        {'label': 'synthetic hilt error',
+         'value': f"{val['synthetic']['hilt_err_m']:.2f} m" if val.get('synthetic') else 'no check yet',
+         'note': (f"baseline {val['guard_baseline']['hilt_err_m']:.2f} m, n={val['synthetic']['n']}"
+                  if val.get('synthetic') and val.get('guard_baseline') else 'no action next to a measured sword')},
+        {'label': 'YOLO hands vs tags', 'value': (f"{val['pose_hands']['hands_vs_tag_hilt_m']['raw_median']:.2f} m"
+                                                  if val.get('pose_hands', {}).get('hands_vs_tag_hilt_m') else '-'),
+         'note': 'median, docs/BENCH_OPENCV_VS_YOLO.md'},
         {'label': 'tests', 'value': str(tests), 'note': 'tests/'},
         {'label': 'datasets', 'value': str(len(datasets)), 'note': ', '.join(d.replace('shinai_', '') for d in datasets)},
     ]
