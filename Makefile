@@ -143,7 +143,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: check-calib selfcal bench-opponent fights fights-synth fights-pose gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: check-calib selfcal bench-opponent fights fights-synth fights-pose fights-stick tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -317,6 +317,17 @@ fights-synth:    ## + a SYNTHETIC opponent sword from the wearer's parries (cove
 
 fights-pose:     ## the opponent's body pose (YOLOv8-pose, both eyes, offline) for the fight takes -> opponent_pose.csv (first run: DOWNLOAD=1 fetches the 13 MB model)
 	$(PY) analysis/fight_pose.py $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) $(if $(filter 1,$(DOWNLOAD)),--download,) $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
+
+TOOLS      ?= /mnt/shared/shinai-data/tools
+TOOLS_PY   ?= $(TOOLS)/venv/bin/python
+tools-venv:      ## the torch / Ultralytics venv for the offline detectors (YOLO-World, MobileSAM), on the big volume ($(TOOLS)), + bake the stick prompts
+	UV_CACHE_DIR=$(TOOLS)/uv-cache UV_PYTHON_INSTALL_DIR=$(TOOLS)/python UV_LINK_MODE=copy uv venv --python 3.12 $(TOOLS)/venv
+	UV_CACHE_DIR=$(TOOLS)/uv-cache UV_LINK_MODE=copy uv pip install --python $(TOOLS_PY) --index-url https://download.pytorch.org/whl/cpu torch torchvision
+	UV_CACHE_DIR=$(TOOLS)/uv-cache UV_LINK_MODE=copy uv pip install --python $(TOOLS_PY) ultralytics "git+https://github.com/ultralytics/CLIP.git"
+	cd $(abspath data/models) && $(TOOLS_PY) $(abspath analysis/fight_stick_detect.py) --setup
+
+fights-stick:    ## the opponent's SHINAI: YOLO-World box near the hands + MobileSAM mask + line (left eye, 10 Hz, offline, tools venv) -> opponent_stick.csv, review_stick.jpg (after fights-pose; then fights-synth fuses it)
+	$(TOOLS_PY) analysis/fight_stick_detect.py $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) $(if $(filter 1,$(FORCE)),--force,)
 
 bench-opponent:  ## benchmark: OpenCV ArUco vs YOLO pose for locating the opponent (coverage, agreement, stereo, speed) -> docs/BENCH_OPENCV_VS_YOLO.md (BASELINE=<fights dir tracked with another calibration>)
 	$(PY) analysis/bench_opencv_yolo.py data/fights/$(notdir $(FIGHT_DATASET)) $(if $(BASELINE),--baseline $(BASELINE),)

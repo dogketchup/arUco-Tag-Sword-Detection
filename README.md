@@ -379,6 +379,36 @@ sword measured: blades within 10 cm all 3 times, synthetic hilt 0.36 m / blade a
 for the idle-guard baseline (n is tiny).
 A prior for imitation learning, not a measurement. Filter on `sword_2_kind` to train on measured rows only.
 
+**Opponent sword orientation from vision (`make tools-venv` once, `make fights-stick`, then `make fights-synth`).**
+The rule-built opponent sword points wherever the guard rules say; two image cues now turn it toward where the
+opponent's sword actually is (`analysis/fight_stick.py`; measured tag poses still always win):
+- the HANDS LINE: both hands are on the grip, so the line between the opponent's wrists (YOLO pose, 20 Hz) is the
+  handle's image; with the camera centre it spans a plane the sword lies in (no sign, no tilt);
+- the STICK (`analysis/fight_stick_detect.py`, offline, 10 Hz, left eye): YOLO-World open-vocabulary boxes for
+  "hockey stick / stick / bamboo sword / sword / baseball bat" near the opponent's hands (a zoomed second look
+  around the hands when the full frame finds none), MobileSAM prompted with the box and the opponent's body
+  keypoints as negatives (3 candidate masks, the most stick-like no thicker than 40 px), a robust line through the
+  mask: the plane plus the SIGN (tip = the end away from the hands). A stick along the wearer's own tag-tracked
+  blade (projected into the image) is the wearer's sword crossing in front, and is dropped. `review_stick.jpg`
+  shows the detections.
+
+The synthetic direction is rotated minimally into the observed plane (`STICK_MODE=plane`: the tilt toward / away
+from the camera stays synthetic; `--stick-mode ray` instead puts the tip on its pixel's ray at the sword's length,
+which has a near/far ambiguity), smoothed over 0.05 s. Only the left eye: the stereo baseline is 6 cm, ~13 px of
+disparity at 2 m, too little for a 3-D angle from two lines. `trajectory_synth.csv` gets `sword_*_dir_source`
+(`tags | stick | hands_line | ''`). The torch models run in a separate venv on the big volume
+(`/mnt/shared/shinai-data/tools`, ~2 GB; Ultralytics weights AGPL-3.0, MobileSAM Apache-2.0, in `data/models/`).
+Results (6 takes; detection ~1.7 s / frame alone on the i7-4790, 1793 frames): a stick in 450 frames (25 %; no
+box near the hands 965, mask too thick / not stick-like 378); 54 kept sticks dropped as the wearer's sword. Against
+the tag-measured opponent sword: the hands line takes the synthetic direction from 29.4 to 24.5 deg (median, 403
+steps) and now sets it on 79 % of the synthetic steps. The stick's image LINE is far sharper than the hands line
+(7.6 vs 37.6 deg in 2-D) but its tip end was flipped in 3 of 10 checks (the wearer's sword continuing the line in a
+bind), so it gives only the plane, sign-free (`STICK_SIGN`), and only where there is no hands line: in 3-D it did
+not beat the hands line (32 vs 24 deg on 74 steps from ~10 detections, all in crossings where the tags are shaky
+too). Both cues fix only the angle in the image; the tilt toward / away from the camera, and during actions the
+hilt position (placed so the blade meets the contact point), stay rule-built, and that is most of what still looks
+off. The oriented box in `review_stick.jpg` is an annotation only.
+
 ### 6c. Gallery
 
 `make gallery` (after `make fights` / `fights-synth`) builds `data/gallery/manifest.json` with 5 s preview loops and

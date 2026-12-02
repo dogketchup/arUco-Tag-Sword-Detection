@@ -65,6 +65,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'analysis'))
 import fight_keyframes as fk  # noqa: E402
 import fight_pose as fp  # noqa: E402
+import fight_stick as fst  # noqa: E402
 
 # ---- impact detection
 S_WEARER = 0.5          # where on the wearer's blade the stop is measured / the contact is placed
@@ -103,6 +104,7 @@ ANCHOR_EXCL = 0.5       # s: ... but not one this close (kept out, so the valida
 POSE_SMOOTH = 0.3       # s, rolling median of the observed hands
 POSE_GAP = 0.15         # s: an observed-hands sample this close in time is used
 BLADE_GAP = 0.03        # m between the blade axes at contact
+STICK_MODE = 'plane'    # vision fusion (fight_stick.py): 'plane' (keep the synthetic tilt) | 'ray' (tip on its pixel ray)
 OPENINGS = {'upper_right': (0.15, 0.05, -0.15), 'upper_left': (-0.15, 0.05, -0.15),   # level frame, head = 0
             'lower_right': (0.18, 0.05, -0.55), 'lower_left': (-0.18, 0.05, -0.55), 'centre': (0.0, 0.10, -0.30)}
 RIPOSTE_TO = {'upper_right': 'upper_left', 'upper_left': 'upper_right', 'lower_right': 'upper_right',
@@ -358,11 +360,14 @@ def interpolate_keys(keys, ts, hh, L):
 class Synth:
     """The callable for fight_keyframes.process_take(synth=...)."""
 
-    def __init__(self, svm, gate=True, hand_scale=None, use_pose=True):
+    def __init__(self, svm, gate=True, hand_scale=None, use_pose=True, vision=True, stick_mode=None):
         self.svm = svm
         self.gate = gate
         self.hand_scale = hand_scale or {}
         self.use_pose = use_pose
+        self.vision = vision
+        self.stick_mode = stick_mode or STICK_MODE
+        self.vision_errs = {}
         self.results = {}
 
     def __call__(self, ctx):
@@ -515,12 +520,24 @@ class Synth:
                                         'spine': wf.cam(k['spine'])} for k in sorted(guard_keys, key=lambda k: k['t'])],
                                       ts, hh, L_o)
 
-        # ---- merge: measured where the opponent's sword was seen
+        # ---- vision: the opponent's hands line and stick (fight_stick.py) correct the synthetic ORIENTATION
         real = ip[opp]
+        vision, dir_src = None, np.array([''] * len(ts), dtype=object)
+        vis = fst.load(take_dir, ctx.get('video'), ctx.get('cal_path')) if self.vision else None
+        if vis is not None:
+            raw_dir = syn['dir'].copy()
+            syn, dir_src, cand, vinfo = fst.fuse(syn, ts, vis, hh, L_o, real['kind'] != 'none', ip[wearer],
+                                                  mode=self.stick_mode, rate=fk.RATE)
+            errs = fst.validate(vis, ts, raw_dir, cand, real, np.isin(real['kind'], ['key', 'interp']))
+            vision = {**vinfo, 'vs_measured': fst.summarize(errs), '_errs': errs}
+
+        # ---- merge: measured where the opponent's sword was seen
         merged = {k: v.copy() for k, v in syn.items()}
+        merged['dir_source'] = dir_src
         use_real = real['kind'] != 'none'
         for k in ('p1', 'p2', 'dir', 'spine', 'kind', 'gap'):
             merged[k][use_real] = real[k][use_real]
+        merged['dir_source'][use_real] = 'tags'
 
         # ---- validation against the measured opponent sword
         val = self.validate(ctx, events, acc, syn, guard_only, idx_of, t0)
@@ -540,10 +557,11 @@ class Synth:
                          if pose is not None else 0.0, 'near_scale': round(float(scale), 3),
                          'actions_anchored_on_pose': sum(e.get('anchor') == 'pose' for e in acc)},
                 'synthetic_fraction': round(float(np.mean([str(k).startswith('synth') for k in merged['kind']])), 3),
-                'measured_fraction': round(float(np.mean(use_real)), 3), 'validation': val}
+                'measured_fraction': round(float(np.mean(use_real)), 3), 'validation': val,
+                'vision': None if vision is None else {k: v for k, v in vision.items() if k != '_errs'}}
         json.dump({'take': os.path.basename(take_dir), 'summary': summ, 'events': events,
                    'params': {k: globals()[k] for k in ('S_WEARER', 'S_OPP', 'WIN', 'DV_MIN', 'STOP_RATIO', 'GUARD_P',
-                                                         'FWD_ATTACK', 'ATTACK_V', 'RIPOSTE_V', 'T_IN', 'THETA_IN', 'OPP_DIST')}
+                                                         'FWD_ATTACK', 'ATTACK_V', 'STICK_MODE', 'RIPOSTE_V', 'T_IN', 'THETA_IN', 'OPP_DIST')}
                    | {'COVERED': COVERED}},
                   open(os.path.join(take_dir, 'synth_events.json'), 'w'), indent=1, default=_json)
         with open(os.path.join(take_dir, 'synth_keyframes.csv'), 'w', newline='') as fh:
@@ -560,6 +578,8 @@ class Synth:
                                           + (f"  riposte {e['wearer_riposte_t'] - e['t']:.2f}s" if e['wearer_riposte_t'] else '')]}
                   for e in acc]
         self.results[os.path.basename(take_dir)] = summ
+        if vision is not None:
+            self.vision_errs[os.path.basename(take_dir)] = vision['_errs']
         return merged, {'summary': summ, 'review': review}
 
     def validate(self, ctx, events, acc, syn, guard_only, idx_of, t0):
@@ -695,19 +715,31 @@ def main():
     ap.add_argument('--no-render', action='store_true')
     ap.add_argument('--no-gate', action='store_true', help='synthesise at every stop (ignore the covered-guard rule)')
     ap.add_argument('--no-pose', action='store_true', help="ignore opponent_pose.csv (the opponent's observed hands)")
+    ap.add_argument('--no-vision', action='store_true', help='no orientation from the hands line / stick (fight_stick.py)')
+    ap.add_argument('--stick-mode', choices=('plane', 'ray'), help=f'vision fusion mode (default {STICK_MODE})')
     ap.add_argument('--calib', help="stereo calibration (default: the dataset's calibration/stereo.json; for the 11-29 takes use calibration/stereo.json - the dataset ships the other camera unit's)")
     a = ap.parse_args()
     fights = os.path.abspath(a.fights)
     ds = os.path.abspath(a.dataset or os.path.join(ROOT, 'data', 'datasets', os.path.basename(fights)))
     scales, pose_rep = hand_scales(fk.take_dirs(fights, a.takes)) if not a.no_pose else ({}, {})
-    syn = Synth(guard_svm(a.guards), gate=not a.no_gate, hand_scale=scales, use_pose=not a.no_pose)
+    syn = Synth(guard_svm(a.guards), gate=not a.no_gate, hand_scale=scales, use_pose=not a.no_pose,
+                vision=not a.no_vision, stick_mode=a.stick_mode)
     fk.run(fights, ds, a.takes, render=not a.no_render, synth=syn, suffix='_synth', summary_keys=('synthetic_fraction',),
            calib=a.calib)
     val = pooled_validation(syn.results)
+    if syn.vision_errs:
+        pooled = {}
+        for errs in syn.vision_errs.values():
+            for k, v in errs.items():
+                pooled.setdefault(k, []).extend(v)
+        val['vision_vs_measured'] = fst.summarize(pooled)
+        val['vision_steps'] = {k: sum((r.get('vision') or {}).get(k, 0) for r in syn.results.values())
+                               for k in ('steps_stick', 'steps_hands_line', 'steps_synthetic',
+                                         'stick_rejected_as_wearer_sword')}
     val['pose_hands'] = pose_rep
     val['per_take'] = {k: {kk: v[kk] for kk in ('stops', 'accepted', 'by_mode', 'by_confidence', 'rejected',
                                                'guards_at_stops', 'opponent_anchor', 'synthetic_fraction',
-                                               'measured_fraction')} for k, v in syn.results.items()}
+                                               'measured_fraction', 'vision')} for k, v in syn.results.items()}
     json.dump(val, open(os.path.join(fights, 'synth_validation.json'), 'w'), indent=1, default=_json)
     print(json.dumps({k: v for k, v in val.items() if k != 'per_take'}, indent=1, default=_json))
 

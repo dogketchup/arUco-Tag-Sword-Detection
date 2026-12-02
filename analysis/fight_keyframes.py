@@ -391,7 +391,7 @@ def process_take(take_dir, render=True, video=None, cal_path=None, synth=None, s
     if synth is not None and opp:
         ctx = {'take_dir': take_dir, 'swords': swords, 'keys': keys, 'med_len': med_len, 'ts': ts, 't0': t0,
                'ip': ip, 'roles': roles, 'wearer': wearer, 'opp': opp, 'bodies': bodies, 'blade': blade,
-               'hits': hits, 'model': model}
+               'hits': hits, 'model': model, 'video': video, 'cal_path': cal_path}
         ip_opp, extra = synth(ctx)
         ip = dict(ip)
         ip[opp] = ip_opp
@@ -451,6 +451,8 @@ def process_take(take_dir, render=True, video=None, cal_path=None, synth=None, s
         cols += [f'{r}_head_x', f'{r}_head_y', f'{r}_head_z', f'{r}_torso_x', f'{r}_torso_y', f'{r}_body_source']
     cols += ['blade_dist_m', 'blade_s_' + names[0], 'blade_s_' + (names[1] if len(names) > 1 else ''), 'contact',
              'hit_striker', 'hit_sword', 'hit_part', 'hit_speed_mps', 'hit_confidence']
+    src_names = names if synth is not None else []                 # fight_synth.py: where the direction came from
+    cols += [f'{n}_dir_source' for n in src_names]
     vel = {n: (np.gradient(ip[n]['p1'], ts, axis=0), np.gradient(ip[n]['p2'], ts, axis=0)) for n in names}
     rows_out = []
     for i in range(nT):
@@ -482,6 +484,8 @@ def process_take(take_dir, render=True, video=None, cal_path=None, synth=None, s
                 '' if np.isnan(blade['s_b'][i]) else round(float(blade['s_b'][i]), 3), int(blade['contact'][i]),
                 h['striker'] if h else '', h['hit_sword'] if h else '', h['part'] if h else '',
                 h['speed_mps'] if h else '', h['confidence'] if h else '']
+        row += [ip[n]['dir_source'][i] if 'dir_source' in ip[n] else ('tags' if ip[n]['kind'][i] != 'none' else '')
+                for n in src_names]
         rows_out.append(row)
     with open(os.path.join(take_dir, f'trajectory{suffix}.csv'), 'w', newline='') as fh:
         w = csv.writer(fh)

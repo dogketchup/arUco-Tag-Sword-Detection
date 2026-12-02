@@ -2877,3 +2877,48 @@ Mid-turn addition (verbatim):
   bench_opencv_vs_yolo.json); chips reordered; caption for the new detector. `make gallery` rebuilt, live API
   serves demos first.
 - New test (knocked held guard = deflection, not an attack); suite 69 passed, 1 skipped. README 6b updated.
+
+## Prompt 132 (2026-12-02)
+
+> orientation of sword looks off, approxiamte a line between opponent's hands, and use that angle to estimat sword tracker, use yolo world(maybe target hockey sticks and sticks)to get bound box estimation, and sam to segment and determine bounding box, fuse that into current estimates
+
+Mid-turn addition (verbatim):
+
+> stop the live tracker so detection runs faster
+
+Mid-turn addition (verbatim):
+
+> status
+
+Mid-turn addition (verbatim, a question):
+
+> are we building an oriented bounding box for analysis?
+
+Answer: not as an explicit output. Detection saves the YOLO-World axis-aligned box plus the SAM mask's fitted line
+(tip, butt, thickness), which are the parameters of an oriented box; the box itself can be derived from them
+without re-running detection.
+
+Mid-turn addition (verbatim):
+
+> yes but only for anonatating
+
+**Summary of what was done (prompt 132 and its additions):**
+- Tools venv for torch models on the big volume (`make tools-venv`: /mnt/shared/shinai-data/tools, Python 3.12,
+  torch 2.15 CPU, Ultralytics 8.4.225, CLIP); YOLO-World v2 with the prompts hockey stick / stick / bamboo sword /
+  sword / baseball bat baked in (data/models/yolow_stick.pt), MobileSAM (data/models/mobile_sam.pt). Root untouched.
+- `analysis/fight_stick_detect.py` (`make fights-stick`): left eye, 10 Hz on pose frames with wrists: YOLO-World box
+  near the opponent's wrists (zoomed second look around the hands), MobileSAM with the body keypoints as negatives
+  and 3 candidate masks (most stick-like, <= 40 px thick), robust line -> opponent_stick.csv + review_stick.jpg.
+  1793 frames: stick in 450 (25 %). Live tracker stopped on request (load 26 -> ~19; 9 -> 1.7 s / frame alone).
+- Oriented box of the stick (from the line + thickness) drawn on review_stick.jpg ONLY (annotation; not in the CSV,
+  not used downstream); `--review-only` redraws the sheets from the CSV without the models.
+- `analysis/fight_stick.py` + fight_synth.py: the hands line (wrists, YOLO pose) and the stick line each give a
+  plane through the camera; the synthetic opponent's direction is rotated into it where the tags did not measure
+  it (hands line first, stick where there is none; stick sign-free: STICK_SIGN off after 3/10 flipped tips; sticks
+  along the wearer's projected blade or touching the bottom edge dropped: 54). trajectory_synth.csv gets
+  `sword_*_dir_source`. Validation vs tag-measured opponent sword: synthetic 29.4 -> hands line 24.5 deg (median, 403
+  steps); stick 2-D line 7.6 vs hands 37.6 deg, but in 3-D 32 vs 24 on 74 steps (~10 detections in crossings,
+  tags shaky there too). Open issue: tilt toward / away from the camera and the action-time hilt position stay
+  rule-built (the review frames still show the synthetic blade off the real one at contacts).
+- Tests: tests/test_fight_stick.py (4); suite 73 passed, 1 skipped. README 6b, gallery caption + review_stick in the
+  gallery; fights-synth re-rendered, gallery rebuilt; live tracker / web server restarted afterwards.

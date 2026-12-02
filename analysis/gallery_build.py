@@ -141,6 +141,18 @@ def fight_method(td, ev, se, po):
                    f"attacks and is parried, and the opponent ripostes (stops short, never scores).")
         out.append('Synthetic hands: the opponent\'s tag-measured hilt nearby in time, else the pose model\'s hands, '
                    'else the take\'s median; between actions the opponent rests only in covering guards.')
+        vi = (se.get('summary') or {}).get('vision') or {}
+        if vi:
+            vm = vi.get('vs_measured', {})
+            num = lambda k: (vm.get(k) or {}).get('median_deg')                       # noqa: E731
+            out.append(f"Synthetic orientation from vision ({vi.get('mode', 'plane')} fusion): the opponent's sword "
+                       f"is turned into the plane of the stick seen by YOLO-World (box near the hands) + MobileSAM "
+                       f"(mask, fitted line, tip = end away from the hands) on {vi.get('steps_stick', 0)} steps, else "
+                       f"into the plane of the line between the opponent's wrists (YOLO pose) on "
+                       f"{vi.get('steps_hands_line', 0)} steps; sticks along the wearer's own blade are dropped "
+                       f"({vi.get('stick_rejected_as_wearer_sword', 0)}). Where tags measured it: synthetic "
+                       f"{num('synthetic')} deg off, hands line {num('hands_line')} deg, stick {num('stick_plane')} deg "
+                       f"(median).")
     return out
 
 
@@ -209,7 +221,8 @@ def fights_section(ffmpeg, force):
                 continue
             main = os.path.join(ROOT, videos[0]['src'])
             images = [{'label': lab, 'src': rel(os.path.join(td, f))} for f, lab in
-                      (('review_synth.jpg', 'synthetic actions on the footage'), ('review_hits.jpg', 'hits on the footage'))
+                      (('review_synth.jpg', 'synthetic actions on the footage'), ('review_hits.jpg', 'hits on the footage'),
+                       ('review_stick.jpg', "the opponent's shinai: YOLO-World box, SAM mask, fitted line"))
                       if os.path.exists(os.path.join(td, f))]
             short = take.split('_')[-1]
             it = video_item(main, f'fight_{short}', f'Sparring take {short[:2]}:{short[2:4]}:{short[4:]}',
