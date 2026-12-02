@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shinai Gallery</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .gwrap { max-width: 1320px; margin: 0 auto; padding: 16px 20px 48px; }
+  .gintro { color: var(--muted); margin: 4px 0 18px; max-width: 80ch; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; }
+  .chips a { text-decoration: none; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
+             color: var(--ink); background: var(--panel); font-size: 13px; }
+  .chips a:hover { border-color: var(--accent); color: var(--accent); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+  .tile .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .tile .n { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .progress { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  .progress ul { list-style: none; margin: 0; padding: 0; }
+  .progress li { padding: 5px 0; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: baseline; }
+  .progress li:last-child { border-bottom: 0; }
+  .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--go); transform: translateY(1px); }
+  .dot.todo { background: transparent; border: 2px solid var(--muted); }
+  .commit time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; font-size: 12px; }
+  section.gsec { margin-top: 34px; }
+  section.gsec > h2 { font-size: 18px; margin: 0 0 4px; }
+  section.gsec > p { color: var(--muted); margin: 0 0 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+          display: flex; flex-direction: column; min-width: 0; }
+  .media { position: relative; aspect-ratio: 16 / 9; background: #000; cursor: pointer; }
+  .media img, .media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+  .media video { opacity: 0; transition: opacity .2s; }
+  .media.playing video { opacity: 1; }
+  .media .badge { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.65); color: #fff;
+                  font-size: 12px; padding: 2px 7px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+  .media .play { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px;
+                 border-radius: 50%; background: rgba(0,0,0,.55); display: grid; place-items: center; transition: opacity .2s; }
+  .media .play::after { content: ""; border-left: 18px solid #fff; border-top: 11px solid transparent;
+                        border-bottom: 11px solid transparent; margin-left: 5px; }
+  .media.playing .play { opacity: 0; }
+  .cbody { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .cbody h3 { margin: 0; font-size: 15px; }
+  .cbody .sub { color: var(--muted); font-size: 13px; margin-top: -4px; }
+  .stats { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; margin: 0; }
+  .stats dt { color: var(--muted); }
+  .stats dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .btns button { font-size: 12px; padding: 3px 10px; }
+  .thumbs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+  .thumbs img { height: 64px; border-radius: 5px; cursor: pointer; border: 1px solid var(--line); flex: none; }
+  .plots { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .plots img { width: 100%; border-radius: 6px; cursor: pointer; border: 1px solid var(--line); background: #fff; }
+  dialog#lb { width: min(1280px, 96vw); max-height: 94vh; padding: 0; border: 0; border-radius: 10px; background: #000; }
+  dialog#lb::backdrop { background: rgba(0,0,0,.8); }
+  #lb video, #lb img { display: block; width: 100%; max-height: 86vh; object-fit: contain; background: #000; }
+  #lb .cap { color: #ddd; font-size: 13px; padding: 8px 12px; display: flex; justify-content: space-between; gap: 10px; }
+  #lb .cap a { color: #fff; }
+  #lb button.x { background: transparent; color: #fff; border: 1px solid #666; padding: 2px 10px; }
+  .legend { margin: -4px 0 14px; padding: 10px 14px; }
+  .legend summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .legend ul, details.how ul { margin: 8px 0 0; padding-left: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; }
+  .legend li { display: flex; gap: 8px; align-items: baseline; }
+  .sw { flex: none; width: 12px; height: 12px; border-radius: 3px; transform: translateY(1px); }
+  details.how { font-size: 13px; border-top: 1px solid var(--line); padding-top: 6px; }
+  details.how summary { cursor: pointer; color: var(--accent); }
+  details.how li { padding-left: 12px; position: relative; color: var(--ink); }
+  details.how li::before { content: "·"; position: absolute; left: 2px; color: var(--muted); }
+  .empty { padding: 30px; text-align: center; color: var(--muted); }
+  @media (max-width: 760px) {
+    .gwrap { padding: 12px 16px 40px; }
+    .progress { grid-template-columns: 1fr; }
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Shinai Tracker</h1>
+  <span class="pill">Gallery</span>
+  <nav><a href="/">← Live tracker</a> &nbsp; <a href="/tutorial">Tutorial →</a></nav>
+</header>
+
+<div class="gwrap">
+  <p class="gintro">Video captures, analysed sparring and tracking demos from the ArUco-tagged shinai project,
+    plus where the pipeline stands. Hover a card to preview it, click to play the full video.</p>
+  <nav class="chips" id="chips"></nav>
+
+  <section class="gsec" id="progress" style="margin-top:0">
+    <h2>Progress</h2>
+    <p id="built"></p>
+    <div class="tiles" id="tiles"></div>
+    <div class="progress">
+      <div class="panel"><h2>Pipeline</h2><ul id="stages"></ul></div>
+      <div class="panel"><h2>Recent work</h2><ul id="commits"></ul></div>
+    </div>
+  </section>
+
+  <div id="sections"></div>
+</div>
+
+<dialog id="lb">
+  <div id="lbmedia"></div>
+  <div class="cap"><span id="lbcap"></span><span><a id="lbopen" target="_blank" rel="noopener">open</a> &nbsp;
+    <button class="x" id="lbx">close</button></span></div>
+</dialog>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const media = p => '/media/' + p.split('/').map(encodeURIComponent).join('/');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const fmtDur = s => s >= 60 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : `${Math.round(s)} s`;
+
+const lb = $('#lb');
+function openLightbox(kind, src, caption) {
+  const box = $('#lbmedia');
+  box.innerHTML = kind === 'video'
+    ? `<video controls autoplay playsinline preload="metadata" src="${media(src)}"></video>`
+    : `<img alt="${esc(caption)}" src="${media(src)}">`;
+  $('#lbcap').textContent = caption;
+  $('#lbopen').href = media(src);
+  lb.showModal();
+}
+function closeLightbox() { const v = $('#lbmedia video'); if (v) v.pause(); $('#lbmedia').innerHTML = ''; lb.close(); }
+$('#lbx').onclick = closeLightbox;
+lb.addEventListener('click', e => { if (e.target === lb) closeLightbox(); });
+lb.addEventListener('close', () => { $('#lbmedia').innerHTML = ''; });
+
+function mediaBlock(it) {
+  const el = document.createElement('div');
+  el.className = 'media';
+  el.innerHTML = `${it.poster ? `<img loading="lazy" alt="" src="${media(it.poster)}">` : ''}
+    ${it.preview ? `<video muted loop playsinline preload="none" data-src="${media(it.preview)}"></video>` : ''}
+    <div class="play"></div>${it.duration_s ? `<span class="badge">${fmtDur(it.duration_s)}</span>` : ''}`;
+  const v = $('video', el);
+  const start = () => { if (!v) return; if (!v.src) v.src = v.dataset.src; v.play().then(() => el.classList.add('playing')).catch(() => {}); };
+  const stop = () => { if (!v) return; v.pause(); el.classList.remove('playing'); };
+  el.addEventListener('mouseenter', start);
+  el.addEventListener('mouseleave', stop);
+  el.addEventListener('click', () => { stop(); openLightbox('video', el.dataset.src || it.src, it.title); });
+  el.dataset.src = it.src;
+  return el;
+}
+
+function card(it) {
+  const c = document.createElement('article');
+  c.className = 'card';
+  if (it.type === 'video') c.appendChild(mediaBlock(it));
+  const body = document.createElement('div');
+  body.className = 'cbody';
+  body.innerHTML = `<h3>${esc(it.title)}</h3>${it.subtitle ? `<div class="sub">${esc(it.subtitle)}</div>` : ''}`;
+  if (it.type === 'images') {
+    const g = document.createElement('div');
+    g.className = 'plots';
+    for (const im of it.images) {
+      const i = document.createElement('img');
+      i.loading = 'lazy'; i.alt = im.label; i.src = media(im.src);
+      i.onclick = () => openLightbox('image', im.src, `${it.title}: ${im.label}`);
+      g.appendChild(i);
+    }
+    body.appendChild(g);
+  }
+  const st = Object.entries(it.stats || {});
+  if (st.length) {
+    const dl = document.createElement('dl');
+    dl.className = 'stats';
+    dl.innerHTML = st.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+    body.appendChild(dl);
+  }
+  const btns = document.createElement('div');
+  btns.className = 'btns';
+  for (const v of it.videos || []) {
+    const b = document.createElement('button');
+    b.textContent = `▶ ${v.label}`;
+    b.onclick = () => openLightbox('video', v.src, `${it.title}: ${v.label}`);
+    btns.appendChild(b);
+  }
+  if (!it.videos && it.type === 'video') {
+    const b = document.createElement('button');
+    b.textContent = `▶ play${it.mb ? ` (${it.mb} MB)` : ''}`;
+    b.onclick = () => openLightbox('video', it.src, it.title);
+    btns.appendChild(b);
+  }
+  if (btns.children.length) body.appendChild(btns);
+  if (it.type === 'video' && (it.images || []).length) {
+    const th = document.createElement('div');
+    th.className = 'thumbs';
+    for (const im of it.images) {
+      const i = document.createElement('img');
+      i.loading = 'lazy'; i.alt = im.label; i.title = im.label; i.src = media(im.src);
+      i.onclick = () => openLightbox('image', im.src, `${it.title}: ${im.label}`);
+      th.appendChild(i);
+    }
+    body.appendChild(th);
+  }
+  if ((it.method || []).length) {
+    const d = document.createElement('details');
+    d.className = 'how';
+    d.innerHTML = `<summary>How this was made</summary><ul>${it.method.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+    body.appendChild(d);
+  }
+  c.appendChild(body);
+  return c;
+}
+
+async function main() {
+  let m;
+  try { m = await (await fetch('/api/gallery')).json(); } catch (e) { m = {empty: true, hint: String(e)}; }
+  if (m.empty) {
+    $('#sections').innerHTML = `<div class="panel empty">Nothing built yet: run <code>${esc(m.hint)}</code>.</div>`;
+    $('#progress').hidden = true;
+    return;
+  }
+  const p = m.progress || {};
+  $('#built').textContent = `Built ${m.built}.`;
+  $('#tiles').innerHTML = (p.tiles || []).map(t =>
+    `<div class="tile"><div class="l">${esc(t.label)}</div><div class="v">${esc(t.value)}</div><div class="n">${esc(t.note)}</div></div>`).join('');
+  $('#stages').innerHTML = (p.stages || []).map(s =>
+    `<li><span class="dot ${s.done ? '' : 'todo'}"></span><span>${esc(s.name)}${s.done ? '' : ' <small style="color:var(--muted)">(next)</small>'}</span></li>`).join('');
+  $('#commits').innerHTML = (p.commits || []).map(c =>
+    `<li class="commit"><time>${esc(c.date)}</time><span>${esc(c.subject)}</span></li>`).join('');
+  const chips = [`<a href="#progress">Progress</a>`];
+  for (const s of m.sections) {
+    if (!s.items.length) continue;
+    chips.push(`<a href="#${esc(s.id)}">${esc(s.title)} <small>${s.items.length}</small></a>`);
+    const sec = document.createElement('section');
+    sec.className = 'gsec'; sec.id = s.id;
+    sec.innerHTML = `<h2>${esc(s.title)}</h2><p>${esc(s.blurb || '')}</p>` + ((s.legend || []).length ?
+      `<details class="panel legend" open><summary>What the colours and markers mean</summary><ul>${s.legend.map(l =>
+        `<li>${l.color ? `<span class="sw" style="background:${esc(l.color)}"></span>` : '<span class="sw" style="background:var(--line)"></span>'}<span>${esc(l.text)}</span></li>`).join('')}</ul></details>` : '');
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    s.items.forEach(it => grid.appendChild(card(it)));
+    sec.appendChild(grid);
+    $('#sections').appendChild(sec);
+  }
+  $('#chips').innerHTML = chips.join('');
+  // touch screens have no hover: play previews of the cards in view
+  if (matchMedia('(hover: none)').matches && 'IntersectionObserver' in window) {
+    const io = new IntersectionObserver(es => es.forEach(e => e.target.dispatchEvent(new Event(e.isIntersecting ? 'mouseenter' : 'mouseleave'))),
+                                        {threshold: 0.6});
+    document.querySelectorAll('.media').forEach(el => io.observe(el));
+  }
+}
+main();
+</script>
+</body>
+</html>

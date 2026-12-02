@@ -27,7 +27,42 @@ from .calib import CalibrationSession
 from ..recording import CsvRecorder, JudgeSession
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
-TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}
+TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+         '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+GALLERY_MANIFEST = os.path.join(ROOT, 'data', 'gallery', 'manifest.json')
+
+
+class Gallery:
+    """data/gallery/manifest.json (analysis/gallery_build.py, `make gallery`), re-read when it changes. Only the
+    files the manifest lists are served under /media/ - nothing else in the repo."""
+
+    def __init__(self, path=GALLERY_MANIFEST):
+        self.path = path
+        self._mtime = None
+        self.manifest = None
+        self.media = set()
+
+    def load(self):
+        try:
+            mt = os.path.getmtime(self.path)
+        except OSError:
+            self.manifest, self.media, self._mtime = None, set(), None
+            return None
+        if mt != self._mtime:
+            with open(self.path) as fh:
+                m = json.load(fh)
+            self.manifest, self.media, self._mtime = m, set(m.get('media', [])), mt
+        return self.manifest
+
+    def file(self, rel):
+        """Repo-relative media path -> absolute path, or None if it is not in the manifest."""
+        self.load()
+        rel = os.path.normpath(rel).replace(os.sep, '/')
+        if rel not in self.media or rel.startswith('..'):
+            return None
+        p = os.path.join(ROOT, rel)
+        return p if os.path.isfile(p) else None
 
 
 class WebApp:
@@ -48,6 +83,7 @@ class WebApp:
         self._frame_cv = threading.Condition()
         self._viewers = 0                           # open /video.mjpg streams
         self.calib = CalibrationSession(self)
+        self.gallery = Gallery()
         self._msgs = []
         self._pose_cv = threading.Condition()
         self._pose_seq = 0
@@ -169,12 +205,69 @@ class WebApp:
                 with open(p, 'rb') as fh:
                     self._send(200, fh.read(), TYPES.get(os.path.splitext(p)[1], 'application/octet-stream'))
 
+            def _file(self, p):
+                """A media file with HTTP range support (browsers seek videos with Range requests)."""
+                size = os.path.getsize(p)
+                ctype = TYPES.get(os.path.splitext(p)[1].lower(), 'application/octet-stream')
+                start, end, code = 0, size - 1, 200
+                rng = self.headers.get('Range', '')
+                if rng.startswith('bytes='):
+                    a, _, b = rng[6:].split(',')[0].partition('-')
+                    try:
+                        if a:
+                            start, end = int(a), (int(b) if b else size - 1)
+                        elif b:
+                            start, end = max(0, size - int(b)), size - 1
+                    except ValueError:
+                        start, end = 0, size - 1
+                    end = min(end, size - 1)
+                    if start > end or start >= size:
+                        self.send_response(416)
+                        self.send_header('Content-Range', f'bytes */{size}')
+                        self.send_header('Content-Length', '0')
+                        self.end_headers()
+                        return
+                    code = 206
+                self.send_response(code)
+                self.send_header('Content-Type', ctype)
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_header('Content-Length', str(end - start + 1))
+                self.send_header('Cache-Control', 'max-age=300')
+                if code == 206:
+                    self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+                self.end_headers()
+                try:
+                    with open(p, 'rb') as fh:
+                        fh.seek(start)
+                        left = end - start + 1
+                        while left > 0:
+                            chunk = fh.read(min(1 << 16, left))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            left -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
             def do_GET(self):
                 path = self.path.split('?')[0]
                 if path in ('/', '/index.html'):
                     return self._static('index.html')
                 if path in ('/tutorial', '/tutorial/'):
                     return self._static('tutorial.html')
+                if path in ('/gallery', '/gallery/'):
+                    return self._static('gallery.html')
+                if path == '/api/gallery':
+                    m = app.gallery.load()
+                    if m is None:
+                        return self._send(200, {'empty': True, 'hint': 'make gallery (analysis/gallery_build.py)'})
+                    return self._send(200, {k: v for k, v in m.items() if k != 'media'})
+                if path.startswith('/media/'):
+                    from urllib.parse import unquote
+                    f = app.gallery.file(unquote(path[len('/media/'):]))
+                    if f is None:
+                        return self._send(404, {'error': 'not found'})
+                    return self._file(f)
                 if path.startswith('/static/'):
                     name = os.path.normpath(path[len('/static/'):])
                     if name.startswith('..'):

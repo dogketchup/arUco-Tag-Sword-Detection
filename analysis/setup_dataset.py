@@ -15,7 +15,7 @@
    exists it is up to date and nothing is downloaded.
 1. A URL is downloaded to data/datasets/_downloads/; for a split dataset (<name>.zip.001, .002, ... made by
    --split-mb) every part and <name>.zip.sha256 are fetched, until a part is missing.
-2. Parts are joined by concatenation and checked against <name>.zip.sha256, then unpacked into
+2. Parts are read in place as one archive (no joined copy) and checked against <name>.zip.sha256, then unpacked into
    data/datasets/<name>/.
 3. Every file is checked against manifest.json (size + sha256).
 4. Each capture's labels*.json gets session_dir = its unpacked recording/ folder, so
@@ -23,6 +23,8 @@
 Prints the training command at the end.
 """
 import argparse
+import bisect
+import io
 import glob
 import hashlib
 import json
@@ -33,6 +35,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEST = os.path.join(ROOT, 'data', 'datasets')
@@ -149,6 +152,56 @@ def fetch_git(spec, dest, force, url=None):
     subprocess.run(['git', '-C', work, 'gc', '-q', '--prune=now'], check=False)
 
 
+class MultiPart(io.RawIOBase):
+    """Split archive parts (<name>.zip.001, .002, ...) read as one seekable file."""
+
+    def __init__(self, paths):
+        self.paths = list(paths)
+        self.fhs = [open(q, 'rb') for q in paths]
+        self.sizes = [os.path.getsize(q) for q in paths]
+        self.starts = [sum(self.sizes[:i]) for i in range(len(paths))]
+        self.size, self.pos = sum(self.sizes), 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, off, whence=0):
+        self.pos = [off, self.pos + off, self.size + off][whence]
+        return self.pos
+
+    def readinto(self, buf):
+        n = 0
+        while n < len(buf) and self.pos < self.size:
+            i = bisect.bisect_right(self.starts, self.pos) - 1
+            fh = self.fhs[i]
+            fh.seek(self.pos - self.starts[i])
+            k = fh.readinto(memoryview(buf)[n:n + min(len(buf) - n, self.sizes[i] - (self.pos - self.starts[i]))])
+            if not k:
+                break
+            n += k
+            self.pos += k
+        return n
+
+    def drop_before(self, offset):
+        """Delete the part files that end before `offset` (the archive is read in order from here on)."""
+        for i, q in enumerate(self.paths):
+            if self.starts[i] + self.sizes[i] <= offset and os.path.exists(q) and i < len(self.paths) - 1:
+                self.fhs[i].close()                      # an open file keeps its disk space until closed
+                os.remove(q)
+
+    def close(self):
+        for fh in self.fhs:
+            if not fh.closed:
+                fh.close()
+        super().close()
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, 'rb') as fh:
@@ -166,6 +219,8 @@ def main():
     ap.add_argument('--dest', default=DEST)
     ap.add_argument('--remote', help='DATASET=git: git URL to fetch from (default: the origin remote)')
     ap.add_argument('--no-verify', action='store_true', help='skip the sha256 check (faster)')
+    ap.add_argument('--delete-parts', action='store_true',
+                    help='delete each split part once unpacked (automatic when the disk is too full for both)')
     ap.add_argument('--force', action='store_true', help='replace an existing unpacked dataset of the same name')
     a = ap.parse_args()
     for tool in ('zip', 'unzip'):
@@ -193,26 +248,36 @@ def main():
         shutil.rmtree(out)
     os.makedirs(a.dest, exist_ok=True)
     src = zp
-    joined = None
     if not os.path.exists(zp):
-        print(f'joining {len(parts)} parts ...', flush=True)
-        joined = os.path.join(a.dest, f'_{name}_joined.zip')
-        with open(joined, 'wb') as out_fh:
+        # the parts are read in place as one seekable archive (no joined copy: half the disk space)
+        sums = zp + '.sha256'
+        if os.path.exists(sums) and not a.no_verify:
+            print(f'checking {len(parts)} parts ...', flush=True)
+            h = hashlib.sha256()
             for q in parts:
                 with open(q, 'rb') as fh:
-                    shutil.copyfileobj(fh, out_fh, 1 << 20)
-        sums = zp + '.sha256'
-        if os.path.exists(sums):
-            want = open(sums).read().split()[0]
-            if sha256(joined) != want:
-                os.remove(joined)
-                sys.exit(f'joined archive does not match {os.path.basename(sums)}: a part is missing or corrupt')
-            print('joined archive checksum OK')
-        src = joined
+                    for b in iter(lambda: fh.read(1 << 20), b''):
+                        h.update(b)
+            if h.hexdigest() != open(sums).read().split()[0]:
+                sys.exit(f'the parts do not match {os.path.basename(sums)}: a part is missing or corrupt')
+            print('archive checksum OK')
+        src = MultiPart(parts)
     print(f'unpacking into {os.path.relpath(out, ROOT)} ...', flush=True)
-    subprocess.run(['unzip', '-q', src, '-d', a.dest], check=True)
-    if joined:
-        os.remove(joined)
+    if isinstance(src, MultiPart):
+        consume = a.delete_parts or shutil.disk_usage(a.dest).free < src.size + (200 << 20)
+        if consume:
+            print('  low disk space: each part is deleted once it has been unpacked', flush=True)
+        with src, zipfile.ZipFile(src) as zf:
+            for info in sorted(zf.infolist(), key=lambda i: i.header_offset):   # archive order
+                zf.extract(info, a.dest)
+                if consume:
+                    src.drop_before(info.header_offset)
+        if consume:
+            for q in parts:
+                if os.path.exists(q):
+                    os.remove(q)
+    else:
+        subprocess.run(['unzip', '-q', src, '-d', a.dest], check=True)
     if not os.path.isdir(out):
         sys.exit(f'{src} did not contain a top folder {name}/')
     man = json.load(open(os.path.join(out, 'manifest.json')))

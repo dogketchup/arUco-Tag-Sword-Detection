@@ -2558,3 +2558,196 @@ separately and overlap the ones above.*
 
 ### Summary of what was done
 - origin/main (398b21a, PR #1 merge) was an ancestor of shinai-pipeline: fast-forwarded main to shinai-pipeline (16 commits: hw-accel/refine, web camera/accel/calibration, sim demo, tunnel targets, send-data) and pushed main.
+
+## Prompt 123 — 2026-12-01
+> download data from here https://drive.google.com/drive/folders/1pDtu5Kbmbdr7KM6uYzYCv52mY8XQRPFr
+
+### Mid-turn addition
+> once tahts done find the stero video of two people fighting and create a anaimation key frame type csv for when the sword can be seen, hopefully trajectory maps can be taken form that and motion will can be linearly interapated. add the trajectory of interaction to a csv dataset so an imitation policy of two swords can be made , more importantly I want to have a a mujoco rendering from the keyframes and interpolation of two sword fights, attempt to label who won and lost as where if sword 2 gets hit then they lost as in the person bot the sword
+
+### Summary of what was done
+- Downloaded with gdown (uvx) only the split datasets: `shinai_guards_20261129` (13 parts, sha OK, 71 files verified) and
+  `shinai_takes_20261129` (the Drive `dataset/` copy has only 5 of 13 parts; the full set is in `.send/`; per-part sha OK, 24 files verified).
+- Disk was ~2 GB free: `analysis/setup_dataset.py` now reads split parts in place as one seekable archive (`MultiPart`, no joined
+  copy) and, when space is short (or `--delete-parts`), extracts in archive order deleting each part once read. Downloaded parts removed.
+- Fight takes = 132904, 133104, 133136, 133155, 133231, 133809 (camera worn by one fencer; 132832 is a set-up clip). sword_1 = wearer, sword_2 = opponent.
+- New `analysis/fight_track.py` (native tracker set-up, dataset calibration -> data/fights/<ds>/<take>/poses.csv) and
+  `analysis/fight_keyframes.py` (keyframes.csv: seen frames thinned by RDP 1.5 cm, segments at 0.1 s gaps; trajectory.csv at 60 Hz:
+  lerp hilt + slerp direction, bridges <= 0.35 s; bodies; blade contact; hits = blade entering the other's head/torso at > 1 m/s
+  without a parry in 0.2 s, hit person loses, confidence high/low by body source; events.json, review_hits.jpg, mujoco.mp4 =
+  footage with interpolated swords | MuJoCo; dataset-level fight_dataset.csv, keyframes_all.csv, summary.json). `make fights`.
+- Fixes found on the way: 1600x600 takes need `Calibration.scaled(0.5)` for drawing; hits only on entry (a parried blade staying in the zone was counted).
+- Tests: tests/test_fight_keyframes.py (6); suite 57 passed, 1 skipped.
+- Limit: at 800x600 per eye the opponent's tags are ~10 px: sword_2 visible 0-11 % of the time; opponent body is estimated from their hands.
+  Review of 133104: the high-confidence hit (sword_2 thrust onto the wearer) is plausible; the two low-confidence ones are a bind / not hits.
+- Final (all 6 takes): fight_dataset.csv 13165 rows (60 Hz), keyframes sword_1 6408 / sword_2 428; mujoco.mp4 per take (49 MB total in data/fights).
+  Confident-hit labels: 132904 sword_1 2-0, 133104 sword_2 1-0, 133809 sword_1 1-0, others none.
+  Review of 132904's sheet: the two "high" hits on the opponent look like the wearer's blade passing IN FRONT of the opponent (no depth
+  for the opponent's body), so hits ON THE OPPONENT are candidates only; hits on the wearer (known body) are the trustworthy kind.
+
+## Prompt 124 (2026-12-02)
+
+> give summary of what was discovered during the keyframe analysis, is a sword fight keypose capture possible, how much coverage if both swords
+
+**Summary of what was done:** Measured coverage from `data/fights/shinai_takes_20261129/*/trajectory.csv` (219 s, 6 takes, 60 Hz).
+Sword 1 (wearer): 31% keyframed, +6% interpolated, +6% bridged, 57% missing. Sword 2 (opponent): 2.3% keyed, 0.9% interp,
+0.6% bridged, 96% missing. Both swords usable at the same time: 2.9% of the time (~6 s total); best take 133136 at 6.4%,
+133231 at 0%. Longest continuous sword-2 run: 2.1 s. Conclusion: one-sword keypose capture works; two-sword capture is
+not possible with this data (opponent tags ~10 px at 800x600 per eye); needs full-res recording, larger tags or an
+external/second camera. No code changed.
+
+## Prompt 125 (2026-12-02)
+
+> can synthetic opponent data be made where when the wearer's sword stops it implies a strike came from that direction
+
+**Summary of what was done:** Feasibility check only (no code changed). Detected abrupt stops of the wearer's tip
+(>1.5 m/s dropping below 40% within 0.12 s, key/interp only) in the 6 takes: 195 stops in 219 s. Sword 2 was visible
+at 17 of them; 12 of those 17 (71%) had the blades within 10 cm. Of 13 measured blade-contact events, 7 (54%) coincide
+with a stop. Answer: yes, as a clearly flagged synthetic layer (contact point on the wearer's blade + deceleration
+direction -> an opponent blade crossing there, hilt anchored at the opponent's hands/default stance, min-jerk swing in
+and out), validated against the 12 real cases; caveats: voluntary stops/tracking artifacts, block vs. strike ambiguity,
+policy learns the heuristic. Offered to build it.
+
+## Prompt 126 (2026-12-02)
+
+> yes build it
+
+Mid-turn additions (verbatim):
+
+> these are all two tempo actions by the way
+
+> and have oponent follow rules where its synthetic data only works in covered guards
+
+> would adding yolo pose detection help solve pose opponents pose (not for real life capture just for constructing synth data) where hand s can assume hikt
+
+**Summary of what was done:**
+- New `analysis/fight_synth.py` (pass 3, `make fights-synth`): synthetic opponent sword from the wearer's stops.
+  Stops = windowed (0.1 s) velocity fits at full frame rate, >1.5 m/s then <40 %. Gate ("covered guards"): the
+  wearer's pose 0.03-0.25 s after the stop is classified by the Messer guard SVM (trained from
+  `shinai_guards_20261129` labels_retracked.csv with calibrated probabilities, cached in
+  `data/fights/guard_svm_proba.joblib`); only Ochs R/L (upper R/L opening), Pflug R/L (lower R/L) and Langort
+  (centre) with p>=0.5 make an action; Vom Tag / Alber (open guards) and measured wearer hits do not. Two-tempo
+  modes: wearer's blade moving forward into the stop = wearer attacked, opponent parried + riposted (stops 10 cm
+  short, never a hit); otherwise opponent attacked the covered opening, wearer parried (wearer's riposte in the
+  measured data -> confidence). Opponent idles only in covered guards (sim.GUARD_POSE in its own fencer frame),
+  anchored at its measured hilt nearest in time (excluding +-0.5 s of the action), else take median, else 1.3 m.
+  Measured opponent poses override synthetic ones.
+- `analysis/fight_keyframes.py` refactor (outputs verified byte-identical): `seen_mask`, `compute_blade`,
+  `process_take(synth=, suffix=)`, `run()`, generic `review()` sheet, synthetic poses drawn magenta.
+- Tried and rejected: levelling the camera with the wearer's dominant rest pose as Langort (the wearer mostly rests
+  in a raised guard: it tilted the frame 54 deg and yawed it 43 deg); uses the camera upright frame instead.
+- Results (6 takes): 170 stops, 54 actions (46 opp_attack, 8 wearer_attack); rejected mostly Vom Tag (102 stops
+  end in Vom Tag). Validation at the 4 actions where sword_2 was measured: blades within 10 cm 4/4; synthetic hilt
+  0.17 m off vs 0.45 m for the idle-guard baseline, blade angle 58 vs 74 deg. Recall: 5/13 measured contacts had a
+  stop, 2/13 became actions. Outputs: per take synth_events.json, synth_keyframes.csv, trajectory_synth.csv,
+  events_synth.json, mujoco_synth.mp4, review_synth.jpg; fight_dataset_synth.csv (13165 rows),
+  summary_synth.json, synth_validation.json.
+- New tests `tests/test_fight_synth.py` (5); full suite 62 passed, 1 skipped. README section + Makefile target.
+- YOLO pose question answered (not built): the opponent is a large, fully visible person in every frame, so
+  pose keypoints (wrists ~ hilt, wrist-to-wrist ~ handle axis, shoulders/head = body) would replace the weakest
+  assumptions (anchor, body, blade line); needs a model run offline (disk: ~650 MB free, so ONNX via OpenCV DNN
+  rather than torch).
+
+## Prompt 127 (2026-12-02)
+
+> build the yolo pose step
+
+Mid-turn additions (verbatim):
+
+> what about switching to media pose with segmentation on
+
+> use rclone to sync export video with the gdrive link i had, build a bash script so i can refrence later
+
+> rclone installed
+> 42 inch shinai ebay 15$ blades
+> add a /gallery endpoint and landing page link to show off the video captures an progress include analyzed priviews for other good looking demo videos in the dataset
+
+> add to fstab shared volume on the ssd so data can bedownloaded normally
+
+> scripts/mount_shared.sh
+> NAME FSTYPE FSVER LABEL  UUID                                 FSAVAIL FSUSE% MOUNTPOINTS
+> sda4 ntfs         shared 554FEF8F4CAADA87
+> not in /etc/fstab (sudo /home/onearm/code/arUco-Tag-Sword-Detection/scripts/mount_shared.sh fstab)
+> /mnt/shared not mounted
+
+> ran with root same output
+
+**Summary of what was done:**
+- YOLO pose: `analysis/fight_pose.py` (+ `make fights-pose`): YOLOv8n-pose ONNX (13.5 MB, Hugging Face mirror
+  Xenova/yolov8n-pose, sha256 04f6d241..., AGPL weights, in gitignored data/models/) run with OpenCV DNN (no torch)
+  on both eyes at 20 Hz, ~110 ms/inference. Opponent = largest person with a visible head. Stereo turned out
+  unusable: the takes' calibration does not rectify the 1600x600 mode (background ORB matches: -6 px rows,
+  negative disparities), so depth = nearer of shoulder-width / torso-length cues; elbows/wrists on their rays at
+  bone lengths (near side). Pose found the opponent in 83-96 % of frames per take. Validation vs the tag-measured
+  opponent hilt (165 frames): hands 0.73 m off raw (range too far: hands lead the body by 0.6-0.9 m in close
+  exchanges), 0.34 m with a leave-one-take-out range scale (~0.62), applied only to synthetic contacts.
+- `fight_keyframes.py`: opponent body from the pose (`pose_body`, body_source 'pose', ~75-80 % of steps); hits on a
+  pose-placed body count as high confidence. Effect: 132904 went from 9 wearer "hits" to 1 (low) - the earlier
+  ones were the blade passing in front of a person ~2 m away; take results now: 133104 sword_2 1-0, others no
+  confident hits.
+- `fight_synth.py`: observed hands hold the synthetic sword in idle guards; contact anchor priority = tag hilt
+  nearby in time > pose hands (scaled) > take median > default (pose-first was worse at the 4 validated contacts:
+  0.37 m vs 0.17 m). 56 actions, 40 anchored on the pose; validated hilt error 0.17 m (baseline 0.71 m).
+- MediaPipe question: answered in the reply (not switched).
+- `scripts/gdrive_sync.sh` (install / setup / push / check / sync / ls; copy-only by default, scoped to the
+  Drive folder via root_folder_id, exports/<dataset>/...), `make gdrive-push`. Installed rclone v1.76.0 to
+  ~/.local/bin (sha256 verified against the official SHA256SUMS). Remote not configured yet (needs the user's
+  browser sign-in: `scripts/gdrive_sync.sh setup`).
+- Gallery: `analysis/gallery_build.py` (`make gallery`) -> data/gallery/manifest.json + 5 s previews/posters;
+  `shinai/web/server.py` routes /gallery, /api/gallery, /media/<path> (manifest-listed files only, HTTP range);
+  `static/gallery.html`; landing page link. Downloaded the Drive demo videos (preview_20261128 x6, roi_demo x3,
+  full_demo, 117 MB) into data/gallery/demos/.
+- fstab: `scripts/mount_shared.sh` (fstab / move-data / status) for the 204 GB NTFS "shared" partition sda4
+  (UUID 554FEF8F4CAADA87) -> /mnt/shared (ntfs3, uid 1000, nofail). Not applied yet: the user ran it without the
+  `fstab` argument (status only); the script now says so when run as root without one.
+- Shinai: 42-inch (1.067 m) eBay shinai noted; sword_1's model length (880 mm base-tip) implies ~1.17 m overall.
+- Tests: tests/test_fight_pose.py (4), tests/test_gallery.py (2).
+
+## Prompt 128 (2026-12-02)
+
+> sudo scripts/mount_shared.sh fstab ran, move the data
+
+Follow-ups (verbatim): the terminal output of `sudo scripts/mount_shared.sh fstab` (ntfs3 entry added, then
+"mount: /mnt/shared: mount() failed: No such file or directory."), then the output of the re-run (ntfs-3g entry
+replaced, mounted: /dev/sda4 205G, 177G used, 28G free), and:
+
+> does gallery mode also have captions explaining what filters were used and how the annotations were done?
+
+**Summary of what was done:**
+- The first `fstab` run had not happened (sudo cannot prompt through the `!` prefix); in a terminal it added the
+  ntfs3 entry but the kernel ntfs3 driver refused the volume (ENOENT, nothing in the kernel log). Switched
+  `scripts/mount_shared.sh` to ntfs-3g (FUSE, windows_names), re-running `fstab` replaces an older entry for the
+  UUID (with a backup); mounted OK. The volume has 28 GB free (it is the Windows data partition: shinai data goes
+  to /mnt/shared/shinai-data only). `move-data [dir ...]` added; moved data/gallery (117 MB) and data/models
+  (model sha256 re-checked) now; data/datasets + data/fights wait for the running re-render.
+- Gallery captions: previously only one-line subtitles. Added per section a colour / marker legend (sparring:
+  sword colours, synthetic magenta, bridged gaps, keyframe dots, hit frame, bodies; demos: the "What you are
+  looking at" list from the Drive README) and per card a "How this was made" panel: the tracker filters actually
+  used (from track.json flags), keyframe / interpolation / hit parameters (events.json), the pose model, the
+  synthetic-opponent rules (synth_events.json params); demo, capture and analysed-clip methods.
+
+## Prompt 129 (2026-12-02)
+
+> also see if theres new svm data from upstream by a diffrent teammate
+
+Mid-turn addition (verbatim):
+
+> search for more space on drive that can be mounted
+
+**Summary of what was done:**
+- Upstream: `git fetch` brought origin/shinai-pipeline 753cded (9d4eb4d: stereo calibration fixed from footage for
+  the 11-29+ camera = v2 unit, `calibration/selfcal_stereo.py`, `stereo_v2_selfcal_20261130.json`, tracker warns when
+  the eyes disagree with the calibration). No new SVM data: the only dataset ref, refs/datasets/shinai_guards_20261129
+  (2026-11-30), is identical to the Drive copy already in use (its .sha256 blob 805cbd8f = git hash of the local
+  one). Fetching the dataset refs filled the root disk to 100 % (50 MB tmp object): stopped, temp objects removed.
+- Disk: moved data/datasets (2.3 GB) and data/fights to /mnt/shared/shinai-data (symlinks); root now ~2.5 GB free.
+  More space: one disk only (sda, fully partitioned, no unallocated space); sda3 = 15 GB ext4 not mounted (contents
+  unknown, needs root to inspect); sda2 = 4 GB swap partition not enabled (no swap active); sda4 (shared) 26 GB free.
+- Gallery built (6 sparring, 10 demos, 2 captures, 5 analysed clips; 36 previews/posters, 2.6 MB), web server
+  restarted with the same command line (PID changed); /gallery, /api/gallery, /media (range 206, unlisted 404,
+  traversal 404), landing link and all 49 posters / previews / first images verified; layout checked in headless
+  Firefox (with embedded data).
+
+## Prompt 130 (2026-12-02)
+
+> commit, merge the calibration fix and rerun fights

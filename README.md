@@ -237,7 +237,9 @@ make setup-dataset DATASET=~/Downloads/shinai_guards_20261129.zip           # th
    takes the newest published one with a `<name>.zip` or `<name>.zip.001` attached (set `GITHUB_TOKEN` for a
    private repo or the API rate limit); if `data/datasets/<name>/` already exists it stops: up to date;
 1. downloads every piece (`.001`, `.002`, ... until one is missing) and the `.sha256` file, when given a URL;
-2. joins the pieces and checks them against the `.sha256`; a missing or damaged piece stops it;
+2. checks the pieces against the `.sha256` and reads them in place as one archive (no joined copy, so it needs
+   only the dataset's size free; when even that is short, each piece is deleted once unpacked:
+   `--delete-parts` forces it); a missing or damaged piece stops it;
 3. unzips into **`data/datasets/<name>/`** (`DATASET_DEST=other/folder` to change; it refuses to overwrite an
    existing copy - delete it or run `python analysis/setup_dataset.py <zip> --force`);
 4. checks every file against the dataset's manifest (size + sha256);
@@ -286,7 +288,88 @@ first-person, test facing-camera, and back).
 | `python analysis/sword_analysis.py <clip> --calib ...` | single-camera (e.g. phone) footage: cuts, guards, slow-motion MuJoCo |
 | `make measure-sword SWORD=... VIDEO=...` | base-to-tip transform of a sword (`WRITE=1` saves it) |
 | `make calibrate` / `make calibrate-fpv` | stereo calibration / self-calibrate a mono camera from the base cube |
+| `make fights` | the sparring takes of `shinai_takes_*` → keyframes, interpolated trajectories, an interaction dataset for imitation learning, hit / win-loss labels and MuJoCo videos (section 6b) |
 | web UI → **Calibration** tab | the same automatic stereo calibration as `make calibrate`, run on the tracker's own camera (`make webserver` / `make up`): coverage grid + live view, Finish / Cancel, solve, install if sane, and hot-reload into the running tracker |
+
+### 6b. Sparring: keyframes, trajectories, win/loss, MuJoCo
+
+The raw takes in `shinai_takes_20261129` (132904, 133104, 133136, 133155, 133231, 133809) are two people
+sparring, filmed by a stereo camera worn by one of them (1600x600 side by side, ~119 fps). `make fights`:
+
+1. `analysis/fight_track.py` runs every take through the native tracker (`make up` filters, the dataset's
+   calibration) -> `data/fights/<dataset>/<take>/poses.csv`;
+2. `analysis/fight_keyframes.py` builds, per take:
+   - `keyframes.csv` - animation keys only where the sword is actually seen (a decoded cube, valid pose,
+     plausible length), thinned so linear interpolation between keys stays within 1.5 cm; segments break at
+     gaps > 0.1 s;
+   - `trajectory.csv` - both swords at 60 Hz: hilt linearly interpolated, blade direction slerped, gaps up to
+     0.35 s bridged (flagged `bridge`), longer gaps left empty; velocities, both bodies, blade-blade distance /
+     contact, tip-to-body distances, hits, exchange + outcome, and action columns (each sword's displacement to
+     the next step) for behaviour cloning;
+   - `events.json` - hits, exchanges, score and winner; `review_hits.jpg` - every hit on the footage;
+   - `mujoco.mp4` - the footage with the interpolated swords drawn on it | MuJoCo with both swords, both
+     fencers, hit flashes and the score;
+3. and for the whole set `fight_dataset.csv` (every take's trajectory rows), `keyframes_all.csv`, `summary.json`.
+
+**Who won:** the fencer who is HIT loses (sword_2's fencer hit -> sword_2 lost). A hit = the outer part of a
+blade reaching the other person's head or torso at > 1 m/s, as it arrives, without blade contact in the 0.2 s
+before (a parry). The wearer's body is known (the camera is on their head); the opponent's is placed behind
+their hands when their sword is seen, so hits on the opponent are `low` confidence when it has not been seen for
+a while - scores count `high` confidence hits only. These are heuristic labels: check `review_hits.jpg`.
+
+**Limits of this footage:** in the 1600x600 mode the opponent's cubes (1.5-2 m away) are ~10 px tags and are
+rarely decoded, so the opponent's sword is mostly seen only when it comes close (thrusts toward the camera).
+Record sparring at full resolution (`make record-fast RAW_MODE=full`) for both swords. Coordinates are the
+wearer's upright camera frame (it moves with their head).
+
+**Synthetic opponent (`make fights-synth`, `analysis/fight_synth.py`).** Where the opponent's sword is not seen,
+it is synthesised from the wearer's sword by rules, for two-tempo exchanges (parry, then riposte):
+
+- an abrupt STOP of the wearer's blade (fitted over 0.1 s at the full frame rate: > 1.5 m/s, then < 40 % of
+  that) = it met the opponent's blade; the change of velocity says which side the opponent's blade came from;
+- only if the wearer's pose right after the stop is a COVERING guard (the Messer guard SVM, trained on
+  `shinai_guards_20261129`, probability >= 0.5): Ochs right/left = upper right/left opening, Pflug right/left =
+  lower right/left, Langort = centre. Vom Tag and Alber (open guards) make no synthetic action; neither does a
+  stop that is a measured hit;
+- blade moving mostly forward into the stop = the wearer attacked and the opponent parried, then riposted to an
+  opening the guard leaves open (stopping 10 cm short: never a hit); otherwise the opponent attacked the covered
+  opening and the wearer parried (the wearer's riposte is in the measured data and raises the confidence);
+- between actions the opponent rests in covered guards only (Ochs / Pflug / Langort against the side the wearer's
+  tip threatens), anchored at its measured hilt nearest in time (not within 0.5 s of the action), else the take's
+  median, else 1.3 m ahead.
+
+**Opponent pose (`make fights-pose`, `analysis/fight_pose.py`).** The opponent's sword tags are tiny, but the
+opponent is a large, fully visible person: a YOLOv8n-pose ONNX model (run by OpenCV DNN, no torch; `DOWNLOAD=1`
+fetches it into `data/models/`, AGPL-3.0 weights, kept out of git) finds them in both eyes at 20 Hz (the person
+with a head - the wearer's own arms have none). Depth comes from body lengths (the nearer of shoulder-width and
+torso-length cues; the takes' calibration does not rectify the 1600x600 mode well enough for stereo), elbows and
+wrists are placed along the arm at real bone lengths. `opponent_pose.csv` feeds the opponent's BODY in
+`fight_keyframes.py` (body_source `pose`, ~80 % of the time: most earlier "hits on the opponent" disappear - the
+blade was passing in front of a person ~2 m away) and the synthetic opponent's HANDS in `fight_synth.py` (after
+the opponent's tag-measured hilt nearby in time). Checked against the tag-measured hilt (165 frames): hands
+0.73 m off raw, 0.34 m with a range correction fitted on the other takes (applied to contacts only).
+
+Measured opponent poses always win over synthetic ones. Outputs per take: `synth_events.json` (every stop,
+accepted or why not), `synth_keyframes.csv`, `trajectory_synth.csv` (same columns; `sword_2_kind` =
+`synth_guard / synth_prepare / synth_strike / synth_parry / synth_riposte / synth_recover` where synthetic),
+`mujoco_synth.mp4` (magenta = synthetic), `review_synth.jpg`; and `fight_dataset_synth.csv`,
+`synth_validation.json` for the set. Validation (6 takes): 170 stops, 54 synthetic actions; at the 4 actions
+where the opponent's sword was also measured, the blades were within 10 cm every time, and the synthetic hilt was
+0.17 m off (idle-guard baseline 0.45 m), the blade 58 deg (74 deg) - a prior for imitation learning, not a
+measurement. Filter on `sword_2_kind` to train on measured rows only.
+
+### 6c. Gallery
+
+`make gallery` (after `make fights` / `fights-synth`) builds `data/gallery/manifest.json` with 5 s preview loops and
+posters; the web UI then shows it at **`/gallery`** (linked from the landing page): progress tiles and pipeline
+stages, the analysed sparring takes (measured and synthetic-opponent renders, review sheets), tracking demos
+(`data/gallery/demos/`, from the Drive folder), guard captures and analysed clips. Only files listed in the
+manifest are served (`/media/...`, with range requests). If the web UI is exposed through the Cloudflare tunnel,
+the gallery is public too: the videos show people.
+
+`scripts/gdrive_sync.sh` uploads the renders to the Drive folder (`install`, `setup` once, then `push`;
+`make gdrive-push`). `scripts/mount_shared.sh` mounts the SSD's `shared` NTFS partition at `/mnt/shared` via
+fstab (`sudo ... fstab`) and moves `data/*` onto it (`move-data`).
 
 ## 7. Layout
 
