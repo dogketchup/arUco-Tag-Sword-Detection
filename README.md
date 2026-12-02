@@ -335,13 +335,15 @@ wearer's upright camera frame (it moves with their head).
 **Synthetic opponent (`make fights-synth`, `analysis/fight_synth.py`).** Where the opponent's sword is not seen,
 it is synthesised from the wearer's sword by rules, for two-tempo exchanges (parry, then riposte):
 
-- an abrupt STOP of the wearer's blade (fitted over 0.1 s at the full frame rate: > 1.5 m/s, then < 40 % of
-  that) = it met the opponent's blade; the change of velocity says which side the opponent's blade came from;
+- an IMPACT on the wearer's blade (velocity fitted over 0.1 s before / after at the full frame rate: the velocity
+  across the blade changes by >= 1 m/s - an abrupt stop, or a held guard knocked aside, which is what most
+  measured contacts look like) = it met the opponent's blade; the change of velocity says which side the
+  opponent's blade came from;
 - only if the wearer's pose right after the stop is a COVERING guard (the Messer guard SVM, trained on
   `shinai_guards_20261129`, probability >= 0.5): Ochs right/left = upper right/left opening, Pflug right/left =
   lower right/left, Langort = centre. Vom Tag and Alber (open guards) make no synthetic action; neither does a
   stop that is a measured hit;
-- blade moving mostly forward into the stop = the wearer attacked and the opponent parried, then riposted to an
+- blade moving fast (>= 1 m/s) and mostly forward into the impact = the wearer attacked and the opponent parried, then riposted to an
   opening the guard leaves open (stopping 10 cm short: never a hit); otherwise the opponent attacked the covered
   opening and the wearer parried (the wearer's riposte is in the measured data and raises the confidence);
 - between actions the opponent rests in covered guards only (Ochs / Pflug / Langort against the side the wearer's
@@ -369,10 +371,12 @@ Measured opponent poses always win over synthetic ones. Outputs per take: `synth
 accepted or why not), `synth_keyframes.csv`, `trajectory_synth.csv` (same columns; `sword_2_kind` =
 `synth_guard / synth_prepare / synth_strike / synth_parry / synth_riposte / synth_recover` where synthetic),
 `mujoco_synth.mp4` (magenta = synthetic), `review_synth.jpg`; and `fight_dataset_synth.csv`,
-`synth_validation.json` for the set. Validation (6 takes, fixed calibration): 73 stops, 24 synthetic actions; none
-of them has the opponent's sword measured nearby, so there is no direct check yet (with the old calibration: 4
-checked actions, blades within 10 cm every time, synthetic hilt 0.17 m off vs 0.45 m for the idle-guard baseline).
-Only 2 of 16 measured blade contacts show up as a stop now - the stop thresholds were tuned on the jittery tracks.
+`synth_validation.json` for the set. Detector (6 takes, fixed calibration, tuned on the 16 measured blade
+contacts): 9/16 contacts found vs 35 % at random tracked times (the old "fast, then stopped" rule found 2/16, below
+chance: most contacts hit a nearly still, held blade). It is weak evidence and fires often (154 impacts, 1.8 per
+tracked second); the covered-guard gate keeps 44 actions (most rejections: Vom Tag). 3 actions have the opponent's
+sword measured: blades within 10 cm all 3 times, synthetic hilt 0.36 m / blade angle 41 deg off vs 0.52 m / 124 deg
+for the idle-guard baseline (n is tiny).
 A prior for imitation learning, not a measurement. Filter on `sword_2_kind` to train on measured rows only.
 
 ### 6c. Gallery

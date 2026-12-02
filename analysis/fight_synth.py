@@ -9,9 +9,13 @@ STOPS abruptly, it most likely met the opponent's blade, and the direction it wa
 opponent's blade came from. The opponent's sword is then synthesised by RULES, and only where the rules apply:
 
 1. IMPACT (wearer's sword, measured frames at the full ~119 fps): a straight-line fit of the blade point at
-   S_WEARER over the WIN s before and after each frame; a stop = >= V_PRE m/s before, <= STOP_RATIO of that after
-   (one per NMS s). The impulse direction n = the change of velocity across the blade: the opponent's blade came
-   from the -n side and pushed along +n.
+   S_WEARER over the WIN s before and after each frame; an impact = the velocity ACROSS the blade changes by
+   >= DV_MIN m/s (one per NMS s, strongest first). That covers both an abrupt stop of a moving blade and a held
+   guard that is knocked sideways (most measured contacts: the wearer's blade was nearly still, 0.3-1 m/s, when
+   it was met). The impulse direction n = that change of velocity: the opponent's blade came from the -n side
+   and pushed along +n. Tuned on the 16 measured blade contacts of the 11-29 takes (fixed calibration): recall
+   9/16 vs 35 % at random tracked times (the old stop rule, >= 1.5 m/s then <= 40 %, found 2/16, below chance);
+   synth_validation.json reports both every run.
 2. COVERED GUARD (the gate): the wearer's pose right after the stop (GUARD_WIN) is classified by the Messer guard
    SVM (trained on the guards dataset, shinai/guard_features.py fencer frame, with probabilities). Only a stop that
    ends in a COVERING guard with probability >= GUARD_P makes a synthetic action; that guard says which opening was
@@ -19,7 +23,8 @@ opponent's blade came from. The opponent's sword is then synthesised by RULES, a
        ochs_right / ochs_left   -> upper right / upper left        pflug_right / pflug_left -> lower right / left
        langort                  -> centre (thrust line)            vom_tag_*, alber         -> no action (open guards)
    Stops that are a measured hit of the wearer (fight_keyframes) are not parries and are skipped too.
-3. TEMPO (who attacked): the wearer's blade moving mostly FORWARD into the stop (forward share >= FWD_ATTACK) =
+3. TEMPO (who attacked): the wearer's blade moving FAST (>= ATTACK_V) and mostly FORWARD into the impact
+   (forward share >= FWD_ATTACK) =
    the wearer attacked and the opponent PARRIED (mode wearer_attack): the opponent's blade moves in to block, then
    RIPOSTES (tempo 2) to an opening the wearer's guard does not cover, stopping RIPOSTE_SHORT before it (never
    counted as a hit). Otherwise the opponent ATTACKED into the covered opening and the wearer parried
@@ -67,15 +72,16 @@ S_OPP = 0.65            # where on the opponent's blade the contact is
 WIN = 0.10              # s: velocity fit window before / after
 GAP = 0.012             # s left out around the frame itself
 MIN_FIT = 5             # measured frames per fit
-V_PRE = 1.5             # m/s before the stop
-STOP_RATIO = 0.4        # speed after / before
+DV_MIN = 1.0            # m/s: change of the velocity across the blade = an impact (stop or knocked guard)
+STOP_RATIO = 0.4        # speed after / before <= this (and >= ATTACK_V before) = labelled a 'stop', else 'deflection'
 NMS = 0.3               # s between stops
 # ---- rules
 COVERED = {'ochs_right': 'upper_right', 'ochs_left': 'upper_left', 'pflug_right': 'lower_right',
            'pflug_left': 'lower_left', 'langort': 'centre'}
 GUARD_P = 0.5           # SVM probability of the covering guard
 GUARD_WIN = (0.03, 0.25)  # s after the stop: the pose that is classified
-FWD_ATTACK = 0.6        # forward share of the wearer's velocity into the stop -> the wearer attacked
+FWD_ATTACK = 0.6        # forward share of the wearer's velocity into the stop -> the wearer attacked ...
+ATTACK_V = 1.0          # m/s ... if it was moving at least this fast (a knocked held guard is never an attack)
 RIPOSTE_WIN = (0.08, 0.8)
 RIPOSTE_V = 1.2         # m/s forward (wearer's tip) = the wearer's riposte
 HIT_NEAR = 0.15         # s: a stop this close to a measured wearer hit is the hit, not a parry
@@ -193,7 +199,8 @@ def opponent_anchor(o, seen_o, t, wf, default):
 
 # ---------------------------------------------------------------------------------------------------- detection
 def find_stops(s, seen):
-    """Abrupt stops of the wearer's blade point at S_WEARER: list of dicts (frame index k, t, v_pre, v_post)."""
+    """Impacts on the wearer's blade point at S_WEARER (an abrupt stop or a sideways knock): list of dicts
+    (frame index k, t, v_pre, v_post, dv = |change of velocity across the blade|, kind 'stop' | 'deflection')."""
     t = s['t']
     P = s['p1'] + (s['p2'] - s['p1']) * S_WEARER
     idx = np.flatnonzero(seen)
@@ -211,8 +218,10 @@ def find_stops(s, seen):
             continue
         vp, va = fit_velocity(t[pre], P[pre]), fit_velocity(t[post], P[post])
         sp, sa = np.linalg.norm(vp), np.linalg.norm(va)
-        if sp >= V_PRE and sa <= STOP_RATIO * sp:
-            cands.append({'k': int(k), 't': float(tk), 'v_pre': vp, 'v_post': va, 'score': sp - sa})
+        dv = float(np.linalg.norm(perp(va - vp, unit(s['p2'][k] - s['p1'][k]))))
+        if dv >= DV_MIN:
+            kind = 'stop' if sp >= ATTACK_V and sa <= STOP_RATIO * sp else 'deflection'
+            cands.append({'k': int(k), 't': float(tk), 'v_pre': vp, 'v_post': va, 'dv': dv, 'kind': kind, 'score': dv})
     out = []
     for c in sorted(cands, key=lambda c: -c['score']):               # one per NMS s, strongest first
         if all(abs(c['t'] - o['t']) > NMS for o in out):
@@ -397,7 +406,8 @@ class Synth:
         for c in stops:
             k = c['k']
             ev = {'t': round(c['t'] - t0, 4), 'i': idx_of(c['t']), 'speed_before': round(float(np.linalg.norm(c['v_pre'])), 2),
-                  'speed_after': round(float(np.linalg.norm(c['v_post'])), 2)}
+                  'speed_after': round(float(np.linalg.norm(c['v_post'])), 2),
+                  'dv_across': round(c['dv'], 2), 'kind': c['kind']}
             d_w = wf.level(unit(s['p2'][k] - s['p1'][k]))
             cpt = wf.level(s['p1'][k] + (s['p2'][k] - s['p1'][k]) * S_WEARER)
             vpre, vpost = wf.level(c['v_pre']), wf.level(c['v_post'])
@@ -417,7 +427,7 @@ class Synth:
             elif self.gate and p < GUARD_P:
                 ev.update(accepted=False, reason=f'guard unsure ({guard} p={p:.2f} < {GUARD_P})')
             else:
-                mode = 'wearer_attack' if fwd_share >= FWD_ATTACK else 'opp_attack'
+                mode = 'wearer_attack' if fwd_share >= FWD_ATTACK and np.linalg.norm(c['v_pre']) >= ATTACK_V else 'opp_attack'
                 i0 = idx_of(c['t'])
                 lo, hi = idx_of(c['t'] + RIPOSTE_WIN[0]), idx_of(c['t'] + RIPOSTE_WIN[1])
                 fwd_cam = wf.cam(fwd_to_opp)
@@ -532,8 +542,8 @@ class Synth:
                 'synthetic_fraction': round(float(np.mean([str(k).startswith('synth') for k in merged['kind']])), 3),
                 'measured_fraction': round(float(np.mean(use_real)), 3), 'validation': val}
         json.dump({'take': os.path.basename(take_dir), 'summary': summ, 'events': events,
-                   'params': {k: globals()[k] for k in ('S_WEARER', 'S_OPP', 'WIN', 'V_PRE', 'STOP_RATIO', 'GUARD_P',
-                                                         'FWD_ATTACK', 'RIPOSTE_V', 'T_IN', 'THETA_IN', 'OPP_DIST')}
+                   'params': {k: globals()[k] for k in ('S_WEARER', 'S_OPP', 'WIN', 'DV_MIN', 'STOP_RATIO', 'GUARD_P',
+                                                         'FWD_ATTACK', 'ATTACK_V', 'RIPOSTE_V', 'T_IN', 'THETA_IN', 'OPP_DIST')}
                    | {'COVERED': COVERED}},
                   open(os.path.join(take_dir, 'synth_events.json'), 'w'), indent=1, default=_json)
         with open(os.path.join(take_dir, 'synth_keyframes.csv'), 'w', newline='') as fh:
@@ -579,8 +589,16 @@ class Synth:
         groups = [i for n, i in enumerate(ci) if n == 0 or ts[i] - ts[ci[n - 1]] > 0.3]
         found_any = sum(any(abs(ts[i] - t0 - e['t']) <= 0.12 for e in events) for i in groups)
         found_acc = sum(any(abs(ts[i] - t0 - e['t']) <= 0.12 for e in acc) for i in groups)
+        # chance level: the same +-0.12 s test at every tracked wearer frame >= 0.3 s away from a measured contact
+        s = ctx['swords'][ctx['wearer']]
+        seen, _ = fk.seen_mask(s)
+        tw = s['t'][seen] - t0
+        tw = tw[[all(abs(x - (ts[i] - t0)) > 0.3 for i in groups) for x in tw]]
+        et = np.array([e['t'] for e in events])
+        hit = (np.abs(tw[:, None] - et[None]) <= 0.12).any(1) if len(et) and len(tw) else np.zeros(len(tw), bool)
         return {'compared': cmp_, 'measured_contacts': len(groups), 'contacts_with_a_stop': int(found_any),
-                'contacts_with_an_action': int(found_acc)}
+                'contacts_with_an_action': int(found_acc), 'chance_frames': int(len(tw)), 'chance_hits': int(hit.sum()),
+                'tracked_s': round(float(seen.sum()) / 119.0, 1)}                          # camera frames ~119 fps
 
 
 def _count(it):
@@ -609,7 +627,14 @@ def pooled_validation(results):
     out['measured_blades_within_10cm_at_actions'] = f'{sum(d < 0.10 for d in near)}/{len(near)}'
     for k in ('measured_contacts', 'contacts_with_a_stop', 'contacts_with_an_action'):
         out[k] = sum(s['validation'][k] for s in results.values())
+    n = sum(s['validation'].get('chance_frames', 0) for s in results.values())
+    if n and out['measured_contacts']:
+        out['contact_recall'] = round(out['contacts_with_a_stop'] / out['measured_contacts'], 3)
+        out['chance_recall'] = round(sum(s['validation']['chance_hits'] for s in results.values()) / n, 3)
     out['stops'] = sum(s['stops'] for s in results.values())
+    ts_ = sum(s['validation'].get('tracked_s', 0) for s in results.values())
+    if ts_:
+        out['stops_per_tracked_s'] = round(out['stops'] / ts_, 2)
     out['accepted'] = sum(s['accepted'] for s in results.values())
     return out
 

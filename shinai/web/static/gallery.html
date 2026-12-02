@@ -25,6 +25,14 @@
   .dot.todo { background: transparent; border: 2px solid var(--muted); }
   .commit time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; font-size: 12px; }
   section.gsec { margin-top: 34px; }
+  #top > section.gsec { margin-top: 0; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 34px; }
+  .split .panel h2 { font-size: 16px; margin: 0 0 8px; }
+  .split .panel p { margin: 0 0 8px; line-height: 1.5; }
+  .split .facts { list-style: none; margin: 10px 0 0; padding: 0; }
+  .split .facts li { padding: 5px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; font-size: 14px; }
+  @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
+  .split[hidden] { display: none; }
   section.gsec > h2 { font-size: 18px; margin: 0 0 4px; }
   section.gsec > p { color: var(--muted); margin: 0 0 14px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
@@ -88,7 +96,10 @@
     plus where the pipeline stands. Hover a card to preview it, click to play the full video.</p>
   <nav class="chips" id="chips"></nav>
 
-  <section class="gsec" id="progress" style="margin-top:0">
+  <div id="top"></div>
+  <div class="split" id="about" hidden></div>
+
+  <section class="gsec" id="progress">
     <h2>Progress</h2>
     <p id="built"></p>
     <div class="tiles" id="tiles"></div>
@@ -221,10 +232,18 @@ async function main() {
     `<li><span class="dot ${s.done ? '' : 'todo'}"></span><span>${esc(s.name)}${s.done ? '' : ' <small style="color:var(--muted)">(next)</small>'}</span></li>`).join('');
   $('#commits').innerHTML = (p.commits || []).map(c =>
     `<li class="commit"><time>${esc(c.date)}</time><span>${esc(c.subject)}</span></li>`).join('');
-  const chips = [`<a href="#progress">Progress</a>`];
+  const ab = m.about;
+  if (ab) {
+    const col = c => `<div class="panel"><h2>${esc(c.title)}</h2>${(c.text || []).map(t => `<p>${esc(t)}</p>`).join('')}` +
+      ((c.facts || []).length ? `<ul class="facts">${c.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : '') + `</div>`;
+    $('#about').innerHTML = col(ab.left) + col(ab.right);
+    $('#about').hidden = false;
+  }
+  const chips = [];
   for (const s of m.sections) {
     if (!s.items.length) continue;
     chips.push(`<a href="#${esc(s.id)}">${esc(s.title)} <small>${s.items.length}</small></a>`);
+    if (s.id === 'demos') chips.push(`<a href="#about">About</a>`, `<a href="#progress">Progress</a>`);
     const sec = document.createElement('section');
     sec.className = 'gsec'; sec.id = s.id;
     sec.innerHTML = `<h2>${esc(s.title)}</h2><p>${esc(s.blurb || '')}</p>` + ((s.legend || []).length ?
@@ -234,8 +253,9 @@ async function main() {
     grid.className = 'grid';
     s.items.forEach(it => grid.appendChild(card(it)));
     sec.appendChild(grid);
-    $('#sections').appendChild(sec);
+    (s.id === 'demos' ? $('#top') : $('#sections')).appendChild(sec);
   }
+  if (!chips.some(c => c.includes('#progress'))) chips.unshift(`<a href="#about">About</a>`, `<a href="#progress">Progress</a>`);
   $('#chips').innerHTML = chips.join('');
   // touch screens have no hover: play previews of the cards in view
   if (matchMedia('(hover: none)').matches && 'IntersectionObserver' in window) {

@@ -23,10 +23,20 @@ def test_an_abrupt_stop_is_found_and_steady_motion_is_not():
     s, seen = _wearer(lambda t: np.where(t < 1.0, 3.0, 0.1))           # 3 m/s -> 0.1 m/s at t = 1 s
     stops = fs.find_stops(s, seen)
     assert len(stops) == 1 and abs(stops[0]['t'] - 1.0) < 0.03
-    assert stops[0]['v_pre'][0] > 2.5 and abs(stops[0]['v_post'][0]) < 0.5
+    assert stops[0]['v_pre'][0] > 2.5 and abs(stops[0]['v_post'][0]) < 0.5 and stops[0]['kind'] == 'stop'
     s, seen = _wearer(lambda t: np.full_like(t, 3.0))
     assert fs.find_stops(s, seen) == []
     s, seen = _wearer(lambda t: np.maximum(3.0 - 3.0 * t, 0.0))         # slowing over a whole second: no stop
+    assert fs.find_stops(s, seen) == []
+
+
+def test_a_held_guard_knocked_sideways_is_an_impact_and_the_tempo_is_not_an_attack():
+    s, seen = _wearer(lambda t: np.where(t < 1.0, 0.1, 1.5))           # still, then knocked to 1.5 m/s sideways
+    stops = fs.find_stops(s, seen)
+    assert len(stops) == 1 and abs(stops[0]['t'] - 1.0) < 0.03
+    assert stops[0]['kind'] == 'deflection' and stops[0]['dv'] > fs.DV_MIN
+    assert np.linalg.norm(stops[0]['v_pre']) < fs.ATTACK_V                # opp_attack: a held guard never attacks
+    s, seen = _wearer(lambda t: np.where(t < 1.0, 0.1, 0.6))           # a small push: below DV_MIN
     assert fs.find_stops(s, seen) == []
 
 

@@ -2851,3 +2851,29 @@ Mid-turn addition (verbatim):
   range bias 0.26 m; baseline calibration 0.71 m), YOLO stereo 61 % vs 1 %, speed ArUco detection 11 ms vs YOLO
   253 ms per stereo frame (i7-4790, 2 threads, load ~9 from the live tracker), whole tracker 72 ms/frame.
 - README / fight_pose docstring / gallery tiles updated to the fixed-calibration numbers.
+
+## Prompt 131 (2026-12-02)
+
+> new branch push it and retune the stop detector
+
+Mid-turn addition (verbatim):
+
+> place tracking demo at top of gallery and add a split explaining this is yolo data capture for the reinforcement learining class and builds off the perception research and benchmarks
+
+**Summary of what was done:**
+- New branch `sparring-analysis` from 6c503bd, pushed to origin (tracking it).
+- Stop detector retuned (`analysis/fight_synth.py`): profiled the wearer's blade at the 16 measured blade contacts:
+  most hit a nearly still, held blade (0.3-1 m/s at mid-blade), so "fast then stopped" (>= 1.5 m/s, then <= 40 %)
+  found 2/16, below chance (16 % at random tracked times). Grid over blade point / window / gap / criterion
+  (stop, velocity change across the blade, tip-minus-hilt rotation impulse), scored against chance: every
+  feature tops out ~+20-25 points. Kept the window and point, changed only the criterion: |change of velocity
+  across the blade| >= DV_MIN 1.0 m/s ('stop' or 'deflection'); wearer_attack now also needs >= ATTACK_V 1 m/s
+  into the impact. validate() / synth_validation.json now report chance_recall and stops_per_tracked_s.
+- Re-ran `make fights-synth` (renders): contacts found 9/16 (56 %) vs chance 35 %; 154 impacts (1.8 per tracked
+  s), 44 accepted (most rejections Vom Tag); 3 actions with the opponent's sword measured: blades within 10 cm 3/3,
+  synthetic hilt 0.36 m / 41 deg vs idle-guard baseline 0.52 m / 124 deg (n = 3). Weak detector: open issue.
+- Gallery: Tracking demos moved to the top; new two-column split under it ("YOLO data capture for the
+  reinforcement learning class" / "Builds on the perception research and benchmarks", with live numbers from
+  bench_opencv_vs_yolo.json); chips reordered; caption for the new detector. `make gallery` rebuilt, live API
+  serves demos first.
+- New test (knocked held guard = deflection, not an attack); suite 69 passed, 1 skipped. README 6b updated.

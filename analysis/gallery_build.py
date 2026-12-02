@@ -133,8 +133,9 @@ def fight_method(td, ev, se, po):
                    f"person with a visible head; depth from body lengths, arms placed at bone lengths "
                    f"({po.get('hands', 0)} of {po.get('frames', 0)} sampled frames with hands).")
     if se:
-        out.append(f"Synthetic opponent: an abrupt stop of the wearer's blade (> {sp.get('V_PRE', 1.5)} m/s, then "
-                   f"< {int(100 * sp.get('STOP_RATIO', 0.4))} %) = it met the opponent's blade; only if the wearer "
+        out.append(f"Synthetic opponent: a sudden change of the wearer's blade velocity across the blade "
+                   f"(>= {sp.get('DV_MIN', 1.0)} m/s: a stop, or a held guard knocked aside) = it met the opponent's "
+                   f"blade; only if the wearer "
                    f"then holds a COVERING guard (guard SVM, p >= {sp.get('GUARD_P', 0.5)}: Ochs, Pflug, Langort), "
                    f"which says which opening the strike was aimed at. Two-tempo: wearer parries then ripostes, or "
                    f"attacks and is parried, and the opponent ripostes (stops short, never scores).")
@@ -284,6 +285,43 @@ def analysis_section():
     return items
 
 
+def about():
+    """The split under the tracking demos: what this data capture is for, and the research it builds on (numbers
+    from the latest OpenCV ArUco vs YOLO benchmark, analysis/bench_opencv_yolo.py)."""
+    b = {}
+    for p in glob.glob(os.path.join(ROOT, 'data', 'fights', '*', 'bench_opencv_vs_yolo.json')):
+        b = load(p, {})
+    po, sp = b.get('current', {}).get('pooled', {}), b.get('speed', {})
+    cov, ag, dep = po.get('coverage', {}), po.get('agreement_m', {}), po.get('yolo_depth', {})
+    facts = []
+    if cov:
+        facts.append(f"Opponent found: ArUco tags {cov['aruco']:.0%} of frames vs YOLO pose {cov['yolo']:.0%}")
+    if ag:
+        facts.append(f"YOLO hands vs tag-measured hilt: {ag['median_of_takes_weighted']:.2f} m median (n={ag['n']})")
+    if dep:
+        facts.append(f"YOLO with stereo depth: {dep['stereo']:.0%} of samples (fixed stereo calibration)")
+    if sp:
+        facts.append(f"Cost per stereo frame: ArUco {sp['aruco_both_eyes']:.0f} ms vs YOLO {sp['yolo_both_eyes']:.0f} ms "
+                     f"(CPU), so YOLO runs offline")
+    return {
+        'left': {'title': 'YOLO data capture for the reinforcement learning class',
+                 'text': ['These captures are the data-collection side of a reinforcement-learning class project: '
+                          'sparring recorded from a head-worn stereo camera, with both shinai tracked and the '
+                          "opponent's body found by YOLOv8 pose.",
+                          'Each take becomes keyframed sword poses, blade contacts, hits and guards (Messer guard '
+                          'SVM), exported as a dataset an imitation / RL policy can train on. Where the '
+                          "opponent's sword is out of view, a rule-based synthetic opponent (magenta, never scored) "
+                          'fills in two-tempo actions, kept apart from the measured data.']},
+        'right': {'title': 'Builds on the perception research and benchmarks',
+                  'text': ['The tracking underneath is the ArUco-cube pose pipeline: stereo calibration, Kalman / '
+                           'rigid-body filtering, ROI re-detection of far tags (docs/RIGID_BODY_FILTER.md, '
+                           'docs/ROI_REDETECTION.md, docs/whitepaper).',
+                           'The OpenCV vs YOLO benchmark (docs/BENCH_OPENCV_VS_YOLO.md) is why both are used: '
+                           'tags are precise but rarely see the opponent; pose sees the opponent but coarsely.'],
+                  'facts': facts},
+    }
+
+
 def progress(fight_totals, cover):
     val = {}
     for p in glob.glob(os.path.join(ROOT, 'data', 'fights', '*', 'synth_validation.json')):
@@ -355,20 +393,22 @@ def build(force=False):
     if not ffmpeg:
         sys.exit('no ffmpeg (pip install imageio-ffmpeg, or apt install ffmpeg)')
     fights, totals, cover = fights_section(ffmpeg, force)
+    demos = {'id': 'demos', 'title': 'Tracking demos', 'blurb': 'Annotated tracker output: Kalman ghost, uncertainty, '
+                                                                'measurement sources, ROI re-detection.',
+             'items': demos_section(ffmpeg, force), 'legend': [{'text': t} for t in demo_legend()]}
     sections = [
+        demos,
         {'id': 'fights', 'title': 'Sparring, analysed',
          'blurb': 'Worn stereo camera. Left: the footage with the tracked swords (dashed magenta = synthetic opponent). '
                   'Right: MuJoCo from the keyframes. Hover to preview, click to play.', 'items': fights,
          'legend': [{'color': c, 'text': t} for c, t in FIGHT_LEGEND]},
-        {'id': 'demos', 'title': 'Tracking demos', 'blurb': 'Annotated tracker output: Kalman ghost, uncertainty, '
-                                                             'measurement sources, ROI re-detection.',
-         'items': demos_section(ffmpeg, force), 'legend': [{'text': t} for t in demo_legend()]},
         {'id': 'captures', 'title': 'Guard captures', 'blurb': 'Messer guard dataset sessions (SVM training data).',
          'items': captures_section(ffmpeg, force)},
         {'id': 'analysis', 'title': 'Analysed clips', 'blurb': 'Speed / guard timelines and 3-D trajectories.',
          'items': analysis_section()},
     ]
-    m = {'built': time.strftime('%Y-%m-%d %H:%M:%S'), 'progress': progress(totals, cover), 'sections': sections}
+    m = {'built': time.strftime('%Y-%m-%d %H:%M:%S'), 'progress': progress(totals, cover), 'about': about(),
+         'sections': sections}
     m['media'] = media_paths(m)
     os.makedirs(GALLERY, exist_ok=True)
     tmp = MANIFEST + '.part'
