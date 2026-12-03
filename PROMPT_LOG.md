@@ -3074,3 +3074,32 @@ gain. Asked the user before building it.
 - Not run on CUDA or XPU (no GPU on this machine). Port 5008 because 5007 is the SVM prompter.
 - Tests: tests/test_policy.py; 86 passed, 2 skipped.
 - The MuJoCo RL env is not built.
+
+## Prompt 140 (2026-12-03)
+
+> add table to a document
+
+> to an md file   (sent after interrupting; the document is wanted as a Markdown file)
+
+**Summary of what was done (prompt 140):**
+- A Claude Docs document was started first ("RL Policies on Top of the Shinai Imitation Policy", outline only, empty
+  sections). The user interrupted and asked for an md file instead.
+- Wrote docs/RL_ON_IMITATION.md with three parts:
+  - the imitation-policy results table;
+  - the RL comparison table (residual PPO, DAPG, RLPD/SAC, IQL, AMP/GAIL);
+  - the prerequisites (MuJoCo environment, hardware split).
+- Not committed.
+
+## Prompt 141 (2026-12-03)
+
+> delete the empty
+
+**Summary of what was done (prompt 141):** deleted the empty online doc ("RL Policies on Top of the Shinai Imitation
+Policy"). The table stays in docs/RL_ON_IMITATION.md, not committed.
+
+## Prompt 142 (2026-12-03)
+
+> commit push
+
+**Summary of what was done (prompt 142):** committed docs/RL_ON_IMITATION.md and PROMPT_LOG.md and pushed them to
+`sparring-analysis`.
