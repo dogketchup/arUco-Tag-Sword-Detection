@@ -1,0 +1,12 @@
+# Imitation policy on an NVIDIA GPU (RTX 3070 Ti: Ampere sm_86, 8 GB). Needs the NVIDIA driver + nvidia-container-toolkit
+# on the host. The CUDA runtime comes inside the torch wheel.
+#   docker compose --profile policy run --rm policy-train          train (+ leave-one-take-out) on the 3070 Ti
+#   docker compose --profile policy up policy-serve-cuda           serve on the 3070 Ti instead of the B60
+FROM python:3.12-slim
+WORKDIR /app
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu126 \
+ && pip install --no-cache-dir "numpy>=1.24" onnx onnxruntime
+COPY shinai ./shinai
+COPY policy ./policy
+ENTRYPOINT ["python", "-m"]
+CMD ["policy.serve", "--bundle", "/app/data/models/policy", "--backend", "torch", "--device", "cuda:0"]

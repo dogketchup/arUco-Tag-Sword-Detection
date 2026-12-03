@@ -3044,3 +3044,33 @@ gain. Asked the user before building it.
 ## Prompt 139 (2026-12-03)
 
 > commit push, and build out an imitation policy to be deployed on a diffrent machine with a 3070ti and intel b60
+
+**Summary of what was done (prompt 139):**
+- Committed and pushed prompts 133-138 as ed17ae2 on `sparring-analysis`.
+- New `policy/` package (imitation / behaviour cloning of the wearer's sword):
+  - features.py (numpy): 32 features per step, window W = 8, chunk H = 12.
+  - model.py: MLP residual over constant velocity, normalisation built in; device pick cuda -> xpu -> cpu.
+  - train.py: mirroring, input noise, leave-one-take-out, closed-loop check; bundle = policy.pt, policy.onnx,
+    meta.json, train_report.json.
+  - runtime.py: closed-loop runner with temporal ensembling, speed / workspace / blade-length safety; backends
+    torch, onnxruntime, openvino.
+  - serve.py: UDP 5008 in (the human's sword), the policy's sword out as `sword_2`, `source: policy`; frame
+    conversion; --replay dry run; --bench.
+- Deployment for the 3070 Ti + B60 box:
+  - docker/Dockerfile.policy-cuda (torch cu126) and docker/Dockerfile.policy-xpu (Ubuntu 24.04, Intel compute
+    runtime PPA, torch xpu, OpenVINO).
+  - compose services policy-train, policy-train-xpu, policy-serve (B60), policy-serve-cuda.
+  - scripts/policy_env.sh cuda|xpu|cpu.
+  - Makefile: policy-train / bench / replay / serve / bundle.
+  - README 6d with an RL comparison table.
+- Results (leave-one-take-out): the policy does not yet beat constant-velocity open loop.
+  - Policy: 0.23 / 2.4 / 5.9 cm hilt at 17 / 100 / 200 ms.
+  - Constant velocity: 0.10 / 1.6 / 4.9 cm.
+  - Hold: 0.62 / 3.1 / 6.1 cm.
+  - A first non-residual version was worse (0.39 cm at 17 ms).
+  - Closed loop: human-like speeds.
+- Inference: ONNX CPU 0.17 ms, torch CPU 0.67 ms; torch and ONNX agree to 1e-7.
+- Bundle: data/models/policy_bundle.tgz (5 MB).
+- Not run on CUDA or XPU (no GPU on this machine). Port 5008 because 5007 is the SVM prompter.
+- Tests: tests/test_policy.py; 86 passed, 2 skipped.
+- The MuJoCo RL env is not built.

@@ -59,3 +59,47 @@ services:
       - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}     # empty = cloudflared exits asking for a token
     depends_on: [tracker]
     restart: unless-stopped
+
+  # ---- imitation policy (policy/, README "Imitation policy"), meant for the GPU box (RTX 3070 Ti + Intel Arc Pro B60).
+  # Copy the bundle there first (make policy-bundle -> data/models/policy_bundle.tgz, untar into data/models/), or
+  # train there. Tracker on the camera machine: --udp <viewer>:5005,<gpu box>:5008; POLICY_SEND = where the viewer listens.
+  policy-train:                      # RTX 3070 Ti (CUDA)
+    profiles: [policy]
+    build: { context: ., dockerfile: docker/Dockerfile.policy-cuda }
+    volumes: [./data:/app/data]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, device_ids: ["${CUDA_GPU:-0}"], capabilities: [gpu] }]
+    command: ["policy.train", "--cv", "--device", "cuda:0", "--out", "/app/data/models/policy"]
+
+  policy-train-xpu:                  # Intel Arc Pro B60 (XPU)
+    profiles: [policy]
+    build: { context: ., dockerfile: docker/Dockerfile.policy-xpu }
+    volumes: [./data:/app/data]
+    devices: ["/dev/dri:/dev/dri"]
+    group_add: ["${RENDER_GID:-render}", video]
+    command: ["policy.train", "--cv", "--device", "xpu:0", "--out", "/app/data/models/policy"]
+
+  policy-serve:                      # B60: torch xpu (or --backend openvino --device GPU)
+    profiles: [policy]
+    build: { context: ., dockerfile: docker/Dockerfile.policy-xpu }
+    network_mode: host
+    volumes: [./data:/app/data:ro]
+    devices: ["/dev/dri:/dev/dri"]
+    group_add: ["${RENDER_GID:-render}", video]
+    command: ["policy.serve", "--bundle", "/app/data/models/policy", "--backend", "${POLICY_BACKEND:-torch}",
+              "--device", "${POLICY_DEVICE:-xpu:0}", "--listen", "5008", "--send", "${POLICY_SEND:-127.0.0.1:5005}"]
+    restart: unless-stopped
+
+  policy-serve-cuda:                 # 3070 Ti instead
+    profiles: [policy-cuda]
+    build: { context: ., dockerfile: docker/Dockerfile.policy-cuda }
+    network_mode: host
+    volumes: [./data:/app/data:ro]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, device_ids: ["${CUDA_GPU:-0}"], capabilities: [gpu] }]
+    command: ["policy.serve", "--bundle", "/app/data/models/policy", "--backend", "torch", "--device", "cuda:0",
+              "--listen", "5008", "--send", "${POLICY_SEND:-127.0.0.1:5005}"]

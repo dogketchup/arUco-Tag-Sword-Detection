@@ -528,6 +528,68 @@ the gallery is public too: the videos show people.
 `make gdrive-push`). `scripts/mount_shared.sh` mounts the SSD's `shared` NTFS partition at `/mnt/shared` via
 fstab (`sudo ... fstab`) and moves `data/*` onto it (`move-data`).
 
+### 6d. Imitation policy (`policy/`)
+
+A behaviour-cloning policy that fences like the camera wearer, meant to run on a separate GPU box (RTX 3070 Ti +
+Intel Arc Pro B60) and answer a live, tracked human.
+
+- **Frame:** `camera_upright` with the policy's head at the origin. In the takes that is the wearer's camera. Live,
+  the stereo camera stands on a tripod at head height facing the human, so the tracker's stream (`--world camera`)
+  is already in the policy's frame (camera1 and rig frames are converted).
+- **Observation** (60 Hz, last W = 8 steps): both swords (hilt, tip, velocities; the opponent's where measured or
+  synthesised by `fights-synth`, with a seen flag), the opponent's head / torso, blade-blade distance and contact.
+  Live, the opponent's body is placed behind their hands as `fight_keyframes` does for unseen bodies.
+- **Action:** the next H = 12 steps (0.2 s) of the policy's hilt and tip, as a residual over constant-velocity
+  extrapolation; chunks are executed with temporal ensembling. Safety in the runner: fixed blade length, speed
+  limits and a workspace box from the data (`meta.json`).
+- **Training** (`make policy-train`, `POLICY_DEVICE=auto|cuda:0|xpu:0|cpu`): MLP 3x512, left/right mirroring,
+  input noise, leave-one-take-out evaluation, then a final model on all 6 takes -> `data/models/policy/`
+  (`policy.pt`, `policy.onnx`, `meta.json`, `train_report.json`).
+- **Serving** (`make policy-serve`, or `python -m policy.serve`): listens on UDP 5008 for the human's sword
+  (tracker `--udp 127.0.0.1:5005,<gpu box>:5008`), sends its own sword as a normal stream message (`sword_2`,
+  `source: policy`) to the viewer / web UI. Backends: `torch` (cuda / xpu / cpu), `onnx` (ONNX Runtime) and
+  `openvino` (`--device GPU` for the B60). `make policy-replay` is a dry run without a camera (a recorded opponent
+  replays); `make policy-bench` times one step.
+
+**On the GPU box:** `make policy-bundle` here, copy `data/models/policy_bundle.tgz` and untar it into
+`data/models/` there. Then either:
+- **Docker:** `docker compose --profile policy run --rm policy-train` (3070 Ti, NVIDIA container toolkit) and
+  `docker compose --profile policy up policy-serve` (B60 through `/dev/dri`; `POLICY_BACKEND=openvino
+  POLICY_DEVICE=GPU` for OpenVINO), or `--profile policy-cuda up policy-serve-cuda` to serve on the 3070 Ti.
+- **Native:** `scripts/policy_env.sh cuda|xpu` (it prints the GPUs it found), then
+  `make policy-serve POLICY_PY=.venv-policy-xpu/bin/python POLICY_DEVICE=xpu:0`.
+
+The B60 needs a recent kernel with the `xe` driver and Intel's compute runtime (see `docker/Dockerfile.policy-xpu`).
+
+**Results (6 takes, ~4,500 windows before mirroring, leave-one-take-out, median error of the predicted pose):**
+
+| horizon | policy hilt / tip | constant velocity | hold still |
+|---|---|---|---|
+| 17 ms | 0.23 / 0.96 cm | 0.10 / 0.81 cm | 0.62 / 2.48 cm |
+| 100 ms | 2.4 / 10.1 cm | 1.6 / 8.2 cm | 3.1 / 10.1 cm |
+| 200 ms | 5.9 / 23.3 cm | 4.9 / 22.2 cm | 6.1 / 18.7 cm |
+
+Open loop it does not yet beat constant-velocity extrapolation: about 100 s of the wearer's sword is too little to
+learn more than "keep moving the way you are". Closed loop (the policy drives its own sword against a replayed
+opponent) it stays in the workspace with human-like speeds (tip median 0.8-1.4 m/s against the human's 0.5-2.1).
+Treat it as the starting point for RL and for more recorded bouts (judge episodes, `data/imitation/`), not as a
+fencer. Inference: 0.17 ms per step with ONNX Runtime on this machine's CPU, 0.67 ms with torch; the 60 Hz budget is
+16.7 ms. Torch and ONNX outputs agree to 1e-7 m. Not yet run on the 3070 Ti or the B60 (no such GPU here):
+`make policy-bench` there.
+
+**RL on top of the imitation policy (candidates):**
+
+| method | how it uses the BC policy | needs | fit here |
+|---|---|---|---|
+| Residual PPO | BC frozen; RL learns a small, bounded correction | MuJoCo env + reward (hit / parry detectors) | first choice: stays human-like, safe to deploy |
+| PPO + BC/KL regulariser (DAPG) | fine-tunes the whole policy, penalised for leaving the demos | same env | when the residual is too weak |
+| RLPD / SAC with demo buffer | off-policy, 50 % of each batch from the demos | same env, fewer sim steps | most sample-efficient |
+| IQL (offline RL) | learns from the logged data only, weighted by return | reward labels on the dataset (hits, outcome) | no sim needed, but labels are few and low-confidence |
+| AMP / GAIL | discriminator reward "looks like the demos" + task reward | env + more demos | for style in self-play, later |
+
+The MuJoCo env (both swords, bodies, the hit / parry rules of `fight_keyframes` / `fight_parry` as reward,
+recorded or BC opponents) is not built yet.
+
 ## 7. Layout
 
 ```
@@ -540,7 +602,8 @@ calibration/            stereo calibration, rig pose check, sword measurement
 cpp/                    C++ tracker (keep in sync with shinai/pose.py + kalman.py; tests/test_cpp_parity.py)
 tests/                  synthetic stereo tests, SVM capture simulations, C++/Python parity
 docs/                   RIGID_BODY_FILTER.md, ROI_REDETECTION.md, DEMO_VIDEO.md
-docker/, docker-compose.yaml   containers (tracker, C++, ROS 2 bridge)
+policy/                 imitation policy: features, model, train, runtime (closed loop), serve (UDP; cuda / xpu / OpenVINO)
+docker/, docker-compose.yaml   containers (tracker, C++, ROS 2 bridge, policy on CUDA / Intel XPU)
 ```
 
 ## 8. Troubleshooting
