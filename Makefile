@@ -143,7 +143,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: policy-devices policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -332,8 +332,8 @@ fights-wearer-blade: ## the WEARER's blade where its tags were lost: ghost-promp
 
 POLICY        ?= data/models/policy
 POLICY_PY     ?= $(TOOLS_PY)
-POLICY_DEVICE ?= auto
-policy-train:    ## imitation policy (behaviour cloning of the wearer's sword) on fight_dataset_synth.csv, leave-one-take-out + final -> $(POLICY)/ (POLICY_DEVICE=auto|cuda:0|xpu:0|cpu)
+POLICY_DEVICE ?= ask
+policy-train:    ## imitation policy (behaviour cloning of the wearer's sword) on fight_dataset_synth.csv, leave-one-take-out + final -> $(POLICY)/ (POLICY_DEVICE=ask|auto|cuda:0|xpu:0|cpu; ask lists the GPUs and prompts)
 	$(POLICY_PY) -m policy.train --cv --device $(POLICY_DEVICE) --out $(POLICY)
 policy-bench:    ## time one policy step on the chosen backend (BACKEND=torch|onnx|openvino, POLICY_DEVICE=...)
 	$(POLICY_PY) -m policy.serve --bundle $(POLICY) --backend $(or $(BACKEND),torch) --device $(POLICY_DEVICE) --bench 2000
@@ -341,6 +341,8 @@ policy-replay:   ## dry run without a camera: a recorded take's opponent replays
 	$(POLICY_PY) -m policy.serve --bundle $(POLICY) --device $(POLICY_DEVICE) --send $(UDP) --replay $(or $(TRAJ),data/fights/shinai_takes_20261129/raw125_20261129_133809/trajectory_synth.csv)
 policy-serve:    ## live: the policy fences the tracked human (tracker --udp ...,127.0.0.1:5008), sends its sword to $(UDP)
 	$(POLICY_PY) -m policy.serve --bundle $(POLICY) --backend $(or $(BACKEND),torch) --device $(POLICY_DEVICE) --listen 5008 --send $(UDP)
+policy-devices:  ## list the GPUs / devices the policy can use (torch CUDA + XPU, ONNX Runtime, OpenVINO)
+	$(POLICY_PY) -m policy.devices
 policy-bundle:   ## pack $(POLICY) for the GPU box -> data/models/policy_bundle.tgz (untar into data/models/ there)
 	tar -C $(dir $(POLICY)) -czf data/models/policy_bundle.tgz $(notdir $(POLICY))
 	@ls -lh data/models/policy_bundle.tgz

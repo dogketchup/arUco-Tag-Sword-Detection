@@ -3103,3 +3103,37 @@ Policy"). The table stays in docs/RL_ON_IMITATION.md, not committed.
 
 **Summary of what was done (prompt 142):** committed docs/RL_ON_IMITATION.md and PROMPT_LOG.md and pushed them to
 `sparring-analysis`.
+
+## Prompt 143 (2026-12-03)
+
+> also add a gpu auto detector that prompts user on which device they want to use for training, also need supporting document for running inference and training
+
+**Summary of what was done (prompt 143):**
+- policy/devices.py (`python -m policy.devices`, `make policy-devices`) lists:
+  - system GPUs (nvidia-smi, lspci);
+  - torch CUDA / XPU devices (name, memory);
+  - ONNX Runtime providers, OpenVINO devices, CPU.
+- `--device ask` (now the default for training; also `serve --device ask`; Makefile POLICY_DEVICE=ask) prompts for
+  the device.
+  - A GPU the running torch build can't drive is listed too (e.g. the B60 from the CUDA venv). Picking it re-execs
+    the same command in .venv-policy-xpu / -cuda, or says to create that venv.
+  - With no TTY it picks automatically (CUDA, XPU, CPU). POLICY_DEVICE pre-answers.
+- Tried here:
+  - The listing found this machine's NVIDIA Quadro K4200 via lspci; the CPU torch can't use it.
+  - Picking cuda:0 gives the "run scripts/policy_env.sh cuda" message.
+  - POLICY_DEVICE=cpu and the non-interactive path work.
+- docs/POLICY_TRAIN_INFER.md covers:
+  - topology and which GPU for what;
+  - native / Docker install for the 3070 Ti and the B60;
+  - device choice, training options and outputs, moving the bundle;
+  - benchmarking, dry run, live set-up, serve options, safety, troubleshooting.
+- README 6d links it.
+- tests/test_policy.py: device prompt test; 5 passed, 1 skipped.
+- Not committed.
+
+## Prompt 144 (2026-12-03)
+
+> commit push
+
+**Summary of what was done (prompt 144):** committed the device prompt, the training / inference guide and the log,
+and pushed them to `sparring-analysis`.

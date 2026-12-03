@@ -2,7 +2,7 @@
 """Train the imitation (behaviour-cloning) policy on the sparring dataset and write a deployable bundle.
 
     python -m policy.train [--data data/fights/shinai_takes_20261129/fight_dataset_synth.csv]
-                           [--out data/models/policy] [--device auto|cuda|xpu|cpu] [--cv] [--no-synth-opponent]
+                           [--out data/models/policy] [--device ask|auto|cuda:0|xpu:0|cpu] [--cv] [--no-synth-opponent]
 
 What is imitated: the camera WEARER's sword (hilt + tip), the only fencer seen for most of each take. Observation:
 the last W steps of both swords, the opponent's body and the blade-blade distance (policy/features.py). Action: the
@@ -184,7 +184,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--data', default=DATA)
     ap.add_argument('--out', default='data/models/policy')
-    ap.add_argument('--device', default='auto', help='auto | cuda | cuda:0 | xpu | xpu:0 | cpu')
+    ap.add_argument('--device', default=os.environ.get('POLICY_DEVICE', 'ask'),
+                    help='ask (list the GPUs and prompt; automatic without a terminal) | auto | cuda:0 | xpu:0 | cpu')
     ap.add_argument('--epochs', type=int, default=80)
     ap.add_argument('--batch', type=int, default=256)
     ap.add_argument('--lr', type=float, default=1e-3)

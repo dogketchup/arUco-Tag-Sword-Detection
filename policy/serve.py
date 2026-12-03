@@ -97,7 +97,7 @@ def main():
     ap.add_argument('--bundle', default='data/models/policy')
     ap.add_argument('--backend', default='torch', choices=['torch', 'onnx', 'openvino'])
     ap.add_argument('--device', default='auto',
-                    help='torch: auto|cuda:0|xpu:0|cpu; onnx: provider list; openvino: GPU|GPU.0|GPU.1|CPU')
+                    help='ask (prompt) | torch: auto|cuda:0|xpu:0|cpu; onnx: provider list; openvino: GPU|GPU.0|GPU.1|CPU')
     ap.add_argument('--listen', type=int, default=5008)
     ap.add_argument('--send', default='127.0.0.1:5005')
     ap.add_argument('--human', default=None, help='sword name of the human (default: first sword not --name)')

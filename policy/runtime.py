@@ -20,7 +20,7 @@ class TorchBackend:
 
         from .model import device_name, load, pick_device
         self.torch = torch
-        self.dev = pick_device(device)
+        self.dev = pick_device(device, 'inference')
         self.model, _ = load(os.path.join(bundle, 'policy.pt'), self.dev)
         self.name = f'torch {self.dev} ({device_name(self.dev)})'
 
@@ -54,6 +54,9 @@ class OpenVinoBackend:
 
 
 def make_backend(bundle, backend='torch', device='auto'):
+    if device == 'ask' and backend != 'torch':
+        from .devices import ask
+        device = ask(backend, 'inference')
     if backend == 'torch':
         return TorchBackend(bundle, device)
     if backend == 'onnx':

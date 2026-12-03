@@ -76,3 +76,21 @@ def test_model_residual_over_constant_velocity():
     out = m(obs)
     assert out.shape == (2, H, ACT_DIM)
     assert out[0, -1, 0].item() == pytest.approx(H / RATE, rel=1e-5)
+
+
+def test_device_prompt(monkeypatch):
+    from policy import devices
+    opts = [('cuda:0', 'NVIDIA RTX 3070 Ti'), ('cpu', 'CPU')]
+    monkeypatch.setattr(devices, 'torch_devices', lambda: opts)
+    monkeypatch.setattr(devices, 'system_gpus', lambda: [('cuda', 'RTX 3070 Ti'), ('xpu', 'Intel Arc Pro B60')])
+    monkeypatch.delenv('POLICY_DEVICE', raising=False)
+    monkeypatch.setattr(devices.sys.stdin, 'isatty', lambda: True, raising=False)
+    answers = iter(['9', 'xpu:0'])
+    got = devices.ask('torch', inp=lambda p: next(answers), out=lambda *a: None)
+    assert got == 'xpu:0'                                   # the B60, listed although this torch build is CUDA
+    assert devices.ask('torch', inp=lambda p: '', out=lambda *a: None) == 'cuda:0'
+    monkeypatch.setenv('POLICY_DEVICE', 'cpu')
+    assert devices.ask('torch') == 'cpu'
+    monkeypatch.delenv('POLICY_DEVICE')
+    monkeypatch.setattr(devices.sys.stdin, 'isatty', lambda: False, raising=False)
+    assert devices.ask('torch') == 'cuda:0'                 # no terminal: automatic

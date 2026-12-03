@@ -542,7 +542,12 @@ Intel Arc Pro B60) and answer a live, tracked human.
 - **Action:** the next H = 12 steps (0.2 s) of the policy's hilt and tip, as a residual over constant-velocity
   extrapolation; chunks are executed with temporal ensembling. Safety in the runner: fixed blade length, speed
   limits and a workspace box from the data (`meta.json`).
-- **Training** (`make policy-train`, `POLICY_DEVICE=auto|cuda:0|xpu:0|cpu`): MLP 3x512, left/right mirroring,
+- **Step-by-step guide:** `docs/POLICY_TRAIN_INFER.md` covers install, device choice, training, moving the bundle,
+  benchmarking, dry run, live run and troubleshooting.
+- **Choosing the device:** `make policy-devices` lists the GPUs. Training asks which one to use
+  (`POLICY_DEVICE=ask`, the default). A GPU that needs the other PyTorch build (CUDA vs XPU) re-runs the command in
+  that venv.
+- **Training** (`make policy-train`, `POLICY_DEVICE=ask|auto|cuda:0|xpu:0|cpu`): MLP 3x512, left/right mirroring,
   input noise, leave-one-take-out evaluation, then a final model on all 6 takes -> `data/models/policy/`
   (`policy.pt`, `policy.onnx`, `meta.json`, `train_report.json`).
 - **Serving** (`make policy-serve`, or `python -m policy.serve`): listens on UDP 5008 for the human's sword
@@ -601,7 +606,7 @@ analysis/               benchmarks, SVM training / re-tracking / snapshots / dat
 calibration/            stereo calibration, rig pose check, sword measurement
 cpp/                    C++ tracker (keep in sync with shinai/pose.py + kalman.py; tests/test_cpp_parity.py)
 tests/                  synthetic stereo tests, SVM capture simulations, C++/Python parity
-docs/                   RIGID_BODY_FILTER.md, ROI_REDETECTION.md, DEMO_VIDEO.md
+docs/                   RIGID_BODY_FILTER.md, ROI_REDETECTION.md, DEMO_VIDEO.md, POLICY_TRAIN_INFER.md, RL_ON_IMITATION.md
 policy/                 imitation policy: features, model, train, runtime (closed loop), serve (UDP; cuda / xpu / OpenVINO)
 docker/, docker-compose.yaml   containers (tracker, C++, ROS 2 bridge, policy on CUDA / Intel XPU)
 ```

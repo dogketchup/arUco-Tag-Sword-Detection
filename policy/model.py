@@ -49,15 +49,15 @@ class Policy(nn.Module):
         return self.baseline(obs) + self.forward_norm(obs) * self.act_std + self.act_mean
 
 
-def pick_device(spec='auto'):
-    """'auto' -> cuda, then xpu (Intel Arc / B60, PyTorch >= 2.5 xpu wheels), then cpu. Or e.g. 'cuda:0', 'xpu:0'."""
-    if spec != 'auto':
-        return torch.device(spec)
-    if torch.cuda.is_available():
-        return torch.device('cuda')
-    if hasattr(torch, 'xpu') and torch.xpu.is_available():
-        return torch.device('xpu')
-    return torch.device('cpu')
+def pick_device(spec='auto', purpose='training'):
+    """'auto' -> cuda, then xpu (Intel Arc / B60, PyTorch >= 2.5 xpu wheels), then cpu; 'ask' -> list the devices and
+    prompt (policy/devices.py); or e.g. 'cuda:0', 'xpu:0'."""
+    from .devices import reexec, resolve, usable
+    if spec in ('auto', 'ask'):
+        spec = resolve(spec, 'torch', purpose)
+    if spec not in ('cpu', 'cuda', 'xpu') and not usable(spec):
+        reexec(spec)            # a GPU this PyTorch build cannot drive: same command in the matching venv
+    return torch.device(spec)
 
 
 def device_name(dev):
