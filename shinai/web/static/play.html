@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play Sandbox</title>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<style>
+  :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --text: #e6e6e6; --dim: #9aa0a6; --acc: #f2a516;
+          --ok: #4caf50; --bad: #e05252; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+  #app { display: grid; grid-template-columns: 330px 1fr; height: 100vh; }
+  #side { overflow-y: auto; border-right: 1px solid var(--line); padding: 12px; }
+  #main { position: relative; overflow: hidden; }
+  #scene { position: absolute; inset: 0; }
+  #cam { position: absolute; right: 12px; bottom: 12px; width: 34%; max-width: 480px; border: 1px solid var(--line);
+         background: #000; border-radius: 6px; overflow: hidden; }
+  #cam video { display: none; }
+  #overlay { display: block; width: 100%; height: auto; }
+  #hud { position: absolute; left: 12px; top: 10px; font: 13px/1.5 ui-monospace, monospace; background: #000a;
+         padding: 6px 10px; border-radius: 6px; pointer-events: none; white-space: pre; }
+  #notice { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); max-width: min(620px, 90%);
+            background: #f2a516; color: #111; border-radius: 8px; padding: 10px 40px 10px 14px; font-weight: 600;
+            box-shadow: 0 6px 24px #0008; display: none; z-index: 5; }
+  #notice.show { display: block; animation: pop .25s ease-out; }
+  #notice button { margin: 8px 8px 0 0; background: #111; color: #f2a516; border-color: #111; font-weight: 700; }
+  #notice .x { position: absolute; right: 8px; top: 4px; margin: 0; background: none; border: none; color: #111;
+               font-size: 20px; padding: 2px 6px; }
+  @keyframes pop { from { transform: translateX(-50%) scale(.92); opacity: 0; } to { transform: translateX(-50%) scale(1); opacity: 1; } }
+  #flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+  #flash.hit { box-shadow: inset 0 0 120px 30px rgba(40, 220, 90, 0.75); }     /* green: a hit landed */
+  #flash.parry { box-shadow: inset 0 0 90px 18px rgba(255, 224, 102, 0.6); }   /* yellow: blade met blade */
+  #flash.on { animation: hitflash .25s ease-out; }
+  #oppBtn { position: absolute; right: 12px; top: 10px; z-index: 6; margin: 0; padding: 7px 12px; font-weight: 700;
+            background: #000a; border: 1px solid #d83a3a; color: #f08080; }
+  #oppBtn.on { background: #d83a3a; color: #fff; }
+  @keyframes hitflash { from { opacity: 1; } to { opacity: 0; } }
+  #rdStatus { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: min(760px, 92%);
+              background: #000c; color: #5fe0ff; border: 1px solid #5fe0ff; border-radius: 8px; padding: 8px 14px;
+              font: 600 14px/1.4 system-ui, sans-serif; display: none; z-index: 4; text-align: center; }
+  #rdList div, #gServer div, #gLocal div, #gDemos div { border-top: 1px solid var(--line); padding: 5px 0; }
+  #gSynth div { border-top: 1px solid var(--line); padding: 4px 0; } #gSynth button,
+  #gServer button, #gLocal button, #gDemos button { margin: 2px 4px 0 0; padding: 2px 7px; font-size: 12px; }
+  #rdTimeline .ti { cursor: pointer; padding: 2px 4px; border-radius: 4px; } #rdTimeline .ti:hover { background: #2b3036; }
+  #rdTimeline .ti.now { color: #5fe0ff; }
+  #rdList button { margin: 2px 4px 0 0; padding: 2px 7px; font-size: 12px; }
+  #rec { position: absolute; left: 12px; bottom: 12px; padding: 6px 12px; border-radius: 6px; background: #000a;
+         font-weight: 600; display: none; }
+  #rec.on { display: block; color: var(--bad); }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { color: var(--dim); font-size: 12px; margin-bottom: 10px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 8px 10px 10px; background: var(--panel); }
+  legend { color: var(--acc); font-weight: 600; padding: 0 4px; }
+  label { display: block; margin: 6px 0 2px; color: var(--dim); font-size: 12px; }
+  select, input[type=number], input[type=text], input[type=password] { width: 100%; padding: 5px 6px; background: #111;
+         color: var(--text); border: 1px solid var(--line); border-radius: 5px; }
+  input[type=range] { width: 100%; }
+  .row { display: flex; gap: 6px; } .row > * { flex: 1; }
+  button { margin-top: 8px; padding: 6px 10px; border-radius: 5px; border: 1px solid var(--line); background: #2b3036;
+           color: var(--text); cursor: pointer; } button:hover { border-color: var(--acc); }
+  button.primary { background: var(--acc); color: #111; border-color: var(--acc); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  .msg { font-size: 12px; color: var(--dim); margin-top: 6px; min-height: 1em; word-break: break-word; }
+  .msg.err { color: var(--bad); } .msg.ok { color: var(--ok); }
+  #sessions { font-size: 12px; } #sessions div { border-top: 1px solid var(--line); padding: 5px 0; }
+  #sessions button { margin: 2px 4px 0 0; padding: 2px 7px; font-size: 12px; }
+  kbd { background: #333; border-radius: 3px; padding: 0 4px; font-size: 12px; }
+  @media (max-width: 760px) { #app { grid-template-columns: 1fr; grid-template-rows: auto 60vh; } #side { max-height: 45vh; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <h1>Play sandbox</h1>
+    <div class="sub">An ArUco tag held like a hilt moves the avatar's sword. Tracking runs in this browser; sessions are
+      recorded here and uploaded when you choose.</div>
+
+    <fieldset id="galleryPanel" style="display:none">
+      <legend>Play-back gallery</legend>
+      <div class="sub">Recorded exchanges (and demos) as keyframe animation. Pick one, then play, scrub or click a tempo
+        / event below to jump there.</div>
+      <label>Demos</label>
+      <div id="gDemos"></div>
+      <label>On the server <button id="gRefresh" style="margin:0 0 0 6px;padding:1px 8px;font-size:12px">refresh</button></label>
+      <div id="gServer" style="font-size:12px"></div>
+      <label>Saved in this browser</label>
+      <div id="gLocal" style="font-size:12px"></div>
+      <label>Synthetic (scripted, for analysis) <select id="gSynthFilter" style="width:auto;margin-left:6px"><option value="">all</option></select></label>
+      <div id="gSynth" style="font-size:12px;max-height:320px;overflow-y:auto"></div>
+    </fieldset>
+
+    <fieldset id="recordPanel" style="display:none">
+      <legend>Record an exchange</legend>
+      <div class="sub">You play both fencers, one tempo at a time: A (blue) first, then B (red) answers A's replayed
+        action, then A answers B's ... A hit by the replayed fencer ends the exchange.</div>
+      <div class="row"><button id="rdStart" class="primary">Start exchange</button><button id="rdEndTempo">End tempo <kbd>Space</kbd></button></div>
+      <div class="row"><button id="rdEnd">End exchange <kbd>E</kbd></button><button id="rdPlay">Play back <kbd>P</kbd></button></div>
+      <button id="rdExample" style="width:100%">Load example: Liechtenauer's Zornhau</button>
+      <label for="rdSlider">Keyframe playback</label>
+      <input id="rdSlider" type="range" min="0" max="1" step="0.001" value="0">
+      <label for="rdSpeed">Playback speed</label>
+      <select id="rdSpeed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option></select>
+      <label><input id="rdAutoUpload" type="checkbox" checked> Upload each finished exchange to the server</label>
+      <div class="msg" id="rdMsg"></div>
+      <div id="rdTimeline" style="font-size:12px"></div>
+      <div id="rdList" style="font-size:12px"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Camera</legend>
+      <label for="camSel">Device</label>
+      <select id="camSel"><option value="">(allow camera access first)</option></select>
+      <div class="row">
+        <div><label for="modeSel">Mode</label>
+          <select id="modeSel"><option value="mono">mono</option><option value="sbs">stereo, side by side</option></select></div>
+        <div><label for="resSel">Resolution</label>
+          <select id="resSel">
+            <option>640x480</option><option selected>1280x720</option><option>1920x1080</option>
+            <option>1280x480</option><option>1600x600</option><option>2560x720</option><option>3200x1200</option>
+          </select></div>
+      </div>
+      <div id="monoOpts">
+        <label for="fov">Horizontal field of view: <span id="fovVal"></span>&deg; (mono only)</label>
+        <input id="fov" type="range" min="40" max="110" step="1" value="65">
+      </div>
+      <label for="procW">Processing width per eye</label>
+      <select id="procW"><option>480</option><option>640</option><option selected>960</option><option>1280</option></select>
+      <div class="row"><button id="startCam" class="primary">Start camera</button><button id="stopCam" disabled>Stop</button></div>
+      <div class="msg" id="camMsg"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Tag</legend>
+      <button id="autoDetect" class="primary" style="width:100%">Auto-detect tags in view <kbd>A</kbd></button>
+      <div class="sub" style="margin-top:4px">Hold whatever tags you have in a comfortable guard, press A: the dictionary,
+        the ids, their layout and the neutral pose are taken from that moment.</div>
+      <div class="row">
+        <div style="flex:2"><label for="dictSel">Dictionary</label><select id="dictSel"></select></div>
+        <div><label for="tagId">Id(s)</label><input id="tagId" type="text" value="0" placeholder="0 | 100-106 | any"></div>
+      </div>
+      <label for="tagMm">Size of one tag's black square (mm)</label>
+      <input id="tagMm" type="number" min="5" max="500" step="0.5" value="50">
+      <div class="row"><button id="showTag">Show tag</button><button id="uploadTagBtn">Upload tag photo</button></div>
+      <div class="row"><button id="useVisible">Use visible tags</button><button id="resetLayout">Reset plate layout</button></div>
+      <input id="tagFile" type="file" accept="image/*" style="display:none">
+      <div class="msg" id="tagMsg">No sword? Show a tag on a phone (Show tag), or hold any tag / plate of tags you have:
+        "Use visible tags" takes every tag in view (several tags = one rigid plate, its layout is learned as you
+        turn it), or upload a photo of it to read its dictionary and ids.</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Controller</legend>
+      <div class="row"><button id="neutral">Set neutral <kbd>N</kbd></button><button id="fovCal">Calibrate depth</button></div>
+      <label for="calDist">Calibrate depth: tag's distance from the camera (cm)</label>
+      <input id="calDist" type="number" min="15" max="400" value="60">
+      <label for="gain">Motion gain: <span id="gainVal"></span>x</label>
+      <input id="gain" type="range" min="0.5" max="3" step="0.1" value="1.5">
+      <label for="smooth">Smoothing: <span id="smoothVal"></span></label>
+      <input id="smooth" type="range" min="0" max="0.95" step="0.05" value="0.5">
+      <label><input id="mirrorCam" type="checkbox" checked> Mirror the camera view (like a selfie)</label>
+      <label><input id="meyerOn" type="checkbox" checked> Meyer square (avatar + camera view)</label>
+      <label for="meyerSize">Meyer square on the avatar: <span id="meyerSizeVal"></span> m (camera view: this / motion gain)</label>
+      <input id="meyerSize" type="range" min="0.4" max="1.6" step="0.05" value="0.9">
+      <label for="armSel">Arms</label>
+      <select id="armSel"><option value="hands" selected>hands only</option><option value="ik">full arms (IK from the shoulders)</option></select>
+      <label for="avOpacity">Avatar opacity: <span id="avOpacityVal"></span></label>
+      <input id="avOpacity" type="range" min="0.1" max="1" step="0.05" value="0.45">
+      <button id="resetView">Reset view</button> <span class="sub">drag = orbit, right-drag = pan, wheel = zoom</span>
+      <div class="msg" id="ctlMsg">Hold the tag in a comfortable guard and press <kbd>N</kbd>: that pose becomes the
+        avatar's middle guard.</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Recording</legend>
+      <label for="feedSel">Camera feed (uploaded with the session, for offline analysis and calibration)</label>
+      <select id="feedSel"><option value="10000000" selected>record, high quality (10 Mbit/s)</option>
+        <option value="4000000">record, standard (4 Mbit/s)</option><option value="0">off</option></select>
+      <label for="player">Player name (optional)</label>
+      <input id="player" type="text" maxlength="40">
+      <div class="row"><button id="recBtn" class="primary" disabled>Record <kbd>R</kbd></button></div>
+      <label for="token">Upload token (only if the server requires one)</label>
+      <input id="token" type="password" autocomplete="off">
+      <div class="msg" id="recMsg">Sessions (and their camera feed) stay in this browser until uploaded. The feed is about 75 MB per minute at high quality.</div>
+      <div id="sessions"></div>
+    </fieldset>
+  </div>
+
+  <div id="main">
+    <div id="scene"></div>
+    <div id="flash"></div>
+    <div id="rdStatus"></div>
+    <button id="oppBtn" title="a red mirror opponent, standing still: its shinai blocks yours">Opponent: OFF</button>
+    <div id="hud">loading OpenCV.js ...</div>
+    <div id="rec">&#9679; REC</div>
+    <div id="notice" role="alert"><span id="noticeText"></span><br>
+      <button id="noticeUse">Use visible tags</button><button id="noticeAuto">Auto-detect</button>
+      <button class="x" id="noticeX" title="dismiss for 15 s">&times;</button></div>
+    <div id="cam"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+  </div>
+</div>
+<script type="module" src="/static/play.js"></script>
+<script type="module" src="/static/play_record.js"></script>
+</body>
+</html>

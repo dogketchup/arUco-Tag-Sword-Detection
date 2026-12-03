@@ -102,7 +102,8 @@ def main():
     ap.add_argument('--send', default='127.0.0.1:5005')
     ap.add_argument('--human', default=None, help='sword name of the human (default: first sword not --name)')
     ap.add_argument('--name', default='sword_2', help='sword name the policy publishes as')
-    ap.add_argument('--ens', type=float, default=0.1, help='temporal ensembling decay per step')
+    ap.add_argument('--replan', type=int, default=4, help='steps of each chunk executed before predicting again (0 = ensembling)')
+    ap.add_argument('--ens', type=float, default=0.1, help='temporal ensembling decay per step (only with --replan 0; unstable)')
     ap.add_argument('--replay', default=None, help='trajectory.csv of a take: replay its opponent instead of UDP')
     ap.add_argument('--seconds', type=float, default=0, help='stop after this long (0 = run until Ctrl-C)')
     ap.add_argument('--bench', type=int, default=0)
@@ -122,7 +123,7 @@ def main():
         print(json.dumps({'backend': infer.name, 'ms_per_step': round(dt * 1000, 3), 'budget_ms': round(1000 / RATE, 1)}))
         return
 
-    runner = Runner(infer, meta, ens_k=a.ens)
+    runner = Runner(infer, meta, ens_k=a.ens, replan=a.replan)
     send = UdpSender(destinations=parse_destinations(a.send))
     fm = FrameMap()
     rx = None if a.replay else UdpReceiver(port=a.listen)

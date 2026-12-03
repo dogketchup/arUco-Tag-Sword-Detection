@@ -94,3 +94,28 @@ def test_device_prompt(monkeypatch):
     monkeypatch.delenv('POLICY_DEVICE')
     monkeypatch.setattr(devices.sys.stdin, 'isatty', lambda: False, raising=False)
     assert devices.ask('torch') == 'cuda:0'                 # no terminal: automatic
+
+
+def test_runner_replans_every_k_steps():
+    calls = []
+
+    def infer(x):
+        calls.append(1)
+        return np.zeros((1, H, 6), np.float32)
+    r = Runner(infer, META, replan=4)
+    for _ in range(12):
+        r.step(None, BODY)
+    assert len(calls) == 3
+    calls.clear()
+    r = Runner(infer, META, replan=0)                       # temporal ensembling: every step
+    for _ in range(12):
+        r.step(None, BODY)
+    assert len(calls) == 12
+
+
+def test_duel_frames_are_mirrored():
+    from policy.duel import Fencer
+    b = Fencer('B', None, D=1.32, turned=True)
+    p = np.array([0.2, 0.5, -0.1])
+    w = b.to_world(p)
+    assert np.allclose(w, [-0.2, 1.32 - 0.5, -0.1]) and np.allclose(b.to_local(w), p)

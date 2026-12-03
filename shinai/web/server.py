@@ -12,6 +12,9 @@
   POST /api/accel   {"opencl": true|false}   hardware acceleration (OpenCL T-API for marker detection)
   POST /api/calib   {"action": "start"|"finish"|"cancel", "pairs", "min_tags", "max_time", "k3", "install"}
                     stereo calibration like `make calibrate` (shinai/web/calib.py)
+  /play-sandbox, /api/play/...   play sandbox, the game prototype's player controller (shinai/web/play.py; /play
+                    redirects); deliberately not linked
+                    from the landing page
 """
 import json
 import os
@@ -23,6 +26,7 @@ import cv2
 import numpy as np
 
 from .. import accel
+from . import play
 from .calib import CalibrationSession
 from ..recording import CsvRecorder, JudgeSession
 
@@ -281,10 +285,24 @@ class WebApp:
                     return self._mjpeg()
                 if path == '/events':
                     return self._sse()
+                if path.startswith('/play') or path.startswith('/api/play/'):     # player controller (not linked)
+                    from urllib.parse import parse_qs
+                    if play.handle_get(self, path, parse_qs(self.path.partition('?')[2])):
+                        return
                 self._send(404, {'error': 'not found'})
 
             def do_POST(self):
                 n = int(self.headers.get('Content-Length', 0) or 0)
+                if self.path.startswith('/api/play/'):
+                    from urllib.parse import parse_qs
+                    vpath, _, vq = self.path.partition('?')
+                    if play.handle_video_post(self, vpath, parse_qs(vq), n):      # streams to disk
+                        return
+                    if n > play.MAX_UPLOAD:
+                        return self._send(413, {'error': 'too large'})
+                    if not play.handle_post(self, self.path, self.rfile.read(n)):
+                        self._send(404, {'error': 'not found'})
+                    return
                 try:
                     body = json.loads(self.rfile.read(n) or b'{}')
                 except ValueError:

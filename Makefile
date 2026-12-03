@@ -143,7 +143,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: fights-guards policy-devices policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: play-synth play-exchanges play-vendor play-analyse fights-guards policy-duel policy-devices policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -329,6 +329,19 @@ fights-wearer-blade: ## the WEARER's blade where its tags were lost: ghost-promp
 	$(PY) analysis/fight_wearer_blade.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) --prompts $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
 	$(TOOLS_PY) analysis/fight_wearer_blade_detect.py $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) --force
 	$(PY) analysis/fight_wearer_blade.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
+play-vendor:     ## cache OpenCV.js 4.10.0 on the server for the play sandbox (/play-sandbox loads it from here, else from the CDN)
+	mkdir -p data/vendor && curl -fsSL -o data/vendor/opencv-4.10.0.js https://docs.opencv.org/4.10.0/opencv.js && ls -lh data/vendor/opencv-4.10.0.js
+
+play-analyse:    ## offline analysis of uploaded /play-sandbox sessions with a camera feed: re-detect, align, fit the webcam's intrinsics, check the browser's poses -> data/game/sessions/<id>/analysis/ (SESSION=<id>, default: every new one)
+	$(PY) analysis/play_session.py $(if $(SESSION),$(SESSION),--all)
+
+play-synth:      ## synthetic exchanges (scripted techniques through the real engine, headless Chromium; tools venv) -> data/game/exchanges_synth/ + synth_report.json, then their training rows -> data/game/synth/ (N=300 SEED=0; needs the web UI on :8080)
+	PLAYWRIGHT_BROWSERS_PATH=$(TOOLS)/ms-playwright $(TOOLS_PY) analysis/synth_exchanges.py --n $(or $(N),300) --seed $(or $(SEED),0)
+	mkdir -p data/game/synth && $(PY) analysis/play_exchanges.py --exchanges data/game/exchanges_synth --out data/game/synth
+
+play-exchanges:  ## recorded exchanges (/play-record-data) -> data/game/exchanges_dataset.csv (imitation rows, both perspectives, fight_dataset columns + labels) + exchanges_rl.jsonl (events, rewards)
+	$(PY) analysis/play_exchanges.py
+
 fights-guards:   ## discrete guards: guard SVM + speed gate per step -> holds, transitions, next-guard policy (leave-one-take-out vs stay / prior), primitives, review_guard_*.jpg (GATE=3.0 m/s)
 	$(PY) analysis/fight_guards.py data/fights/$(notdir $(FIGHT_DATASET)) $(if $(GATE),--gate $(GATE),)
 
@@ -345,6 +358,8 @@ policy-serve:    ## live: the policy fences the tracked human (tracker --udp ...
 	$(POLICY_PY) -m policy.serve --bundle $(POLICY) --backend $(or $(BACKEND),torch) --device $(POLICY_DEVICE) --listen 5008 --send $(UDP)
 policy-devices:  ## list the GPUs / devices the policy can use (torch CUDA + XPU, ONNX Runtime, OpenVINO)
 	$(POLICY_PY) -m policy.devices
+policy-duel:     ## two imitation policies fence each other in MuJoCo -> data/fights/<dataset>/policy_duel/ (video, CSV, JSON; REPLAN=0 shows the unstable ensembling; needs torch + mujoco: POLICY_PY)
+	MUJOCO_GL=egl $(POLICY_PY) -m policy.duel --seconds $(or $(SECONDS),30) --runs $(or $(RUNS),5) $(if $(REPLAN),--replan $(REPLAN),)
 policy-bundle:   ## pack $(POLICY) for the GPU box -> data/models/policy_bundle.tgz (untar into data/models/ there)
 	tar -C $(dir $(POLICY)) -czf data/models/policy_bundle.tgz $(notdir $(POLICY))
 	@ls -lh data/models/policy_bundle.tgz

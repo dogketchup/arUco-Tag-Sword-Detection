@@ -535,6 +535,156 @@ Findings on the 6 takes:
 Outputs (in `data/fights/<dataset>/`): `guard_labels.csv`, `guard_segments.csv`, `guard_transitions.csv`,
 `guard_policy_eval.json`, `guard_primitives.json`, `review_guard_timeline.jpg`, `review_guard_primitives.jpg`.
 
+### 6e. Play sandbox (game prototype, `/play-sandbox`)
+
+A first piece of a two-tempo sword game for capturing interaction data: a webcam and one ArUco tag held like a
+hilt drive an original rounded avatar's shinai in three.js. The page is served by the web UI at **`/play-sandbox`** (`/play` redirects) and is
+deliberately not linked from the landing page.
+
+- **Tracking runs in the player's browser.** OpenCV.js 4.10 (`cv.aruco_ArucoDetector`, `solvePnP` IPPE_SQUARE)
+  does the tracking; frames never leave the laptop.
+  - Cameras are picked from a dropdown, in two modes:
+    - **mono:** the intrinsics come from a field-of-view slider, or from **Calibrate depth** (hold the tag at a
+      measured distance).
+    - **stereo side by side:** both eyes' poses are averaged, using `calibration/stereo.json` via
+      `/api/play/calibration`.
+  - Filtering: a One-Euro filter on position, and orientation flips (the IPPE ambiguity) are held back.
+  - **Set neutral (N)** makes the current pose the avatar's middle guard.
+- **Auto-detect (A)** tries every dictionary on the current frame and takes the one with the most tags. Its ids
+  (small gaps filled) become the tracked set. With several tags it builds the plate layout from that frame and makes
+  the pose the neutral guard.
+- **Plates of several tags:** the id field takes `100-106`, `3,5,9` or `any`.
+  - Each tag's pose relative to the reference tag (the largest in the first frame) is learned from frames showing
+    several tags: a robust mean, each tag locked after 25 consistent views.
+  - All visible tags are then solved together: SQPnP, or a refinement from the previous frame's pose, whichever has
+    the smaller reprojection error. That removed one-frame 80 deg flips on real footage.
+  - Repeated copies of one id cannot be told apart: only the largest copy is used.
+  - The status overlay lists the tags in view, and "Use visible tags" adopts them.
+- **Opponent (top-right button):** a red, translucent mirror of the avatar 1.8 m away, standing still in the same middle
+  guard (the training post is hidden while it is shown). Sessions with it shown are flagged `synthetic_opponent`.
+- **Collisions:** the shown sword stops at the post, the opponent's head / torso (slides along) and the opponent's
+  shinai.
+  - The shinai binds: no sliding off past its tip while the tracked blade is still through it.
+  - The motion between frames is checked too, so a fast cut cannot tunnel through a thin shinai.
+  - A cyan ghost shows the tracked sword. The held sword lets go 0.5 s after the tracked blade is clear.
+- **Events** (an event bus, `S.bus.on(type, fn)`), judged on the shown sword, so a parried cut cannot score:
+  - `parry`: blade meets the opponent's blade; yellow spark + vignette;
+  - `hit`: the opponent's head / torso or the post at a tracked tip speed > 1 m/s, 0.4 s debounce; green glow +
+    vignette.
+  - Counted in the HUD and recorded as `frames[].events`.
+- **Target:** a training post 1.5 m in front of the avatar. A hit (the blade touching it with the tip faster than
+  1 m/s, 0.4 s debounce) flashes green: the post glows and the view gets a green vignette. Hits are counted and
+  recorded per frame. Red is kept for the player being hit, once an opponent strikes back.
+- **Meyer square:** translucent in front of the avatar's torso; the matching hand-motion square (size / gain) is drawn
+  on the webcam view at the neutral depth.
+- **Arms:** hands only (default) or full IK arms; the body bobs while tracking is active.
+- **View:** orbit (drag; right-drag to pan; wheel to zoom), Reset view, an avatar-opacity slider (translucent by
+  default), and an upper body only.
+- **Tags without a sword.**
+  - **Show tag** opens `/api/play/tag.png?id=&dict=`, any predefined dictionary, to put on a phone or print.
+  - **Upload tag photo** sends a photo to `/api/play/tag-detect`, which reads its dictionary and id.
+  - Enter the black square's real size in mm.
+- **Recording is local first.** **Record (R)** keeps each session in IndexedDB, saved every 5 s, with per-frame
+  corners, camera-frame pose, avatar hand / sword / tip and timing.
+  - **Upload** sends it (gzip) to `POST /api/play/sessions`, stored in `data/game/sessions/<id>/session.json`
+    and `index.csv`, apart from the recordings, judge episodes and SVM captures.
+  - Setting `PLAY_UPLOAD_TOKEN` makes uploads require that token.
+- **The camera feed is recorded too** (MediaRecorder, webm, 10 or 4 Mbit/s, about 75 MB per minute at high
+  quality). It is kept in IndexedDB in 1 s pieces and uploaded after the session in 8 MB requests (under
+  Cloudflare's 100 MB request limit) to `POST /api/play/sessions/<id>/video?offset=`. A broken upload resumes
+  where the server stopped. The result is `feed.webm` + `video.json` next to `session.json`.
+- **`make play-analyse`** (`analysis/play_session.py`, every new session or `SESSION=<id>`) analyses the feed
+  offline:
+  - re-detects the tag in the footage;
+  - aligns it with the browser's frames (0.2 px in the test);
+  - fits the webcam's intrinsics from the tag views (Zhang on the tag square; for stereo also R, T);
+  - re-solves every pose and compares it with the browser's;
+  - writes `analysis/{analysis.json, calib_eye*.json, poses_offline.csv, review.jpg}` with advice such as "set the
+    field of view to 65.0 deg".
+  - The full camera model (fx, fy, cx, cy) is fitted only when the tag corners cover >= 60 % of the image.
+    Otherwise the principal point stays at the centre and only f, k1, k2 are fitted: a plate held mid-frame left
+    the principal point swinging by hundreds of pixels between view subsets, while the constrained fit gave a
+    65.2 +- 2.2 deg field of view.
+  - `--ids` / `--dict` override a session recorded with the wrong tag settings.
+  - Tested with the browser's field of view deliberately wrong (75 deg against the true 65 deg):
+    - the fit recovered fx 1004.2 px (truth 1004.6, 65.02 deg);
+    - it reported the browser's depths 17 % short;
+    - the re-solved poses were 1.8 mm from ground truth.
+- **`make play-vendor`** caches OpenCV.js on the server; otherwise the page loads it from docs.opencv.org.
+- **Browser cameras need https or localhost:** use the Cloudflare tunnel or `http://localhost:8080/play-sandbox`.
+
+**Tested** in headless Chromium, with a synthetic video of a 50 mm tag on a known path as the webcam:
+- **Mono, 960 px processing:** 1.9 mm median position error (4.6 mm at the 95th percentile), 0.3° orientation
+  error, no flips.
+- **Stereo, 640 px per eye** (tag about 25 px across): 5.7 mm and 2.3°, with one eye kept in 8 % of frames
+  because the two eyes disagreed.
+- **Triangulating the corners instead:** 18 mm and 17°, because the baseline is 6 cm. It is recorded only as a
+  check (`p_tri`).
+- Record, local save, upload and tag-photo reading also worked.
+- Speed: about 45 ms per detection there, on a software GPU on a loaded machine; a laptop browser should be
+  several times faster.
+
+### 6f. Recording exchanges (`/play-record-data`)
+
+The same page in a recording mode (not linked): one player records BOTH fencers of an exchange, tempo by tempo.
+1. **Tempo 1:** you are A (blue). Match the cyan start pose (hold 0.4 s), then act. The tempo ends when the blade
+   rests after moving, or 0.25 s after it reaches the target.
+2. **Switch:** the view turns to behind B (red); A's action loops while you match B's start pose.
+3. **Tempo 2:** A's action replays in sync while you control B (parry, riposte).
+4. **And so on,** alternating, each tempo starting where that fencer's track ended. A ring + arrow mark the fencer
+   in focus.
+
+Rules:
+- **Collisions:** both blades and bodies collide for the live AND the replayed fencer (binds, swept checks, release
+  as in the sandbox).
+- **Parries:** a parry of a replayed attack deletes the attacker's keyframes after the contact and freezes their blade
+  in the bind until their next tempo. Contact that already exists when a tempo starts is not a new event.
+- **Hits:** a hit by the live fencer is provisional, answered in the opponent's tempo. A hit by the replayed fencer
+  is final and ends the exchange; another hit within 0.15 s makes a double.
+- **E** ends the exchange; **Space** ends a tempo; **P** plays the full keyframe playback (slider, speed).
+- **Example:** "Load example: Liechtenauer's Zornhau" builds a scripted exchange with the same engine:
+  - A cuts a Zornhau from the right shoulder at the head;
+  - B counters with a Zornhau into the bind (A frozen there) and thrusts;
+  - A holds, so B's thrust lands.
+  - Labels: `A:attack:zornhau / B:parry+riposte:thrust / A:hold`, B wins.
+- **No reward values are stored:** labels carry binary flags per fencer (win / loss / double / hit_given / hit_taken /
+  hit_given_provisional / parry). The RL side multiplies them by weights it chooses, so the values can change
+  without re-recording.
+
+**File** (`shinai-exchange-v1`; IndexedDB, uploaded to `data/game/exchanges/<id>.json` + `index.csv`):
+- shown and wanted (tracked) keyframes per fencer;
+- tempos with action labels (attack / parry / parry+riposte / hold + the cut: zornhau, oberhau, scheitelhau,
+  unterhau, zwerchhau, mittelhau, thrust, from the tip path in the fencer's own frame and how far the blade turns);
+- events (blade_contact / parry with removed keyframes, hit final / provisional);
+- outcome and binary label flags.
+
+`make play-exchanges` (`analysis/play_exchanges.py`) turns them into `data/game/exchanges_dataset.csv`:
+- two perspectives per exchange, in the sparring dataset's frame and columns, so
+  `python -m policy.train --data data/game/exchanges_dataset.csv` trains on it;
+- per-row labels: tempo, action, cut, the opponent's tempo / action, events, stuck, outcome, and binary flags
+  (ev_hit_given / ev_hit_taken / ev_parry per step, win / loss / double on the last step).
+
+It also writes `exchanges_rl.jsonl`: event timelines as binary flags with times. The reward = weights . flags is
+chosen in the RL code.
+
+**Synthetic exchanges (`make play-synth`, `analysis/synth_exchanges.py`, tools venv + the web UI on :8080).**
+- **Generation:** random combinations of a scripted technique library run through the REAL engine (runScripted in
+  headless Chromium), so physics, events and labels are exactly a recording's.
+  - Attacks: zornhau, oberhau_left, scheitelhau, unterhau_right, zwerchhau, thrust.
+  - Answers: counter_zornhau, high_block, side_block, late_block, none, counter_attack; ripostes: thrust, cut, none.
+  - Third tempo: hold, or counter-parry + thrust.
+  - Random speed, defence timing, target offsets and hand noise.
+- **Storage:** written to `data/game/exchanges_synth/` (meta.synthetic, meta.intent), kept apart from real runs and
+  every capture. Training rows go to `data/game/synth/` and the files are browsable under "Synthetic" in
+  `/play-back-gallery`.
+- **First batch** (300 exchanges, seed 0, 50 s): 46,488 rows. Read it as a test of the scripted library and the
+  labeller, not of fencing.
+  - Outcomes: A wins 168, double 24, B wins 8, no final hit 100.
+  - Parry rate by answer: high block 0.62, plain guard 0.41, counter-Zornhau 0.37, side block 0.29, late block
+    0.24, counter-attack 0.13.
+  - The attack cut label matched the scripted intent in 80 %: oberhau_left only 11 / 40 (read as scheitelhau /
+    zwerchhau / unterhau), zornhau and zwerchhau partly swapped. Ripostes: 35 %.
+
 ### 6c. Gallery
 
 `make gallery` (after `make fights` / `fights-synth`) builds `data/gallery/manifest.json` with 5 s preview loops and
@@ -579,6 +729,21 @@ Intel Arc Pro B60) and answer a live, tracked human.
   `openvino` (`--device GPU` for the B60). `make policy-replay` is a dry run without a camera (a recorded opponent
   replays); `make policy-bench` times one step.
 
+**Self-play in MuJoCo (`make policy-duel`, `policy/duel.py`).**
+- **Setup:** two copies of the policy fence each other. Fencer A stands at the camera origin; fencer B stands
+  1.42 m in front (the data's median opponent distance), turned around. Each sees the other's sword and body in its
+  own frame.
+- **Scoring:** blade contacts and hits, with simplified fight_keyframes rules.
+- **Outputs:** a two-view MuJoCo video, a CSV and a JSON, in `data/fights/<dataset>/policy_duel/`. `--udp`
+  streams both swords to the live viewer. The gallery shows the videos under `#selfplay`.
+
+What it showed:
+- **Temporal ensembling every step (`--replan 0`) runs away.** The policy's own output feeds back as its next
+  "own velocity", and the tip runs to the 30 m/s speed cap within about 3 s, even with no opponent.
+- **Re-planning every 4 steps is stable,** so it is now the runtime default (`Runner(replan=4)`, `serve --replan`).
+- **Stable self-play collapses to rest.** Both fencers settle into the same tip-down rest pose within about 10 s
+  and stop: 0 hits in 5 × 30 s. The policy has learned "rest between exchanges" better than "fence".
+
 **On the GPU box:** `make policy-bundle` here, copy `data/models/policy_bundle.tgz` and untar it into
 `data/models/` there. Then either:
 - **Docker:** `docker compose --profile policy run --rm policy-train` (3070 Ti, NVIDIA container toolkit) and
@@ -621,7 +786,7 @@ recorded or BC opponents) is not built yet.
 ## 7. Layout
 
 ```
-shinai/                 tracker: camera, pose, kalman + rigid_kf, tracker, stream, recording, guard_features, web UI
+shinai/                 tracker (web UI: /, /tutorial, /gallery; /play-sandbox game prototype, not linked): camera, pose, kalman + rigid_kf, tracker, stream, recording, guard_features, web UI
 shinai/config/swords.json   sword / tag geometry (edit to match your build)
 viz/mujoco_viewer.py    MuJoCo viewer (ghost, uncertainty bubbles, measurements; CSV + judge recording)
 capture/                record.py (takes, raw high-fps), svm_guards.py (guard prompter)

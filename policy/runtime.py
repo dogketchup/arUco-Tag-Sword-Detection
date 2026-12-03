@@ -67,14 +67,22 @@ def make_backend(bundle, backend='torch', device='auto'):
     raise ValueError(backend)
 
 
+REPLAN = 4    # steps of each chunk executed before predicting again (0 = temporal ensembling every step)
+
+
 class Runner:
     """Feeds the policy its own previous output as its sword state (closed loop), the other sword and body as
-    observed, and executes the predicted chunks with temporal ensembling (overlapping chunks averaged, older
-    predictions weighted exp(-ens_k * age)). Safety: fixed blade length, speed limits and a workspace box from the
-    training data (meta.json)."""
+    observed, and executes the predicted chunks. Two modes:
+      replan > 0 (default 4): execute the first `replan` steps of a chunk, then predict a new one.
+      replan = 0: predict every step and average the overlapping chunks (temporal ensembling, older predictions
+                  weighted exp(-ens_k * age)).
+    Ensembling with ens_k = 0.1 is UNSTABLE in closed loop: the policy's own output becomes its next "own velocity"
+    input, the model extrapolates it, and the tip runs to the speed cap within ~3 s, even with no opponent
+    (policy/duel.py). Re-planning every 4-8 steps is stable (tip median 0.3-0.5 m/s in self-play). Safety in every
+    mode: fixed blade length, speed limits and a workspace box from the training data (meta.json)."""
 
-    def __init__(self, infer, meta, ens_k=0.1):
-        self.infer, self.meta, self.ens_k = infer, meta, ens_k
+    def __init__(self, infer, meta, ens_k=0.1, replan=REPLAN):
+        self.infer, self.meta, self.ens_k, self.replan = infer, meta, ens_k, replan
         self.w, self.h = meta['w'], meta['h']
         self.blade = meta['blade_len']
         self.lo, self.hi = np.array(meta['bounds_lo']), np.array(meta['bounds_hi'])
@@ -100,15 +108,22 @@ class Runner:
         f = step_features(self.own(), other, body)
         self.hist = (self.hist + [f])[-self.w:]
         obs = np.stack([self.hist[0]] * (self.w - len(self.hist)) + self.hist)[None].astype(np.float32)
-        t0 = time.perf_counter()
-        off = np.asarray(self.infer(obs))[0]
-        self.lat.append(time.perf_counter() - t0)
-        self.chunks.append((self.k, self.p + off))
-        self.chunks = [c for c in self.chunks if self.k - c[0] < self.h]
-        # chunk made at step k0 predicts k0+1 .. k0+h, so index k-k0 is step k+1; oldest first, weight exp(-ens_k*i)
-        preds = np.array([abs_[self.k - k0] for k0, abs_ in self.chunks])
-        wts = np.exp(-self.ens_k * np.arange(len(preds)))
-        nxt = (preds * wts[:, None]).sum(0) / wts.sum()
+        if self.replan and self.chunks and self.k - self.chunks[-1][0] < self.replan:
+            k0, plan = self.chunks[-1]                   # keep executing the current chunk
+            nxt = plan[self.k - k0].copy()
+        else:
+            t0 = time.perf_counter()
+            off = np.asarray(self.infer(obs))[0]
+            self.lat.append(time.perf_counter() - t0)
+            self.chunks.append((self.k, self.p + off))
+            self.chunks = [c for c in self.chunks if self.k - c[0] < self.h]
+            if self.replan:
+                nxt = self.chunks[-1][1][0].copy()
+            else:
+                # chunk made at step k0 predicts k0+1 .. k0+h, so index k-k0 is step k+1; oldest first, exp(-ens_k*i)
+                preds = np.array([abs_[self.k - k0] for k0, abs_ in self.chunks])
+                wts = np.exp(-self.ens_k * np.arange(len(preds)))
+                nxt = (preds * wts[:, None]).sum(0) / wts.sum()
         nxt = self._safe(nxt)
         self.v = (nxt - self.p) * RATE
         self.p = nxt

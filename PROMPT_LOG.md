@@ -3347,3 +3347,566 @@ and pushed them to `sparring-analysis`.
 
 **Summary of what was done (prompt 155):** committed the walkthrough notebook, the discrete-guard analysis, its tests,
 README / docs / Makefile changes and the log, and pushed them to `sparring-analysis`.
+
+## Prompt 156 (2026-12-03)
+
+> pull it on the jupyter server
+
+**Summary of what was done (prompt 156):**
+- On the Jupyter server clone (/app/projects/arUco-Tag-Sword-Detection), fetched `sparring-analysis` and
+  fast-forwarded 6b573e0 -> fe73a45.
+- The notebook uploaded earlier was byte-identical to the committed one, so it was removed before the merge and
+  git now tracks it. The working tree is clean; data/ links and trained models are untouched.
+
+## Prompt 157 (2026-12-03)
+
+> run fights-guards on the jupyter server
+
+**Summary of what was done (prompt 157):**
+- Uploaded to the server's shinai_data/fights/: guard_svm_proba.joblib (sklearn 1.9.1, joblib 1.6.0 and numpy 2.5.5
+  match on both machines) and shinai_takes_20261129/fight_dataset.csv.
+- Ran `make fights-guards PY=<server conda python>` in the server clone: exit 0, 1.9 s.
+- Results match the local run exactly: 87 holds, 36 transitions; accuracy stay 0.361 / prior 0.25 / Markov 0.139 /
+  logreg 0.25; 4 primitives.
+- All 7 outputs written to data/fights/shinai_takes_20261129/ on the server.
+
+## Prompt 158 (2026-12-03)
+
+> what fooder is th juoyter file?
+
+**Summary of what was done (prompt 158):** answered with the notebook's location on the Jupyter server (Jupyter
+root /app/projects -> arUco-Tag-Sword-Detection/notebooks/policy_training_walkthrough.ipynb, plus the lab URL) and in
+the local repo (notebooks/).
+
+## Prompt 159 (2026-12-03)
+
+> is there a mujoco visuallizer we can add to the results to see the infrence of two sword imiatation policies?
+
+**Summary of what was done (prompt 159):**
+- New policy/duel.py and `make policy-duel`: two imitation policies fence each other.
+  - Fencer A sits at the camera origin; B stands 1.42 m in front (data median), turned 180 deg. Each observes the
+    other's sword and body in its own frame.
+  - Contact / hit scoring with simplified fight_keyframes rules.
+  - Outputs a two-view MuJoCo video (side, behind A) with tip trails, contact marker, hit flashes and score, plus
+    CSV and JSON; `--udp` streams sword_1 / sword_2 to the live viewer; `--runs N` summary.
+- Installed mujoco and imageio-ffmpeg in the tools venv (/mnt/shared).
+- Finding 1, a runtime bug: temporal ensembling (ens_k 0.1) is unstable in closed loop.
+  - Even alone, the tip reaches 24 m/s median within ~3 s. The own output feeds back as velocity, and the residual
+    over constant velocity integrates it.
+  - Variants tested alone (tip p50): ensemble 0.1 24.4 m/s; newest-weighted ensembling 0.01; velocity fed back
+    x0.5 0.00, x0.8 21.4; re-plan every 4 / 12 steps 0.29 / 0.49; ens 0.02 0.08, 0.05 11.5.
+- Fix: policy/runtime.Runner(replan=4) is now the default (execute 4 steps of a chunk, then re-predict).
+  `--replan` added to serve and duel; replan 0 = the old ensembling.
+- Finding 2, behaviour: stable self-play collapses to rest.
+  - Both settle into the same tip-down rest pose within ~10 s and stop.
+  - 5 runs x 30 s: 0 hits, 0.4 contacts/min, tip median 0.37 m/s in every run.
+- Gallery: new section `#selfplay` (analysis/gallery_build.selfplay_section) with both videos, the stable one and
+  the runaway one, with stats and method; rebuilt and served (200).
+- Notebook: section 9 has a replan slider and explains the instability; a short self-play section was added.
+  Re-tested on the server (all demos, 0 errors). runtime.py and the notebook were uploaded to the server clone
+  (uncommitted there).
+- Tests: test_policy.py adds replan cadence and duel frame mirroring (7 passed, 1 skipped).
+- README 6d updated. Not committed.
+
+## Prompt 160 (2026-12-03)
+
+> could building a two tempo webgl game that uses a single aruco tag as a position/motion tracker to control a wii inspired avatar and toggle between attack and defnce on each temp switch be a plausible way to capture extra data for sword interactions
+
+**Summary of what was done (prompt 160):** answered only (feasibility assessment), nothing built. See the reply: yes as
+a complement (reaction / timing data against a fully known opponent, free labels, same frame as live deployment), not a
+replacement (no bind or contact, screen behaviour, bot-biased). Recommended the existing cube over a single flat tag,
+reusing the tracker + web UI (three.js) + recording format, and storing game data separately from captures.
+
+## Prompt 161 (2026-12-03)
+
+> see wii sports resort kendo
+
+**Summary of what was done (prompt 161):** answered only.
+- Mapped the Wii Sports Resort Swordplay mechanics (1:1 MotionPlus sword orientation, directional block with stagger,
+  slice-the-direction prompts) to data value: angle-labelled parries, direction-labelled cuts, attack / defence tempo.
+- Noted the Wii tracked orientation only (no position), while the tag tracker gives full 6-DoF.
+- Proposed an original game using those mechanics (no Nintendo names, Miis, art or stages), built on the existing
+  tracker + three.js web UI.
+
+## Prompt 162 (2026-12-03)
+
+> webui ui would need to record game locally and then send data to main server lets build just player controller first, I dont have the shinai sword on me so will need to have an aruco tag image upload feature(my laptops web cam to solve that issue) also these endpoints can exist on the same server but the landing page shouldn't have any links to it, let local webclient have a dropdown for for choosing cameras(either stereop or mono)
+
+**Summary of what was done (prompt 162):**
+- New shinai/web/play.py, hooked into shinai/web/server.py. Routes:
+  - GET /play;
+  - /play/opencv.js (local cache);
+  - /api/play/tag.png (any predefined dictionary, with quiet zone);
+  - /api/play/calibration (calibration/stereo.json);
+  - GET / POST /api/play/sessions (gzip upload -> data/game/sessions/<id>/session.json + index.csv; optional
+    PLAY_UPLOAD_TOKEN; id validation; 64 MB limit);
+  - POST /api/play/tag-detect (photo -> dictionary + id across 22 dictionaries).
+  - Errors return 500 instead of dropping the connection. Not linked from / (tested).
+- New static/play.html + play.js. Tracking runs in the browser with OpenCV.js 4.10: aruco_ArucoDetector,
+  solvePnP IPPE_SQUARE.
+  - Camera dropdown; mono or stereo (side by side); resolution and processing width.
+  - Mono intrinsics from a FOV slider or "Calibrate depth" at a known distance.
+  - Stereo averages both eyes' IPPE poses; when the eyes disagree by > 30 deg, the larger view is kept.
+  - One-Euro position filter and flip hold.
+  - Neutral pose (N) -> middle guard. Camera-to-avatar mapping = 180 deg about the camera z.
+  - Original rounded avatar with two-bone IK arms, shinai, tip trail, training post.
+  - HUD; local recording to IndexedDB (autosave 5 s); session list with upload (gzip) / download / delete.
+  - Tag tools: show tag, upload tag photo; settings kept in localStorage.
+- Bugs found and fixed while testing:
+  - OpenCV.js module is a thenable: resolving or returning it froze the page; it is now wrapped.
+  - Server HEAD request unsupported (local cache check removed).
+  - DICT_SIZE eager default.
+  - Calibration keys (camera1 / camera2).
+  - Session id contained a '.'.
+  - Test video tag rendered from behind (decoded as id 832).
+- Tests: Playwright + headless Chromium installed in the tools venv (/mnt/shared). A synthetic y4m fake webcam with
+  ground truth:
+  - mono 1280x720 at 960 px: 100 % seen; 1.9 mm median (p95 4.6) position, 0.3 deg orientation, 0 flips; depth
+    0.40-0.71 vs 0.40-0.70 m;
+  - stereo 1600x600 at 640 px per eye: triangulating the corners gave 18 mm / 17 deg (6 cm baseline, ~35 px
+    disparity), so the IPPE average replaced it: 5.7 mm / 2.3 deg, 8 % frames one eye kept. p_tri is recorded
+    as a check;
+  - record -> IndexedDB -> upload -> server copy OK; tag-photo upload in the UI set 4X4_50 id 12.
+  - About 45 ms per detection on headless SwiftShader on a loaded machine (load average 15).
+- tests/test_play.py (4 tests). Full suite: 96 passed, 2 skipped.
+- `make play-vendor` (OpenCV.js cached in data/vendor). data/game and data/vendor are symlinks to /mnt/shared.
+  README 6e. Test sessions deleted, test server on 8081 stopped.
+- The live tracker on :8080 (running since Dec 2) still runs the old code; it needs a restart to serve /play.
+  Not committed.
+
+## Prompt 163 (2026-12-03)
+
+> make sure we also send a recorded feed so claude can analyaze the footage and run its own calibrations if nessesary
+
+**Summary of what was done (prompt 163):**
+- /play records the camera feed with each session: MediaRecorder webm (vp9 / vp8 / mp4 fallback), 10 or 4 Mbit/s
+  or off (new "Camera feed" select). 1 s pieces go into IndexedDB (DB version 2, store 'chunks').
+  - meta.video holds the mime type, bitrate, start_t, piece count and bytes.
+  - meta.camera gains intrinsics_eye1 and the track settings.
+  - The session list shows the feed size; "Feed" downloads it; Delete removes it too.
+- Upload: the session JSON first, then the feed in 8 MB pieces (under Cloudflare's 100 MB request limit), resuming
+  from the server's size, with retries. Routes in shinai/web/play.py:
+  - GET /api/play/sessions/<id>/video;
+  - POST .../video?offset= (streamed to disk, 16 MB per piece, 4 GB max, short bodies rolled back, 409 + size on
+    a wrong offset);
+  - POST .../video/done (size check -> feed.<ext> + video.json).
+  - server.py routes video posts before the JSON size limit.
+- New analysis/play_session.py and `make play-analyse` (SESSION=, default every new session):
+  - re-detects the tag in the feed (each eye for side by side);
+  - aligns the feed with the browser frames (grid search over the processing clock t and the capture clock mt);
+  - calibrates each eye from the tag views (Zhang, k3 and tangential fixed, up to 80 views, tilt-spread check);
+  - stereo: stereoCalibrate with intrinsics fixed vs the file's baseline;
+  - re-solves poses and compares them with the browser's;
+  - writes analysis.json, calib_eye*.json, poses_offline.csv, review.jpg, and advice.
+- End-to-end test (headless Chromium, fake webcam, browser FOV deliberately 75 deg vs true 65 deg):
+  - 75 frames, feed 11.4 MB uploaded in 2 pieces;
+  - fit fx 1004.2 / fy 1000.9 (truth 1004.6), HFOV 65.02 deg, centre 637 / 361;
+  - browser depth scale 0.834 detected (expected 0.83);
+  - offline poses 1.8 mm from ground truth;
+  - alignment 0.21 px (the first version's 0.05 s match window gave 8 px; now 0.02 s);
+  - advice: "set the field of view in /play to 65.0 deg".
+  - A test harness bug (IndexedDB opened at version 1) was fixed.
+- Tests: 2 more in tests/test_play.py (feed pieces / resume / complete / token, calibration recovery). Full suite:
+  98 passed, 2 skipped. README 6e updated. Test sessions deleted, test server stopped.
+
+## Prompt 164 (2026-12-03)
+
+> restart once complete
+
+**Summary of what was done (prompt 164):**
+- The tracker on :8080 (pid 108878, detached, started by an earlier session, logging to the session scratchpad
+  tracker.log) was stopped with SIGINT and restarted with the identical command, appending to the same log. New
+  pid 158815.
+- Verified: / 200, /play 200, /play/opencv.js 200 (local cache), /gallery 200; cloudflared still running.
+- The stereo camera (32e4:2b10 -> /dev/video0) still cannot be opened by this background process, exactly as
+  before the restart (same lines at the top of the log). /dev/video0 is root:video plus a seat ACL, and the user is
+  not in the `video` group, so the tracker shows the simulated demo (--sim-fallback). Fix: `sudo usermod -aG video
+  onearm`, then log in again, or start the tracker from the desktop session. /play itself uses the player's own
+  browser camera and is unaffected. Not committed.
+
+## Prompt 165 (2026-12-03)
+
+> upload footage check feed and movements aruco tag did not seem to control it and I'm using a non standard tag as thats the only one I have on me
+
+**Summary of what was done (prompt 165):**
+- The user's session 20261203112129_47kjt9 (Firefox 161, webcam "USB2.0 HD UVC WebCam", 1280x720, 9.8 s, feed
+  5.0 MB vp8, 293 frames) had the page set to DICT_ARUCO_ORIGINAL id 0, so the tag was seen in 0 % of frames.
+- The footage shows a plate of 7 tags, DICT_ARUCO_ORIGINAL ids 100-106: a standard family, just a multi-tag plate
+  (median 6 tags per frame, ~86 px each). Layout: about 1.2 tag sides apart, 3 / 2 / 2 rows.
+- Webcam fit from the footage: about 64 deg horizontal FOV (see prompt 168 for the stable fit).
+- Built (below, prompts 166-169): plate tracking, Auto-detect, visible-tag tools.
+
+## Prompt 166 (2026-12-03)
+
+> also add 3js orbit view and make mii player translucent
+
+**Summary of what was done (prompt 166):**
+- OrbitControls: drag = orbit, right-drag = pan, wheel = zoom, damped, limited above the floor; Reset view button.
+- Avatar materials are transparent (opacity 0.45, depthWrite off) with an opacity slider; the sword stays opaque.
+
+## Prompt 167 (2026-12-03)
+
+> have an auto detct button that pulls the current tags and locations and uses that as the base pose tracker for the session
+
+**Summary of what was done (prompt 167):**
+- "Auto-detect tags in view" (key A): all 22 dictionaries are tried on the current frame and the one with the most
+  tags is kept. Its ids (gaps of up to 2 filled) become the tracked set, the plate layout is seeded from this frame,
+  and the pose becomes neutral. meta.tag.auto_detect records it.
+- Plate mode (the id field takes ranges / lists / any):
+  - per-tag layout relative to the reference tag, learned robustly and locked after 25 views;
+  - joint SQPnP over all learned tags, plus a warm-started ITERATIVE refinement, with the lower reprojection
+    error kept;
+  - overlay of every tag (green learned, yellow learning, * = origin);
+  - HUD lists tags in view and the plate progress; "Use visible tags"; "Reset plate layout";
+  - a tag photo with several tags sets all its ids.
+- Frames now record px per eye as [{id, c}] and n_tags; meta.tag.layout is saved.
+- analysis/play_session.py handles id sets, the new px format and the reference tag.
+- Test on the user's real footage (converted to a fake webcam), from the id 0 setting:
+  - the HUD showed "in view: 100-106"; Auto-detect -> 100-106, 6 in view, gaps filled, one plate;
+  - plate pose in 96 % of frames, typically 5-7 tags per solve, 104 learned later;
+  - first version: 6 % of frames had > 30 deg orientation jumps (two one-frame 79 deg mirrored solutions), so the
+    warm-start candidate was added -> 0 % > 30 deg, p99 21 deg;
+  - layout matches the offline estimate.
+
+## Prompt 168 (2026-12-03)
+
+> also remove player's legs
+
+**Summary of what was done (prompt 168):**
+- Legs (and their material) removed; a soft shadow disc instead.
+- Also in this stretch, the offline calibration fix: on the user's footage the full model's principal point was
+  unstable (cx 244 +- 30, cy 145 +- 245 over 5 view subsets).
+  - play_session.calibrate now uses the full model only at >= 60 % image coverage (6x4 cells). Otherwise the centre
+    is fixed and fx = fy, giving fx 1002 +- 43 / hfov 65.2 +- 2.2 deg on the first session and 63.2 +- 2.3 on the
+    replay.
+  - Advice names the coverage. `--ids` / `--dict` overrides added.
+  - The user's session was analysed with --ids 100-106: constrained fit fx 993.7, hfov 65.6 deg, rms 0.71 px,
+    coverage 54 % -> data/game/sessions/20261203112129_47kjt9/analysis/.
+- Test sessions removed (the user's session kept); 98 passed, 2 skipped.
+- Regression e2e (synthetic single tag): 1.9 mm / 0.3 deg, feed upload OK.
+
+## Prompt 169 (2026-12-03)
+
+> I have an extra evenly spaced aruco tage but they are all the same number will that still work?
+
+**Summary of what was done (prompt 169):**
+- Answered. Repeated ids cannot be told apart, so they would corrupt a learned plate. The page now keeps only the
+  largest copy of a repeated id and says how many copies it ignored. Recommended the unique-id plate (100-106).
+- Possible later: copies mounted rigidly WITH the unique plate can be identified by position.
+- Not committed; the live server serves the new page without a restart (static files).
+
+## Prompt 170 (2026-12-03)
+
+> check upload
+
+**Summary of what was done (prompt 170):**
+- The only upload since prompt 165 is the user's FIRST session (20261203112129_47kjt9) sent again at 06:38: same id,
+  created 06:21 with play-0.1, tag id 0, seen 0 / 206. The feed was already complete, so only session.json was
+  re-sent; the analysis is intact. No new recording with the new page yet.
+- Fix: a re-upload replaces its index.csv row (it appended a duplicate); the duplicate row was removed.
+- Live tracker restarted with the same command (play.py changed); /, /play (new page), /play/opencv.js, /gallery and
+  /api/play/sessions all return 200. Still the simulated demo (camera permission, see prompt 164). Not committed.
+
+## Prompt 171 (2026-12-03)
+
+> also have a pop up or or notification let the user know too press use visible tags because that worked
+
+**Summary of what was done (prompt 171):**
+- /play shows a banner over the 3D view when tags of the chosen dictionary are in view for > 1.2 s but none is
+  tracked. It names the ids in view and the ids being tracked, and has "Use visible tags" and "Auto-detect" buttons
+  plus a x (mute 15 s). It hides itself as soon as tracking works.
+- "Use visible tags" now fills small id gaps like Auto-detect (a tag hidden by a finger still joins the plate) and
+  sets the neutral pose.
+- Tested on the user's footage with id 0: banner after ~1 s ("6 tags in view (ARUCO_ORIGINAL 100-105), but you are
+  tracking 0 ..."); the click started tracking (5 tags, plate) and the banner went away; no page errors.
+- Static files only: live on /play after a reload, no restart. Not committed.
+
+## Prompt 172 (2026-12-03)
+
+> check now
+
+**Summary of what was done (prompt 172):**
+- Two new sessions with the new page (play-0.2), both with their feeds (vp8, 21.1 MB / 26.5 MB, complete):
+  - 20261203113759_e4qin4: 40.6 s, 856 frames, 21 fps, detection 31 ms;
+  - 20261203114005_oosdyk: 51.1 s, 1226 frames, 24 fps, detection 28 ms.
+  - Both via "Use visible tags": ids 38,100-101,103,105-106 (a stray tag 38 never learned; 102 and 104 missing,
+    from before gap filling). Plate layout 5 tags locked, origin 101.
+  - Plate pose in 96 / 97 % of frames, usually 4-5 tags per solve; avatar tip moved over 1.5 x 0.8-1.2 x 0.9-1.6 m.
+  - Orientation steps > 30 deg in 1.5 % / 3.6 % of frames, mostly with 2-3 tags, some with 4-5. 4 / 10 of them were
+    one-frame out-and-back glitches; the rest look like fast real turns.
+- Tag size was left at 50 mm (not measured), so the depths are scaled by 50 / true mm.
+- Camera fit: unstable from this footage.
+  - Single-tag views gave hfov 51 vs 83 deg.
+  - New plate calibration (analysis/play_session.py: plate_layout = camera-free flat layout from homographies,
+    plate_views, calibrate_plate with a 6-subset fx spread) gave 70.6 deg (spread 5.5 %) and 56.2 deg (9.0 %),
+    rms 1.8 px, both flagged weak.
+  - Cause: the plate rarely tilted beyond ~30 deg (tilt p90 27-33 deg), so focal length and distance trade off.
+  - Needed: a short calibration clip with 30-60 deg tilts across the whole frame, or a measured distance
+    ("Calibrate depth").
+- Session index now shows the id list (it showed None for plates); fixed in play.py and rewritten for existing
+  rows. Live server restarted (all routes 200).
+
+## Prompt 173 (2026-12-03)
+
+> when tracking active have player bob up and down, also remove arms and wrists and leave that hands, no need to calculate IK
+
+> actually just add it as an options for arm visualiozation   (follow-up while working)
+
+**Summary of what was done (prompt 173):**
+- New "Arms" option: "hands only" (default; hands sit on the hilt, no IK, arm meshes hidden) or "full arms (IK from
+  the shoulders)". The shoulders follow the bob.
+- Head, eyes and torso are in a body group that bobs (1.4 Hz, 2.5 cm, eased in / out over ~0.4 s) while a pose is
+  tracked; the shadow shrinks with the bounce.
+- Checked in headless Chromium: both modes render, no page errors. Not committed.
+
+## Prompt 174 (2026-12-03)
+
+> shift hands up onto shinai handle
+
+**Summary of what was done (prompt 174):** in play.js both hands sit on the handle: the right (lead) hand just below
+the tsuba (0.16 m along the sword), the left at the pommel end (0). Before, the right hand was at the pommel and the
+left hand 16 cm below the handle. Same targets for the IK arms. Checked in headless Chromium (both arm modes, no
+errors). Static file: live after a reload of /play. Not committed.
+
+## Prompt 175 (2026-12-03)
+
+> add meyer square translucent overlay to webcam view to visualize scaling
+
+> add add same scaling to torso   (follow-up while working)
+
+**Summary of what was done (prompts 175):**
+- Meyer's cutting square (square + diagonals + vertical + horizontal) with one scaling for both views:
+  - on the avatar: a translucent square of the chosen size (slider 0.4-1.6 m, default 0.9) in front of the torso at
+    the hands' depth, 20 cm above the middle-guard hand point;
+  - on the webcam view: the square the hands must sweep to fill it, size / motion gain (0.6 m at gain 1.5), at the
+    neutral pose's depth, projected with the page's camera model. Labelled with the hand-motion size, depth, the
+    avatar size and px/cm.
+  - A corner of the webcam square = the same corner of the avatar's square. On / off checkbox (remembered).
+- A first version (a 0.9 m square at hand depth on the webcam only) projected larger than the frame at ~55 cm; this
+  led to the shared scaling.
+- Checked in headless Chromium: both squares render, no page errors. Static files: live after a reload. Not committed.
+
+## Prompt 176 (2026-12-03)
+
+> when target is hit add a little red flash
+
+**Summary of what was done (prompt 176):**
+- Hit test on the training post (target), each frame: closest distance between the blade (tsuba -> tip) and the
+  post's axis < post radius + blade radius, tip speed > 1 m/s, 0.4 s debounce.
+- A hit gives the red flash: the post glows red (emissive, fades over 0.25 s) and a soft red inset vignette fades
+  over the view.
+- HUD counts hits; frames[].hit = {speed_mps, at}; meta.target describes the post.
+- The post moved from 1.9 to 1.5 m in front of the avatar so it can be reached without a full lunge.
+- Tested with a scripted swing: a fast sweep (~5 m/s) -> exactly 1 hit + flash; creeping at < 1 m/s -> 0; no page
+  errors. A test hook S.debug = {checkHit, THREE} was added. Static files: live after a reload. Not committed.
+
+## Prompt 177 (2026-12-03)
+
+> rename this play-sandbox,hitting oponent should flash greem
+
+**Summary of what was done (prompt 177):**
+- The page is now /play-sandbox (title "Play Sandbox", VERSION play-sandbox-0.3). /play answers 302 to
+  /play-sandbox; OpenCV.js at /play-sandbox/opencv.js (old path kept). The /api/play/* routes are unchanged, so
+  sessions and uploads keep working.
+- README 6e, the Makefile, server.py / play.py docstrings and the play_session.py advice text use the new name. Still
+  not linked from the landing page (checked).
+- Hits on the opponent (for now the training post) flash GREEN (post glow + green inset vignette); red is kept for
+  the player being hit once an opponent strikes back. HUD says "hits: N".
+- Live server restarted. Checked on :8080: /play-sandbox 200, /play -> 302, opencv.js 200, sessions 200. The scripted
+  swing through the redirected URL gave 1 hit with the green vignette, slow contact 0 hits, no page errors.
+  Tests: test_play.py 6 passed. Not committed.
+
+## Prompt 178 (2026-12-03)
+
+> meyer square on webcam not centered keep centered
+
+**Summary of what was done (prompt 178):** the webcam Meyer square is centred in the camera image (on the ray through
+the image centre) at the neutral pose's depth, instead of on the hands' neutral position. Its size is unchanged
+(avatar size / gain). Checked in headless Chromium: the diagonals cross at the frame centre, no page errors. At
+the defaults (0.9 m / gain 1.5 = 60 cm at ~55 cm) it is taller than the frame. Static file: live after a reload.
+Not committed.
+
+## Prompt 179 (2026-12-03)
+
+> move starting arm hand shiani position back
+
+**Summary of what was done (prompt 179):** the avatar's neutral hand / shinai position (HAND_REST) moved 14 cm back
+toward the body (z -0.38 -> -0.24 m); the avatar's Meyer square follows it (same depth as the hands). Checked
+in headless Chromium in both arm modes, no page errors. Static file: live after a reload. Not committed.
+
+## Prompt 180 (2026-12-03)
+
+> when collision happens keep blade stuck to collider and have ghost overlay
+
+**Summary of what was done (prompt 180):**
+- Collision with the post (blade guard -> tip within the post radius + blade radius, or the hands inside it): the
+  SHOWN sword stops at the surface.
+  - Bisection between the last free pose and the tracked pose (hand lerp + slerp, 12 steps) keeps the furthest
+    non-penetrating pose; the next frame starts from it, so the blade slides along the post.
+  - With no free pose to start from, the hands are pushed straight out.
+- A cyan translucent ghost sword (opacity 0.45, drawn on top) shows the tracked pose while the sword is held; it
+  disappears when the tracked blade leaves the post. Hands sit on the shown sword.
+- Hits and the trail still use the tracked swing. Frames record the tracked pose plus stuck = 1 and tip_shown while
+  held (meta.target.doc).
+- Scripted sweep through the post (61 frames): tracked inside 12 frames, held in exactly those 12, shown tip inside
+  the post 0 times, free after leaving; the screenshot shows the gold sword at the post and the cyan ghost through
+  it; no page errors. Static file: live after a reload. Not committed.
+
+## Prompt 181 (2026-12-03)
+
+> add a button overlay in top right that shows a mirror avatar in red, keep still for now, oponent's shinai should stop our shinai, have event system for parry or target hit
+
+**Summary of what was done (prompt 181):**
+- Top-right "Opponent: ON / OFF" button (remembered): a red, translucent mirror of the avatar (cloned body, hands on
+  a red-bladed shinai in the same middle guard), 1.8 m away and turned to face the avatar, standing still. The post
+  is hidden while it is shown. Recording sets meta.synthetic_opponent / meta.opponent when it is shown, and
+  frames[].opponent = 1.
+- Colliders: the post (cylinder + hands inside), the opponent's shinai (capsule), head (sphere), torso (capsule), all
+  in world coordinates. The collision (shown sword stops, cyan ghost = tracked) uses all of them:
+  - the opponent's shinai BINDS (anchor kept at the pre-contact pose);
+  - SWEPT check: the motion from the last shown pose to the tracked pose is sampled (12 + bisection), because a
+    12 m/s cut crossed the thin shinai between two frames and tunnelled (bound for 1 frame -> 6, i.e. the rest of
+    the cut);
+  - release: once the tracked blade has been clear for 0.5 s.
+- Event bus (S.bus.on / emit): 'parry' (blade meets the opponent's blade: yellow spark at the contact point + yellow
+  vignette) and 'hit' (opponent head / torso or post, tracked tip > 1 m/s: green glow on the target + green
+  vignette), judged on the SHOWN sword, so a parried cut cannot score. 0.4 s debounce per collider. HUD: hits,
+  parries, last event. frames[].events = [{type, t, with | target + part, speed_mps, at}].
+- Scripted tests: cut into the opponent's blade -> 1 parry, held 6 frames, 0 hits; high thrust -> hit on the head
+  (3.2 m/s), held 5 frames; post sweep held 43 frames, shown tip never inside, released 0.5 s after the tracked blade
+  cleared. Screenshots show the spark, ghost, green glow. No page errors. README 6e updated. Not committed.
+
+## Prompt 182 (2026-12-03)
+
+> flip webcamview to mirror what it shows now
+
+**Summary of what was done (prompt 182):**
+- The camera inset is mirrored by default (selfie view): the canvas transform flips the image, tag outlines, axes
+  and the Meyer square. Text stays readable: tag ids via label(), drawn unflipped at the mirrored spot; the Meyer
+  label moved to the view's top-left.
+- "Mirror the camera view" checkbox (remembered) to switch back. Display only: tracking, the controller mapping and
+  recordings are unchanged.
+- Checked in headless Chromium: the tag that sits right of centre in the raw frame shows on the left, labels
+  readable, no page errors. Static files: live after a reload. Not committed.
+
+## Prompt 183 (2026-12-03)
+
+> add play-record-data where the player must get to a close enough position the the initial state, and then move thier blade to the target hitting and stopping one tempo, then it pauses, the camera switchs views to the oponent, and the oponent must do the same thing where the original action plays back, and the players last action plays back on loop, you then grab then control the opponents blade , parry and repostè, creatingvtwo tempos, then cameras and focus switch to player one where as oroginal character you do same thing, once two tempos are recorded you go back and forth until you chose to end an exchange. there should a full keyframe playbackand attacking and parrying (lichtenhour zorn strike example) and if wither oponent hits and does a simoutanious double , action ends . interactions should be labeled in the record animation file, as that file should be used to train the imitation learning policy and provide auto labeled data for the RL policy
+
+> on parry, the keyframes hitting the traget past the blade should be removed and the blade shound be frozen until the next recorning twmpo when the user gains focus, also need marker to show foucs   (follow-up while working)
+
+**Summary of what was done (prompt 183):**
+- /play-record-data (not linked; play.html + new static/play_record.js; play.js exposes window.__playAPI and an
+  S.modeHook):
+  - Flow: ready (match the start pose within 10 cm / 25 deg for 0.4 s; cyan ghost; the other fencer's last action
+    loops) -> tempo (live fencer recorded on the exchange clock while the other replays in sync) -> pause (0.9 s;
+    the camera animates to behind the other fencer) -> ...; Space ends a tempo, E the exchange, P plays back.
+  - A tempo ends when the blade rests after moving (< 0.3 m/s for 0.3 s, not before the replayed track ends), 0.25 s
+    after reaching the target, or after 6 s.
+  - Physics: generic per-fencer collision for the live AND the replayed fencer: both blades + both bodies, swept,
+    the blade binds, release after 0.5 s.
+  - Events: blade_contact (defender = the fencer answering a replayed action in progress; parry ->
+    removed_keyframes + frozen) and hit (final when by the replayed fencer, provisional when by the live one; double
+    within 0.15 s). Contacts existing at a tempo start (a frozen bind) are not new events.
+  - Parry: the replayed attacker's keyframes after the contact are deleted and its blade frozen in the bind until
+    its next tempo.
+  - Focus marker: a cyan floor ring + bobbing arrow over the fencer in focus.
+  - Labels per tempo: action (attack / parry / parry+riposte / hold) + cut from the tip path in the fencer's own
+    frame and the blade's turn (thrust if < 25 deg turn and forward; zornhau = descending from the right starting
+    high right; oberhau / scheitelhau / unterhau / zwerchhau / mittelhau). Outcome + rewards (+1 / -1, double -0.5).
+  - Full keyframe playback (slider, speed, event flashes). Zornhau example built with the same engine.
+  - Exchange file shinai-exchange-v1 in IndexedDB, uploaded by default to POST /api/play/exchanges
+    (shinai/web/play.py save_exchange -> data/game/exchanges/<id>.json + index.csv; GET lists).
+- Debugging the example:
+  - first keyframes missed the head / no parry;
+  - the classifier called a cut a thrust (blade turn added);
+  - the parry rule used the slower blade (now: the answerer);
+  - stale contact state carried between tempos, and the frozen bind re-triggered a parry that cut B's thrust (fixed
+    with initTouching);
+  - the classifier used held keys (now only free keys);
+  - the example flag was set after the save.
+- Final example: A:attack:zornhau (provisional head hit) / B:parry+riposte:thrust (parry at 0.72 s removed 25 A
+  keyframes, A frozen) / A:hold -> B's replayed thrust lands: outcome hit by B (head), rewards A -1 / B +1. The flawed
+  test exchanges were deleted by exact id; one example exchange is kept on the server.
+- New analysis/play_exchanges.py + `make play-exchanges`: per exchange two perspectives at 60 Hz in the sparring
+  dataset's frame and columns.
+  - policy.features.load_takes reads it: 75 windows per perspective.
+  - Labels: tempo, self_action / cut, opponent_tempo / action, event, self_stuck, outcome, reward.
+  - Plus exchanges_rl.jsonl (B: parry +0.2, hit_given +1; A: hit_taken -1).
+- Tests: test_play.py adds exchange upload + dataset frames / rewards (7 passed). README 6f, Makefile. Checked in
+  headless Chromium: panel, ready state with the focus marker + start ghost, playback frames (windup, bind, thrust),
+  sandbox unaffected, no page errors. Live server restarted (/play-record-data 200, not linked). Not committed.
+
+## Prompt 184 (2026-12-03)
+
+> add play-back-gallery where locally saved runs (play-record-data shoukd send up timestamped runs to server ) can be loaded into the animation system and demos
+
+> also rewards shouldnt be baked into the labelsyet as may need to change valies binary multiplyes should be fine for now   (follow-up while working)
+
+**Summary of what was done (prompt 184):**
+- /play-back-gallery (not linked; play.html + play_record.js in a 'gallery' mode, no camera needed):
+  - Lists: Demos (Liechtenauer's Zornhau, played without uploading), runs on the server (GET /api/play/exchanges,
+    newest first, created / received time, labels, outcome; Play fetches GET /api/play/exchanges/<id>), runs saved
+    in this browser (IndexedDB).
+  - Each loads into the keyframe animation: play / pause, scrub, speed, and a clickable timeline of tempos and
+    events (seek; current item highlighted). Camera / tag / controller / recording panels and the camera inset are
+    hidden.
+- /play-record-data sends timestamped runs: ids start with the UTC timestamp, the index gains a `created` column
+  (the client's time) next to `received`. Runs saved locally but not uploaded (upload off, offline, failure) are
+  uploaded automatically when the page opens (syncUnsent).
+- Rewards are no longer baked in. labels.flags per fencer are binary: win, loss, double, hit_given, hit_taken,
+  hit_given_provisional, parry.
+  - play_exchanges.py writes binary columns (ev_hit_given / ev_hit_taken / ev_parry per step; win / loss / double on
+    the last step).
+  - exchanges_rl.jsonl holds flag events + outcome_flags; reward = weights . flags downstream.
+  - The stored example's labels were converted; README and tests updated.
+- Tested in headless Chromium:
+  - an exchange saved with upload off was not on the server, and after a reload it was (1 -> 2);
+  - gallery panels as intended; server list 2, local list 1;
+  - timeline with 7 items; a direct click on the 0.72 s parry seeks to 0.7167 (the test's case-insensitive
+    has-text('PARRY') had matched "tempo 2: parry+riposte" at 0 s);
+  - the demo does not upload; no page errors.
+  - The synced test duplicate was then deleted by exact id.
+- Live server restarted: /play-back-gallery 200, /api/play/exchanges/<id> 200 / unknown 404, landing page has no
+  play links. test_play.py: 7 passed. Not committed.
+
+## Prompt 185 (2026-12-03)
+
+> create some synthetic fencing data for bow to be analyzed
+
+**Summary of what was done (prompt 185):** (read as "for now, to be analysed")
+- play_record.js: the scripted runner is generalised to runScripted(tempos, {fromStart, noSave, synthetic})
+  (exposed on window.__playRecord); loadExample uses it.
+- New analysis/synth_exchanges.py + `make play-synth`:
+  - a technique library in each fencer's own frame: 6 attacks; 6 answers (incl. counter-attack for doubles); 3
+    ripostes; third tempo hold or counter-parry + thrust (then B holds);
+  - random speed 0.8-1.25, defence timing -0.15..+0.25 s, target offsets, 1.2 cm hand noise;
+  - each combination runs through the REAL engine in headless Chromium against the live :8080 page (no upload, no
+    IndexedDB);
+  - output: data/game/exchanges_synth/synth000_NNNN.json (meta.synthetic, meta.intent) + synth_report.json.
+- Server: GET /api/play/exchanges-synth (list with intent) and /api/play/exchanges-synth/<id> (read only). The
+  gallery has a "Synthetic" section with an attack x defence filter (36 combinations, first 200 shown). Tested; no
+  page errors. Live server restarted.
+- Batch: 300 exchanges in 50 s -> play_exchanges.py -> data/game/synth/exchanges_dataset.csv (46,488 rows, 774.8 s,
+  two perspectives) + exchanges_rl.jsonl (600 records). Kept apart from data/game/exchanges/ and all captures.
+- Findings:
+  - outcomes: A wins 168, double 24, B wins 8, ended without a final hit 100;
+  - parry rate by answer: high_block 0.62, none (the guard) 0.41, counter_zornhau 0.37, side_block 0.29,
+    late_block 0.24, counter_attack 0.13;
+  - attack-cut label vs intent 80 %: oberhau_left 11 / 40 right, the rest scheitelhau / zwerchhau / unterhau /
+    thrust; zornhau <-> zwerchhau 14 + 16 swaps;
+  - riposte label vs intent 35 %;
+  - tempos per exchange 2: 169, 3: 70, 4: 61.
+- README 6f + Makefile. Not committed.
+
+## Prompt 186 (2026-12-03)
+
+> commit push
+
+**Summary of what was done (prompt 186):** committed everything since 6b573e0 and pushed it to `sparring-analysis`:
+- the policy duel / Runner replan fix, notebook and gallery self-play section;
+- the play sandbox (/play-sandbox: tags, plates, Auto-detect, feed upload, Meyer square, opponent, collisions,
+  events);
+- the offline session analysis;
+- /play-record-data + /play-back-gallery, the exchange converter, the synthetic exchange generator;
+- tests, README, Makefile and the log.

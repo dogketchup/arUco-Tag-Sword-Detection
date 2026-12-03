@@ -357,6 +357,46 @@ def pose_section(ffmpeg, force):
     return items
 
 
+def selfplay_section(ffmpeg, force):
+    """Two imitation policies fencing each other in MuJoCo (policy/duel.py)."""
+    items = []
+    for p in sorted(glob.glob(os.path.join(ROOT, 'data', 'fights', '*', 'policy_duel', 'duel_*.mp4'))):
+        js = load(p[:-4] + '.json', {})
+        stable = 'replan' in os.path.basename(p)
+        summ = {}
+        if stable:
+            summ = load(p.rsplit('_seed', 1)[0] + '_summary.json', {})
+        stats = {'score A - B': f"{js.get('score', {}).get('A', 0)} - {js.get('score', {}).get('B', 0)}",
+                 'blade contacts': js.get('contacts', 0),
+                 'tip speed median A / B': ' / '.join(f"{v[0]} m/s" for v in js.get('tip_speed_p50_p95', {}).values()),
+                 'time at the speed cap A / B': ' / '.join(f"{100 * v:.0f} %" for v in js.get('at_speed_cap_share', {}).values()),
+                 'execution': js.get('execution', '')}
+        if summ:
+            stats[f"{summ['runs']} runs x {summ['seconds_each']:.0f} s"] = (f"hits {summ['hits_per_min']}/min, "
+                                                                          f"contacts {summ['contacts_per_min']}/min")
+        title = ('Self-play, re-plan every 4 steps (stable)' if stable else
+                 'Self-play, temporal ensembling (runs away)')
+        sub = ('two copies of the imitation policy: they settle into the same tip-down rest pose and stop' if stable else
+               "the policy's own output feeds back as its velocity: both tips run to the speed cap within ~3 s")
+        it = video_item(p, 'selfplay_' + os.path.basename(p)[:-4], title, sub, ffmpeg, at=0.0, force=force,
+                        extra={'stats': stats, 'method': SELFPLAY_METHOD})
+        if it:
+            items.append(it)
+    items.sort(key=lambda it: 'ensemble' in it['key'])
+    return items
+
+
+SELFPLAY_METHOD = [
+    'policy/duel.py: fencer A stands at the camera origin (the frame the policy was trained in), fencer B 1.42 m in front, '
+    'turned 180 deg. Each step, each policy sees its own sword (its previous output), the other sword and the other '
+    'head / torso, in its own frame.',
+    'Contact = blades within 4 cm. Hit = the outer 65 % of a blade within 3 cm of the other head / torso at > 1 m/s, no '
+    'contact in the 0.2 s before; at most one per second. Labels for looking at, not a referee.',
+    'Simulated: no part of these videos is a recording. The imitation policy has about 100 s of one fencer to learn from '
+    '(README 6d); this shows what it does on its own.',
+]
+
+
 def captures_section(ffmpeg, force):
     items = []
     for rec in sorted(glob.glob(os.path.join(ROOT, 'data', 'datasets', '*', 'captures', '*', 'recording', 'preview.mp4'))):
@@ -523,6 +563,10 @@ def build(force=False):
         {'id': 'duel', 'title': 'Duel: opponent pose (far person)',
          'blurb': "The opponent's body from YOLOv8 pose on the worn camera's footage, with the skeleton drawn. "
                   'The magenta wrist-to-wrist line orients the opponent\'s sword.', 'items': pose_section(ffmpeg, force)},
+        {'id': 'selfplay', 'title': 'Imitation policy: self-play in MuJoCo',
+         'blurb': 'Two copies of the imitation policy fencing each other (policy/duel.py). Simulated, not recorded. '
+                  'Gold = fencer A, blue = fencer B, dots = tip trail, yellow ball = blade contact, red = hit.',
+         'items': selfplay_section(ffmpeg, force)},
         {'id': 'captures', 'title': 'Guard captures', 'blurb': 'Messer guard dataset sessions (SVM training data).',
          'items': captures_section(ffmpeg, force)},
         {'id': 'analysis', 'title': 'Analysed clips', 'blurb': 'Speed / guard timelines and 3-D trajectories.',
