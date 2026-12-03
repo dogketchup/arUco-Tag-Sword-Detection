@@ -7,6 +7,11 @@ machine with an **NVIDIA RTX 3070 Ti** and an **Intel Arc Pro B60**. Any Linux m
 - **What to build on it:** `docs/RL_ON_IMITATION.md`.
 - **Code:** `policy/`.
 
+**Walkthrough notebook:** `notebooks/policy_training_walkthrough.ipynb` explains every training step with movable
+demos. It covers the data, observation, action chunk, augmentation, model, training loop, evaluation and closed loop,
+and ends by saving a bundle and benchmarking it. Open it in Jupyter Lab from the repo and run all cells; it needs
+`ipywidgets`, `matplotlib` and `pandas` as well.
+
 ## 1. What runs where
 
 ```

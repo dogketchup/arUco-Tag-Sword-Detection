@@ -3137,3 +3137,213 @@ Policy"). The table stays in docs/RL_ON_IMITATION.md, not committed.
 
 **Summary of what was done (prompt 144):** committed the device prompt, the training / inference guide and the log,
 and pushed them to `sparring-analysis`.
+
+## Prompt 145 (2026-12-03)
+
+> add password to .env file attenpt to connect to jupyter.jordanirgangportfolio.com
+
+**Summary of what was done (prompt 145):**
+- `.env` already had JUPYTER_PASSWORD, added by the user; its value was never printed. Nothing was changed in .env.
+- Logged in to https://jupyter.jordanirgangportfolio.com with Jupyter Server password login (no Cloudflare Access in
+  front). The REST API works:
+  - /api/status;
+  - kernelspecs: python3 (ipykernel), xcpp11/14/17;
+  - one idle python3 kernel;
+  - the terminals API.
+- Read-only listing of the home folder: other projects' notebooks, checkpoints, data, mujocu_sims, vjepa2.
+- No code run on the server and nothing uploaded. Running code (a GPU check) needs a kernel or terminal over a
+  websocket (websocket-client is not installed here). Uploading the CSV works over the plain contents API.
+
+## Prompt 146 (2026-12-03)
+
+> yes go
+
+**Summary of what was done (prompt 146):**
+- Installed websocket-client in .venv. Wrote a small Jupyter client (session scratchpad, jremote.py) that does
+  password login, contents upload, and runs code in a fresh kernel that it shuts down afterwards.
+- GPU probe on the server:
+  - The Jupyter server runs in a container: conda Python 3.12.7, host Arch kernel 7.2.14, 20 CPUs, 35 GB free.
+  - The RTX 3070 Ti (driver 615.78) works in torch 2.11.0+cu130. mujoco 4.0.1 and numpy 2.5.5 are installed;
+    onnxruntime, openvino and jax are not.
+  - The host has three display devices:
+    - Intel 0x4680 iGPU (i915);
+    - Intel 0xe211, Battlemage G21 = Arc Pro B60, on the `xe` driver;
+    - NVIDIA 0x2207 (3070 Ti).
+  - Only the NVIDIA card (/dev/dri/card2) is passed into the container. The B60 can't be reached from Jupyter
+    until the container also gets its /dev/dri nodes, and an XPU torch.
+- Uploaded to /app/projects/shinai_data/ (Jupyter root):
+  - fights/shinai_takes_20261129/fight_dataset_synth.csv;
+  - models/policy_bundle.tgz, unpacked to models/policy/.
+  - sha256 matches the local files.
+
+## Prompt 147 (2026-12-03)
+
+> would there be any benefit in using the b60 with its extra vram for RL or imitation
+
+**Summary of what was done (prompt 147):** answered only, no code.
+- Not for the current policy or for pose-based RL. The policy has 0.7 M parameters (well under 100 MB of VRAM) and
+  the data is 6 MB; the limit is data, not VRAM. GPU-parallel MuJoCo (MJX on JAX, MuJoCo Warp) runs on NVIDIA, so RL
+  simulation goes on the 3070 Ti.
+- The B60's 24 GB pays off for:
+  - image-based policies;
+  - large pretrained video encoders such as V-JEPA 2 (already on that server);
+  - diffusion / transformer policies;
+  - the offline detectors (YOLO-World, MobileSAM, MediaPipe; about 88 CPU-min per pass now);
+  - running alongside the 3070 Ti (train on one, simulate or serve on the other).
+
+## Prompt 148 (2026-12-03)
+
+> clone the repo there and train on the 3070ti
+
+**Summary of what was done (prompt 148):**
+- Cloned `sparring-analysis` (6b573e0, public repo, HTTPS, depth 1) on the Jupyter server into
+  /app/projects/arUco-Tag-Sword-Detection. data/fights and data/models are linked to ../shinai_data.
+- Trained there with `python -m policy.train --cv --device cuda:0 --out data/models/policy_3070ti`. Leave-one-take-out
+  plus the final model took 15 s, against about 7 min on this machine's CPU.
+- Results match the CPU run: policy 0.24 / 2.36 / 5.97 cm hilt at 17 / 100 / 200 ms vs constant velocity
+  0.10 / 1.55 / 4.85.
+- ONNX export skipped: no `onnx` package in the server's env. Log at data/models/policy_3070ti_train.log.
+
+## Prompt 149 (2026-12-03)
+
+> make a jupyter lab notebook file that explicitly explains everything training wise as a walkthrough with movable demos
+
+**Summary of what was done (prompt 149):**
+- notebooks/policy_training_walkthrough.ipynb (36 cells) has 11 sections, each with an ipywidgets demo:
+  1. device dropdown;
+  2. data and scene viewer;
+  3. 32 features and window heat map;
+  4. action chunk, residual over constant velocity, chunk viewer;
+  5. windows / mirroring / noise and augmentation viewer;
+  6. model;
+  7. training loop line by line with loss curves; "train with your own settings" (interact_manual);
+  8. open-loop evaluation and prediction viewer;
+  9. closed-loop rollout viewer (ens_k, opponent on/off);
+  10. leave-one-take-out (RUN_CV flag);
+  11. save bundle and latency benchmark.
+- Built from a script and uploaded to the server clone. Run there with nbconvert (whole notebook) and with a
+  harness that calls every demo with defaults and each slider at its min and max: 0 errors. RUN_CV works too.
+  - 80 epochs: 1.8 s on the 3070 Ti.
+  - Latency per step: 0.105 ms on cuda:0, 0.255 ms on CPU.
+- Found while testing:
+  - An under-trained trial model (10 epochs, no noise) oscillates in closed loop up to the 30 m/s speed cap.
+  - The default model is stable: median tip speed 2.2 m/s vs the human's 1.0.
+  - The notebook now prints which model sections 8-9 use and how to reset it.
+  - The scene viewer starts where both swords are measured; the rollout snaps to the next known step.
+- docs/POLICY_TRAIN_INFER.md and README 6d link the notebook. Not committed.
+
+## Prompt 150 (2026-12-03)
+
+> what were the imitation policy results
+
+**Summary of what was done (prompt 150):** answered only, from the runs above: the leave-one-take-out table (CPU and
+3070 Ti runs agree), the per-take 200 ms tip errors, closed-loop speeds, latency, and what the numbers mean.
+
+## Prompt 151 (2026-12-03)
+
+> can claude generate synthetic fencing data based on the zettle from lichtenhour
+
+**Summary of what was done (prompt 151):** answered only, nothing built.
+- Yes, as a generator rather than numbers typed by hand: a technique library from Liechtenauer's Zettel and its
+  glosses (Lecküchner for the Messer). Built on what the repo has:
+  - the guard set of capture/svm_guards.py;
+  - fight_synth.py's guard/strike/parry phases;
+  - the measured speeds and blade length.
+- Exchanges are scripted as action-response pairs with randomisation, output in the fight_dataset format with
+  technique labels, kept separate from SVM captures and recordings.
+- Caveats: the verse needs interpretation from the glosses, so the user should review the technique specs. The
+  scripted motion lacks real human dynamics. It is a pretraining / RL-opponent source, judged by whether it improves
+  the score on held-out real takes.
+- Proposed a plan and asked whether to build it.
+
+## Prompt 152 (2026-12-03)
+
+> how much more data would an imitation policy need
+
+**Summary of what was done (prompt 152):**
+- Learning curve on the 3070 Ti, in a temporary kernel on the Jupyter server: 65 trainings in 61 s. Held-out take
+  each time (133231 skipped, too few windows); trained on 1-5 other takes, up to 3 random subsets each.
+
+  | k | usable s | hilt 100 ms | tip 100 ms | hilt 200 ms | tip 200 ms | beats CV, tip 200 ms |
+  |---|---|---|---|---|---|---|
+  | 1 | 14 | 2.11 | 1.57 | 1.61 | 1.29 | 27 % |
+  | 2 | 21 | 2.34 | 1.51 | 1.92 | 1.35 | 20 % |
+  | 3 | 37 | 1.81 | 1.29 | 1.58 | 1.30 | 20 % |
+  | 4 | 49 | 1.72 | 1.40 | 1.52 | 1.25 | 40 % |
+  | 5 | 61 | 1.60 | 1.39 | 1.48 | 1.14 | 40 % |
+
+  Ratios are policy / constant-velocity error (median); usable s = seconds of wearer windows.
+- Power-law fit of the excess error: slope -0.3 to -0.5. Reaching parity (excess 5 %) extrapolates to roughly 0.5-8
+  hours of usable sword trajectory, very uncertain from 5 points. Usable is about 34 % of footage now (75 of 219 s).
+- Answer: on the order of 1-3 hours of usable data (several hours of sparring at today's visibility) just to match
+  momentum. More, with real (not synthetic) opponent swords, to learn reactions. Recording changes that help:
+  both swords tagged and measured, and a fixed third-person stereo camera.
+
+## Prompt 153 (2026-12-03)
+
+> if i descritize to the bouts to the svm classifier could shrinking the possiblibties decrease the need for more data
+
+**Summary of what was done (prompt 153):**
+- Labelled every wearer step of fight_dataset.csv with the guard SVM (fight_synth.guard_svm, WearerFrame features).
+  - 6,047 steps labelled. Median confidence 0.89, and 96 % of steps are >= 0.6, including mid-swing (no
+    "moving" or cut class).
+  - 110 guard holds of 0.2 s or more: vom_tag_right 46, ochs_right 22, vom_tag_left 21, langort 9, ochs_left 5,
+    pflug_right 4, pflug_left 3.
+  - 60 guard changes within 1 s across 21 distinct pairs (top: vom_tag_right -> vom_tag_left 14, likely swings
+    mislabelled as guards).
+- Answer: yes, roughly an order of magnitude less data for a high-level discrete policy (next guard / technique given
+  own guard, opponent's guard and distance). About 16 changes per minute now, so a few hundred changes is about
+  30 min of sparring. Motion then comes from primitives (real averages or Zettel scripts): a hierarchical policy.
+- Needed first:
+  - a "moving" / cut class (speed gate + cut captures);
+  - the opponent's guard (from YOLO pose / stick, or a third-person camera);
+  - timing and distance kept as continuous parameters.
+- Offered to build the segmenter, transition statistics and a next-guard model with leave-one-take-out vs baselines.
+
+## Prompt 154 (2026-12-03)
+
+> yes build it
+
+**Summary of what was done (prompt 154):**
+- New analysis/fight_guards.py and `make fights-guards` (GATE=). In order:
+  1. guard SVM per wearer step plus a speed gate (moving) and a confidence cut (uncertain);
+  2. holds of 0.2 s or more;
+  3. transitions within 1 s, with the from-guard's hold time and the opponent's distance, measured flag and
+     guard (SVM in their fencer frame);
+  4. next-guard models (stay, prior, Markov, logistic regression), leave-one-take-out, plus a learning curve;
+  5. primitives per from -> to pair.
+- Outputs: guard_labels.csv, guard_segments.csv, guard_transitions.csv, guard_policy_eval.json,
+  guard_primitives.json, review_guard_timeline.jpg, review_guard_primitives.jpg.
+- Finding: the tip moves 1.5 m/s median at measured keyframes vs <= 0.25 m/s (p90) in captured held guards, so
+  guards are passed through, not held.
+
+  | gate | holds | transitions |
+  |---|---|---|
+  | 1 m/s | 30 | 10 |
+  | 1.5 m/s | 56 | 19 |
+  | 2 m/s | 74 | 29 |
+  | 3 m/s (default) | 87 | 36 |
+  | 5 m/s | 104 | 51 |
+  | no gate | 110 | 50 |
+
+- Default gate 3 m/s:
+  - holds: Vom Tag right 34, Vom Tag left 19, Ochs right 16, Langort 9, Pflug 6, Ochs left 3;
+  - 36 transitions (9.8/min), 17 distinct pairs, 28 above cut speed;
+  - opponent guard known for 9.
+- Leave-one-take-out accuracy: stay 0.36, prior 0.25, Markov 0.14, logreg 0.25. Log-loss: prior 1.68, Markov 1.95,
+  uniform 2.08.
+  - Markov trails the prior more as training takes are added (-0.03 to -0.15 accuracy): transitions don't carry
+    over between takes at this size.
+  - At gate 1.5, Markov 0.42 vs prior 0.10 but stay 0.63 (n = 19).
+- Primitives: 4 pairs with >= 3 examples, all Vom Tag left/right. Same-guard 0.15-0.18 s "cuts" at 7 m/s look like
+  quick feints or bridge speed spikes.
+- Estimate: a few hundred transitions (30-60 min of sparring at 10/min) for a guard-to-guard table; several times
+  more with the opponent's guard as context. Less than the continuous policy needs.
+- tests/test_fight_guards.py (3 tests) pass. README section added. Not committed.
+
+## Prompt 155 (2026-12-03)
+
+> commit push
+
+**Summary of what was done (prompt 155):** committed the walkthrough notebook, the discrete-guard analysis, its tests,
+README / docs / Makefile changes and the log, and pushed them to `sparring-analysis`.

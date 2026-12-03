@@ -143,7 +143,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: policy-devices policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: fights-guards policy-devices policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -329,6 +329,8 @@ fights-wearer-blade: ## the WEARER's blade where its tags were lost: ghost-promp
 	$(PY) analysis/fight_wearer_blade.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) --prompts $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
 	$(TOOLS_PY) analysis/fight_wearer_blade_detect.py $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) --force
 	$(PY) analysis/fight_wearer_blade.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
+fights-guards:   ## discrete guards: guard SVM + speed gate per step -> holds, transitions, next-guard policy (leave-one-take-out vs stay / prior), primitives, review_guard_*.jpg (GATE=3.0 m/s)
+	$(PY) analysis/fight_guards.py data/fights/$(notdir $(FIGHT_DATASET)) $(if $(GATE),--gate $(GATE),)
 
 POLICY        ?= data/models/policy
 POLICY_PY     ?= $(TOOLS_PY)

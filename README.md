@@ -514,6 +514,27 @@ tracker's point filter). Measured steps are kept.
 Both are in the gallery under `/gallery#duel`. The clips start at the first sight of a sword (the set-up before the bout is cut). Known failure: the wearer's own forearm crossing the opponent can
 take the opponent's wrist keypoints.
 
+**Discrete guards (`make fights-guards`, `analysis/fight_guards.py`).** The idea: a smaller, discrete policy
+(which guard or technique next) could need far less data than the continuous one. Every step of the wearer's sword
+is labelled with the guard SVM and a speed gate, then split into guard holds of 0.2 s or more, transitions between
+them, and motion primitives per transition. The next-guard policy is scored leave-one-take-out against two
+baselines: "stay in the current guard" and "the most common next guard".
+
+Findings on the 6 takes:
+- **Guards are passed through, not held.** The tip moves 1.5 m/s (median) even at measured keyframes, against
+  0.25 m/s (90th percentile) in a held guard during the captures. A 1 m/s gate leaves only 30 holds; the default
+  3 m/s gate (strike speed) gives 87.
+- **Holds:** Vom Tag right 34, Vom Tag left 19, Ochs right 16, Langort 9, Pflug 6, Ochs left 3.
+- **Transitions:** 36, about 10 per minute.
+- **Opponent's guard:** known for only 9 of the 36 transitions.
+- **Next guard:** no model beats the baselines yet. Accuracy: stay 0.36, prior 0.25, Markov 0.14, logistic
+  regression 0.25.
+- **Data needed:** a guard-to-guard table needs a few hundred transitions, about 30-60 min of sparring at this
+  rate; conditioning on the opponent's guard needs several times more.
+
+Outputs (in `data/fights/<dataset>/`): `guard_labels.csv`, `guard_segments.csv`, `guard_transitions.csv`,
+`guard_policy_eval.json`, `guard_primitives.json`, `review_guard_timeline.jpg`, `review_guard_primitives.jpg`.
+
 ### 6c. Gallery
 
 `make gallery` (after `make fights` / `fights-synth`) builds `data/gallery/manifest.json` with 5 s preview loops and
@@ -542,6 +563,8 @@ Intel Arc Pro B60) and answer a live, tracked human.
 - **Action:** the next H = 12 steps (0.2 s) of the policy's hilt and tip, as a residual over constant-velocity
   extrapolation; chunks are executed with temporal ensembling. Safety in the runner: fixed blade length, speed
   limits and a workspace box from the data (`meta.json`).
+- **Walkthrough notebook:** `notebooks/policy_training_walkthrough.ipynb` explains training step by step, with
+  slider demos.
 - **Step-by-step guide:** `docs/POLICY_TRAIN_INFER.md` covers install, device choice, training, moving the bundle,
   benchmarking, dry run, live run and troubleshooting.
 - **Choosing the device:** `make policy-devices` lists the GPUs. Training asks which one to use
