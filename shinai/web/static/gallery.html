@@ -24,7 +24,8 @@
   .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--go); transform: translateY(1px); }
   .dot.todo { background: transparent; border: 2px solid var(--muted); }
   .commit time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; font-size: 12px; }
-  section.gsec { margin-top: 34px; }
+  section.gsec { margin-top: 34px; scroll-margin-top: 12px; }
+  .split, #progress { scroll-margin-top: 12px; }
   #top > section.gsec { margin-top: 0; }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 34px; }
   .split .panel h2 { font-size: 16px; margin: 0 0 8px; }
@@ -257,6 +258,8 @@ async function main() {
   }
   if (!chips.some(c => c.includes('#progress'))) chips.unshift(`<a href="#about">About</a>`, `<a href="#progress">Progress</a>`);
   $('#chips').innerHTML = chips.join('');
+  // the sections are built after load: jump to #duel (etc.) once they exist
+  if (location.hash) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) t.scrollIntoView(); }
   // touch screens have no hover: play previews of the cards in view
   if (matchMedia('(hover: none)').matches && 'IntersectionObserver' in window) {
     const io = new IntersectionObserver(es => es.forEach(e => e.target.dispatchEvent(new Event(e.isIntersecting ? 'mouseenter' : 'mouseleave'))),

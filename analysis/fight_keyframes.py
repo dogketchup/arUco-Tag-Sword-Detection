@@ -59,6 +59,7 @@ RATE = 60.0                 # Hz, interpolated timeline
 SEG_GAP = 0.10              # s without a seen frame -> a new segment
 KEY_TOL = 0.015             # m, keyframe thinning tolerance
 BRIDGE = 0.35               # s, longest gap bridged by interpolation
+WEARER_HANDS = True         # fill the wearer's gaps from the wearer's own hands (fight_wearer_hands.py), if detected
 LEN_TOL = 0.08              # m, blade length plausibility
 HIT_MARGIN = 0.03           # m from the body surface
 MIN_HIT_SPEED = 1.0         # m/s of the blade at the closest point
@@ -377,6 +378,46 @@ def process_take(take_dir, render=True, video=None, cal_path=None, synth=None, s
     wearer = min(names, key=lambda n: dist[n])
     roles = {n: 'wearer' if n == wearer else 'opponent' for n in names}
     opp = next(n for n in names if n != wearer) if len(names) > 1 else None
+
+    # the wearer's gaps: the wearer's own HANDS (fight_wearer_hands.py) and BLADE seen in stereo
+    # (fight_wearer_blade.py), each weighted against the bridge / each other by its measured hold-out error; then
+    # MOMENTUM: a constant-velocity Kalman + RTS smoother over the wearer's hilt so the velocity carries across
+    # the hand-offs. kinds 'hands' / 'blade'
+    wh_info = wb_info = mo_info = None
+    if WEARER_HANDS and video and cal_path:
+        import fight_wearer_hands as fwh
+        import fight_wearer_blade as fwb
+        fights_dir = os.path.dirname(os.path.normpath(take_dir))
+        wa = fwh.load_assess(fights_dir)
+        iw = ip[wearer]
+        meas_w = np.isin(iw['kind'], ['key', 'interp'])
+        tau_w = fwh.tau_to_measured(meas_w)
+        sig = np.full(len(ts), np.inf)
+        cue = np.zeros(len(ts), bool)                    # steps with an observation of the wearer's own (hands / blade)
+        if wa is not None:
+            br = iw['kind'] == 'bridge'
+            sig[br] = [fwh._sig(wa['table'], 'bridge', t) for t in tau_w[br]]
+        if wa is not None and os.path.exists(os.path.join(take_dir, 'wearer_hands.csv')):
+            import cv2
+            vcap = cv2.VideoCapture(video)
+            eye_w = int(vcap.get(cv2.CAP_PROP_FRAME_WIDTH)) // 2
+            vcap.release()
+            steps = fwh.per_step(fwh.load(take_dir, cal_path, eye_w), ts)
+            iw, hsrc, wh_info = fwh.fill(iw, ts, steps, wa['grip'], wa['table'], BRIDGE)
+            s_h = fwh._sig(wa['table'], 'hands_gated', 1.0)
+            sig[hsrc == 'hands'] = s_h
+            cue |= hsrc != ''
+            hb = hsrc == 'bridge+hands'
+            sig[hb] = 1 / np.sqrt(1 / s_h ** 2 + 1 / sig[hb] ** 2)
+            wh_info['fraction'] = round(wh_info['steps_hands'] / max(len(ts), 1), 3)
+        Pb, Db = fwb.per_step(fights_dir, os.path.basename(os.path.normpath(take_dir)), len(ts))
+        if np.isfinite(Pb).any():
+            iw, n_new, n_fused, sig = fwh.fill_cue(iw, ts, Pb, Db, fwb.sigma_fn(fights_dir), 'blade', sig)
+            cue |= np.isfinite(Pb).all(1) & ~meas_w
+            wb_info = {'steps_new': n_new, 'steps_fused': n_fused, 'fraction': round(n_new / max(len(ts), 1), 3)}
+        iw, mo_info = fwh.momentum(iw, ts, sig, cue)
+        ip = dict(ip)
+        ip[wearer] = iw
     bodies = {'wearer': [WEARER] * len(ts)}
     if opp:
         import fight_pose
@@ -509,6 +550,7 @@ def process_take(take_dir, render=True, video=None, cal_path=None, synth=None, s
           'opponent_body_from_pose': round(float(np.mean([b.get('source') == 'pose' for b in bodies.get('opponent', [])])), 3)
           if opp else 0.0,
           'winner': take_winner,
+          'wearer_from_hands': wh_info, 'wearer_from_blade': wb_info, 'wearer_momentum': mo_info,
           **({'synthetic_fraction': synth_frac, 'synthetic': extra.get('summary', {})} if suffix else {}),
           'params': {'SEG_GAP': SEG_GAP, 'KEY_TOL': KEY_TOL, 'BRIDGE': BRIDGE, 'HIT_MARGIN': HIT_MARGIN,
                      'MIN_HIT_SPEED': MIN_HIT_SPEED, 'PARRY_WINDOW': PARRY_WINDOW, 'CONTACT_M': CONTACT_M}}
@@ -610,6 +652,13 @@ def render_take(take_dir, video, cal_path, ts, t0, ip, roles, bodies, hits, keys
     base_rgba = {n: m.geom_rgba[gid[n]].copy() for n in names}
 
     cap = cv2.VideoCapture(video)
+    # the opponent's YOLO pose skeleton on the footage (analysis/fight_pose.py), nearest pose frame within 0.06 s
+    pose_rows, pose_t = [], np.zeros(0)
+    pc = os.path.join(take_dir, 'opponent_pose.csv')
+    if os.path.exists(pc):
+        import fight_pose
+        pose_rows = [r for r in csv.DictReader(open(pc)) if r['mode'] != 'none']
+        pose_t = np.array([float(r['t']) for r in pose_rows])
     cal = Calibration(cal_path)
     eye_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) // 2
     if eye_w and eye_w != cal.size[0][0]:                 # e.g. a 1600x600 @120 fps take = the sensor binned 0.5
@@ -655,6 +704,8 @@ def render_take(take_dir, video, cal_path, ts, t0, ip, roles, bodies, hits, keys
             rgba = base_rgba[n].copy()
             if q['kind'][i] == 'bridge':
                 rgba[3] = 0.35
+            elif q['kind'][i] in ('hands', 'blade'):
+                rgba[3] = 0.6
             elif str(q['kind'][i]).startswith('synth'):
                 rgba = np.array(SYNTH_RGBA, np.float32)
             m.geom_rgba[gid[n]] = rgba
@@ -689,6 +740,10 @@ def render_take(take_dir, video, cal_path, ts, t0, ip, roles, bodies, hits, keys
         if img is None:
             img = np.zeros((600, 1600, 3), np.uint8)
         left = img[:, :img.shape[1] // 2].copy()
+        if len(pose_t):
+            jp = int(np.argmin(np.abs(pose_t - vid_t[k])))
+            if abs(pose_t[jp] - vid_t[k]) <= 0.06:
+                fight_pose.draw_skeleton(left, pose_rows[jp], label=False)
         for n in names:
             q = ip[n]
             if q['kind'][i] == 'none':
@@ -700,7 +755,7 @@ def render_take(take_dir, video, cal_path, ts, t0, ip, roles, bodies, hits, keys
                     a_, b_ = px.astype(int)
                     synth = str(q['kind'][i]).startswith('synth')
                     col = SYNTH_BGR if synth else SWORD_BGR[n]
-                    if q['kind'][i] == 'bridge' or synth:
+                    if q['kind'][i] in ('bridge', 'hands', 'blade') or synth:
                         for u in np.linspace(0, 1, 11)[::2]:
                             pa, pb = a_ + (b_ - a_) * u, a_ + (b_ - a_) * min(u + 0.1, 1)
                             cv2.line(left, tuple(pa.astype(int)), tuple(pb.astype(int)), col, 3)

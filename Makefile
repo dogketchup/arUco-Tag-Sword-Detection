@@ -143,7 +143,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: check-calib selfcal bench-opponent fights fights-synth fights-pose fights-stick tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -318,12 +318,29 @@ fights-synth:    ## + a SYNTHETIC opponent sword from the wearer's parries (cove
 fights-pose:     ## the opponent's body pose (YOLOv8-pose, both eyes, offline) for the fight takes -> opponent_pose.csv (first run: DOWNLOAD=1 fetches the 13 MB model)
 	$(PY) analysis/fight_pose.py $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) $(if $(filter 1,$(DOWNLOAD)),--download,) $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
 
+fights-pose-overlay: ## the opponent's skeleton drawn on the footage -> pose_overlay.mp4 + review_pose.jpg per take (after fights-pose; no model)
+	$(PY) analysis/fight_pose.py $(FIGHT_DATASET) --overlay $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) $(if $(filter 1,$(FORCE)),--force,)
+
+fights-hands:    ## the WEARER's own hands (MediaPipe hand landmarker, both eyes, tools venv) -> wearer_hands.csv; + the grip model and the hold-out vs the Kalman ghost -> wearer_hands_assess.json (then make fights / fights-synth fuse them)
+	$(TOOLS_PY) analysis/fight_hands_detect.py $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) $(if $(filter 1,$(FORCE)),--force,)
+	$(PY) analysis/fight_wearer_hands.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
+
+fights-wearer-blade: ## the WEARER's blade where its tags were lost: ghost-prompted MobileSAM (tools venv) + stereo depth along the blade -> wearer_blade_3d.csv, wearer_blade_assess.json (then make fights / fights-synth fuse it)
+	$(PY) analysis/fight_wearer_blade.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) --prompts $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
+	$(TOOLS_PY) analysis/fight_wearer_blade_detect.py $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) --force
+	$(PY) analysis/fight_wearer_blade.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
+
+fights-parry:    ## PARRIES: where the opponent's stick crosses the wearer's blade, both blades' depth there by stereo -> opponent_crossings.csv, review_parry.jpg (after fights-stick + fights-synth)
+	$(PY) analysis/fight_parry.py data/fights/$(notdir $(FIGHT_DATASET)) --dataset $(FIGHT_DATASET) $(if $(FIGHT_TAKES),--takes $(FIGHT_TAKES),) $(if $(FIGHT_CALIB),--calib $(FIGHT_CALIB),)
+
 TOOLS      ?= /mnt/shared/shinai-data/tools
 TOOLS_PY   ?= $(TOOLS)/venv/bin/python
 tools-venv:      ## the torch / Ultralytics venv for the offline detectors (YOLO-World, MobileSAM), on the big volume ($(TOOLS)), + bake the stick prompts
 	UV_CACHE_DIR=$(TOOLS)/uv-cache UV_PYTHON_INSTALL_DIR=$(TOOLS)/python UV_LINK_MODE=copy uv venv --python 3.12 $(TOOLS)/venv
 	UV_CACHE_DIR=$(TOOLS)/uv-cache UV_LINK_MODE=copy uv pip install --python $(TOOLS_PY) --index-url https://download.pytorch.org/whl/cpu torch torchvision
 	UV_CACHE_DIR=$(TOOLS)/uv-cache UV_LINK_MODE=copy uv pip install --python $(TOOLS_PY) ultralytics "git+https://github.com/ultralytics/CLIP.git"
+	UV_CACHE_DIR=$(TOOLS)/uv-cache UV_LINK_MODE=copy uv pip install --python $(TOOLS_PY) mediapipe
+	test -f data/models/hand_landmarker.task || curl -sSL -o data/models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
 	cd $(abspath data/models) && $(TOOLS_PY) $(abspath analysis/fight_stick_detect.py) --setup
 
 fights-stick:    ## the opponent's SHINAI: YOLO-World box near the hands + MobileSAM mask + line (left eye, 10 Hz, offline, tools venv) -> opponent_stick.csv, review_stick.jpg (after fights-pose; then fights-synth fuses it)

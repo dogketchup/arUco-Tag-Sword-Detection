@@ -26,6 +26,9 @@ Output data/fights/<dataset>/<take>/opponent_pose.csv: frame, t (capture time), 
 depth, per keypoint pixel (left eye) + confidence + 3-D, and the derived HANDS (mean of the visible wrists = the
 hilt: both hands are on the grip), HEAD, SHOULDER and HIP midpoints. fight_keyframes.py uses it for the opponent's
 body (body_source 'pose'), fight_synth.py to put the synthetic opponent's hands where the person's hands are.
+
+--overlay (no model): per take pose_overlay.mp4 (left eye at the pose rate with the skeleton drawn: left limbs blue,
+right orange, the wrist-to-wrist hands line magenta, mode + depth) and review_pose.jpg (a contact sheet).
 """
 import argparse
 import csv
@@ -339,6 +342,116 @@ def load_pose(take_dir):
     return out
 
 
+# ---------------------------------------------------------------------------------------------------- overlay
+SKELETON = [('l_shoulder', 'r_shoulder'), ('l_shoulder', 'l_elbow'), ('l_elbow', 'l_wrist'), ('r_shoulder', 'r_elbow'),
+            ('r_elbow', 'r_wrist'), ('l_shoulder', 'l_hip'), ('r_shoulder', 'r_hip'), ('l_hip', 'r_hip'),
+            ('l_hip', 'l_knee'), ('l_knee', 'l_ankle'), ('r_hip', 'r_knee'), ('r_knee', 'r_ankle'),
+            ('nose', 'l_eye'), ('nose', 'r_eye'), ('l_eye', 'l_ear'), ('r_eye', 'r_ear'), ('l_wrist', 'r_wrist')]
+SIDE_BGR = {'l': (255, 160, 40), 'r': (40, 160, 255), 'c': (230, 230, 230)}     # left limbs blue, right orange
+MODE_BGR = {'stereo': (80, 220, 80), 'mono': (0, 200, 255), 'none': (120, 120, 120)}
+
+
+def _kp(row, k):
+    try:
+        u, v, c = float(row[k + '_u']), float(row[k + '_v']), float(row[k + '_c'])
+    except (KeyError, ValueError):
+        return None
+    return (u, v) if c >= KP_CONF and np.isfinite(u) and np.isfinite(v) else None
+
+
+def draw_skeleton(img, row, scale=1.0, label=True):
+    """The opponent's COCO skeleton (left-eye pixels of opponent_pose.csv) on img: limbs coloured by side (left
+    blue, right orange), the wrist-to-wrist HANDS LINE (= the handle, fight_stick.py) magenta, keypoints with
+    confidence < KP_CONF left out; + the mode (stereo / mono) and the depth."""
+    import cv2
+    th = max(1, int(round(2 * scale)))
+    for a, b in SKELETON:
+        pa, pb = _kp(row, a), _kp(row, b)
+        if pa is None or pb is None:
+            continue
+        col = (255, 0, 255) if (a, b) == ('l_wrist', 'r_wrist') else SIDE_BGR[a[0] if a[0] in 'lr' and b[0] == a[0] else 'c']
+        cv2.line(img, (int(pa[0] * scale), int(pa[1] * scale)), (int(pb[0] * scale), int(pb[1] * scale)), col, th + 1,
+                 cv2.LINE_AA)
+    for k in KP:
+        p = _kp(row, k)
+        if p is not None:
+            cv2.circle(img, (int(p[0] * scale), int(p[1] * scale)), th + 2, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(img, (int(p[0] * scale), int(p[1] * scale)), th + 2, (0, 0, 0), 1, cv2.LINE_AA)
+    if label:
+        mode = row.get('mode', 'none')
+        d = row.get('depth_m', '')
+        txt = f"{mode}" + (f"  {float(d):.2f} m" if d not in ('', None) and mode != 'none' else '')
+        cv2.putText(img, txt, (10, img.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(img, txt, (10, img.shape[0] - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.7, MODE_BGR.get(mode, (255, 255, 255)),
+                    2, cv2.LINE_AA)
+    return img
+
+
+def overlay_take(take_dir, out_dir, ffmpeg, sheet_n=12, force=False):
+    """pose_overlay.mp4 (the left eye at the pose rate, ~20 fps = real time, with the skeleton drawn; from the first
+    frame where a sword was seen) and
+    review_pose.jpg (a contact sheet of sheet_n posed frames spread over the take) from opponent_pose.csv."""
+    import subprocess
+    import tempfile
+    import cv2
+    pc = os.path.join(out_dir, 'opponent_pose.csv')
+    mp4 = os.path.join(out_dir, 'pose_overlay.mp4')
+    if not os.path.exists(pc) or (os.path.exists(mp4) and not force and
+                                  os.path.getmtime(mp4) > os.path.getmtime(pc)):
+        return None
+    rows = {int(r['frame']): r for r in csv.DictReader(open(pc))}
+    # start at the first sight of a sword (either one's tags measured with a valid pose: the bout, not the set-up)
+    first = None
+    for r in csv.DictReader(open(os.path.join(out_dir, 'poses.csv'))):
+        if r['valid'] == '1' and r['measured'] == '1':
+            first = int(r['frame'])
+            break
+    if first is not None:
+        rows = {f: r for f, r in rows.items() if f >= first}
+    posed = sorted(f for f, r in rows.items() if r['mode'] != 'none')
+    pick = set(np.array(posed)[np.linspace(0, len(posed) - 1, min(sheet_n, len(posed))).round().astype(int)]) if posed else set()
+    cap = cv2.VideoCapture(os.path.join(take_dir, 'video.mp4'))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 119.0
+    eye_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) // 2
+    eye_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    frames = sorted(rows)
+    rate = len(frames) / max((frames[-1] - frames[0]) / fps, 1e-6) if len(frames) > 1 else 20.0
+    tmp = tempfile.NamedTemporaryFile(suffix='.avi', dir=out_dir, delete=False).name
+    vw = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*'MJPG'), rate, (eye_w, eye_h))
+    tiles, want = [], set(frames)
+    k = frames[0] if frames else 0
+    cap.set(cv2.CAP_PROP_POS_FRAMES, k)
+    last = frames[-1] if frames else -1
+    while k <= last:
+        if k not in want:
+            if not cap.grab():
+                break
+            k += 1
+            continue
+        ok, img = cap.read()
+        if not ok:
+            break
+        left = np.ascontiguousarray(img[:, :eye_w])
+        draw_skeleton(left, rows[k])
+        cv2.putText(left, f'{os.path.basename(take_dir)}  t={float(rows[k]["t"]):6.2f}s  opponent pose (YOLOv8n-pose)',
+                    (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
+        vw.write(left)
+        if k in pick:
+            tiles.append(cv2.resize(left, (480, int(480 * eye_h / eye_w))))
+        k += 1
+    cap.release()
+    vw.release()
+    subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-i', tmp, '-c:v', 'libx264', '-crf', '28', '-preset', 'veryfast',
+                    '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4], check=True)
+    os.remove(tmp)
+    if tiles:
+        while len(tiles) % 3:
+            tiles.append(np.zeros_like(tiles[0]))
+        cv2.imwrite(os.path.join(out_dir, 'review_pose.jpg'),
+                    np.vstack([np.hstack(tiles[i:i + 3]) for i in range(0, len(tiles), 3)]), [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return {'take': os.path.basename(take_dir), 'frames': len(frames), 'posed': len(posed), 'fps': round(rate, 2)}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -349,7 +462,19 @@ def main():
     ap.add_argument('--force', action='store_true')
     ap.add_argument('--download', action='store_true', help=f'fetch the model into {os.path.relpath(MODEL, ROOT)}')
     ap.add_argument('--calib', help="stereo calibration (default: the dataset's calibration/stereo.json; for the 11-29 takes use calibration/stereo.json - the dataset ships the other camera unit's)")
+    ap.add_argument('--overlay', action='store_true',
+                    help='only draw the skeletons: pose_overlay.mp4 + review_pose.jpg per take (no model needed)')
     a = ap.parse_args()
+    if a.overlay:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import fight_keyframes as fk
+        ds = os.path.abspath(a.dataset)
+        for d in sorted(glob.glob(os.path.join(ds, 'takes', '*'))):
+            if a.takes and not any(os.path.basename(d).endswith(x) for x in a.takes.split(',')):
+                continue
+            print(overlay_take(d, os.path.join(OUT, os.path.basename(ds), os.path.basename(d)), fk.ffmpeg_exe(),
+                               force=a.force), flush=True)
+        return
     if a.download or not os.path.exists(MODEL):
         if not a.download:
             sys.exit(f'{os.path.relpath(MODEL, ROOT)} missing: run with --download')

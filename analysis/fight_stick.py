@@ -24,7 +24,11 @@ camera stays synthetic, and that is most of the remaining error.
              stick's sign). The tilt toward / away from the camera stays the synthetic one.
    'ray'   : (stick only) the tip on its pixel's ray at the sword's length from the (synthetic / pose) hands: two
              solutions, the one nearer the synthetic direction; if the ray passes too far, its nearest point.
-then a Gaussian (SMOOTH s) over the direction so it blends in and out. The hands (position) are not changed.
+then a FILTER over the direction so it blends in and out: by default a constant-velocity Kalman filter + RTS smoother
+(kalman_smooth: every step is an observation weighted by its source, KF_SIGMA; the tag-measured direction anchors
+it, so the filtered blade joins the measured one without a jump); 'gauss' = the earlier Gaussian (SMOOTH s). The
+hands (position) are not changed. (The tag-measured swords themselves come from the tracker's rigid-body Kalman
+filter, shinai/tracker.py.)
 
 validate(): at every step where the opponent's sword WAS measured (tags, key / interp) and a cue was observed,
 the angle between the measured blade and the synthetic / each candidate direction, and the 2-D angle between the
@@ -43,7 +47,14 @@ GAP_STICK = 0.11        # s: the stick at 10 Hz
 MIN_PROJ = 0.3          # the synthetic direction must keep this much of itself in the plane (else: skip)
 WEARER_DEG = 12.0       # a stick line this parallel to ...
 WEARER_PX = 30.0        # ... and this close to the wearer's projected blade is the wearer's sword
-SMOOTH = 0.05           # s, Gaussian sigma over the fused direction
+SMOOTH = 0.05           # s, Gaussian sigma over the fused direction (FILTER = 'gauss')
+FILTER = 'kalman'       # 'kalman': constant-velocity Kalman filter + RTS smoother over the fused direction (below) |
+                        # 'gauss': the Gaussian above
+KF_Q = 2000.0           # 1/s^3: white-noise acceleration density of the unit direction (a cut turns the blade at
+                        # ~10-20 rad/s within ~0.1 s, i.e. ~150 rad/s^2; q ~ a^2 * dt)
+KF_SIGMA = {'tags': 0.05, 'stick': 0.25, 'hands_line': 0.30, '': 0.50}   # per-component sigma of an observed unit
+                        # direction, by source ('' = the synthetic rule only); tags = the measured opponent sword, used
+                        # as anchors so the filtered blade joins the measured one smoothly (measured steps are kept)
 STICK_SIGN = False      # take the blade's SIGN from the stick (tip = mask end away from the hands)? Off: on the 10
                         # detections that coincide with a tag-measured opponent sword the LINE was right (7/10 within
                         # 4 deg) but the tip end was flipped 3 times (the wearer's sword continuing the same line in a
@@ -247,7 +258,65 @@ def gauss_smooth(D, sigma):
     return unit(out)
 
 
-def fuse(syn, ts, vis, hh, L, measured, wearer, mode='plane', rate=60.0):
+def kalman_smooth(Z, sig, dt, q=KF_Q):
+    """Constant-velocity Kalman filter (state per axis: value, rate; white-noise acceleration q) over the rows of
+    Z (n, k; nan rows = no observation, sig (n,) = the observation sigma), forward, then the Rauch-Tung-Striebel
+    smoother backward (offline: each step sees the past AND the future, no lag). The axes share H, R and Q, so they
+    share one 2x2 covariance. -> (n, k) smoothed values (nan before the first / after the last observation)."""
+    Z = np.asarray(Z, float)
+    n, k = Z.shape
+    F = np.array([[1.0, dt], [0.0, 1.0]])
+    Q = q * np.array([[dt ** 3 / 3, dt ** 2 / 2], [dt ** 2 / 2, dt]])
+    ok = np.isfinite(Z).all(1) & np.isfinite(sig)
+    out = np.full((n, k), np.nan)
+    if not ok.any():
+        return out
+    i0, i1 = np.flatnonzero(ok)[[0, -1]]
+    m = i1 - i0 + 1
+    xf, Pf, xp, Pp = np.zeros((m, 2, k)), np.zeros((m, 2, 2)), np.zeros((m, 2, k)), np.zeros((m, 2, 2))
+    x = np.vstack([Z[i0], np.zeros(k)])
+    P = np.diag([sig[i0] ** 2, 25.0])
+    for j in range(m):
+        i = i0 + j
+        if j:
+            x, P = F @ x, F @ P @ F.T + Q
+        xp[j], Pp[j] = x, P
+        if ok[i]:
+            S = P[0, 0] + sig[i] ** 2
+            K = P[:, 0] / S
+            x = x + np.outer(K, Z[i] - x[0])
+            P = P - np.outer(K, P[0, :])
+        xf[j], Pf[j] = x, P
+    xs = xf.copy()
+    for j in range(m - 2, -1, -1):
+        C = Pf[j] @ F.T @ np.linalg.inv(Pp[j + 1])
+        xs[j] = xf[j] + C @ (xs[j + 1] - xp[j + 1])
+    out[i0:i1 + 1] = xs[:, 0]
+    return out
+
+
+def smooth_dir(D, src, rate, anchors=None, method=None):
+    """The fused direction per step -> smoothed unit directions, per run of finite steps. Kalman: each step's
+    direction is an observation with KF_SIGMA[its source]; `anchors` (n, 3; nan = none) are extra observations
+    (the tag-measured direction) with KF_SIGMA['tags']."""
+    method = method or FILTER
+    if method != 'kalman':
+        return gauss_smooth(D, SMOOTH * rate)
+    Z = D.copy()
+    sig = np.array([KF_SIGMA.get(s, KF_SIGMA['']) for s in src], float)
+    if anchors is not None:
+        a = np.isfinite(anchors).all(1)
+        Z[a], sig[a] = anchors[a], KF_SIGMA['tags']
+    out = np.full_like(D, np.nan)
+    ok = np.isfinite(Z).all(1)
+    edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
+    for a, b in zip(edges[::2], edges[1::2]):
+        out[a:b] = kalman_smooth(Z[a:b], sig[a:b], 1.0 / rate)
+    out[~np.isfinite(D).all(1)] = np.nan
+    return unit(out)
+
+
+def fuse(syn, ts, vis, hh, L, measured, wearer, mode='plane', rate=60.0, real_dir=None):
     """syn (interpolate_keys output, upright camera frame) -> a copy with the vision-corrected directions where the
     opponent was not measured; + per-step source ('stick' | 'hands_line' | '') and counts."""
     out = {k: v.copy() for k, v in syn.items()}
@@ -262,7 +331,19 @@ def fuse(syn, ts, vis, hh, L, measured, wearer, mode='plane', rate=60.0):
     D[use_h] = cand['hands_line'][use_h]
     src = np.array([''] * len(ts), dtype=object)
     src[use_s], src[use_h] = 'stick', 'hands_line'
-    Ds = gauss_smooth(D, SMOOTH * rate)
+    anchors = np.where(measured[:, None], real_dir, np.nan) if real_dir is not None else None
+    Ds = smooth_dir(D, src, rate, anchors)
+    # for validation only: the vision-fused direction on EVERY step (measured ones too, as if they had not been),
+    # without the tag anchors, through each filter
+    Dv = D0.copy()
+    Dv[np.isfinite(stick).all(1)] = stick[np.isfinite(stick).all(1)]
+    hv = np.isfinite(cand['hands_line']).all(1)
+    Dv[hv] = cand['hands_line'][hv]
+    sv = np.array([''] * len(ts), dtype=object)
+    sv[np.isfinite(stick).all(1)], sv[hv] = 'stick', 'hands_line'
+    cand['fused_kalman'] = smooth_dir(Dv, sv, rate, method='kalman')
+    cand['fused_gauss'] = smooth_dir(Dv, sv, rate, method='gauss')
+    cand['fused_raw'] = Dv
     fix = np.isfinite(D0).all(1) & ~measured & np.isfinite(Ds).all(1)
     Dn = np.where(fix[:, None], Ds, D0)
     out['dir'] = Dn
@@ -270,7 +351,14 @@ def fuse(syn, ts, vis, hh, L, measured, wearer, mode='plane', rate=60.0):
     out['p2'] = np.where(fix[:, None], out['p1'] + Dn * L, syn['p2'])
     sp = syn['spine'] - Dn * np.sum(syn['spine'] * Dn, 1, keepdims=True)
     out['spine'] = np.where(fix[:, None], unit(sp), syn['spine'])
-    info.update(mode=mode, steps_stick=int(use_s.sum()), steps_hands_line=int(use_h.sum()),
+    if real_dir is not None:          # the jump where the blade passes between measured and filled-in steps
+        merged = np.where(measured[:, None], real_dir, Dn)
+        for name, Dx in (('filtered', merged), ('gauss', np.where(measured[:, None], real_dir,
+                                                                   np.where(fix[:, None], gauss_smooth(D, SMOOTH * rate), D0)))):
+            b = np.flatnonzero(np.diff(measured.astype(int)) != 0)
+            j = [angle_deg(Dx[i], Dx[i + 1]) for i in b if np.isfinite(Dx[i]).all() and np.isfinite(Dx[i + 1]).all()]
+            info[f'boundary_jump_deg_{name}'] = j
+    info.update(mode=mode, filter=FILTER, steps_stick=int(use_s.sum()), steps_hands_line=int(use_h.sum()),
                 steps_synthetic=int((np.isfinite(D0).all(1) & ~measured).sum()))
     return out, src, cand, info
 
@@ -280,10 +368,12 @@ def validate(vis, ts, syn_dir, cand, real, real_ok):
     angle between the measured blade's image and each cue's line (hands: sign-free; stick: signed)."""
     cam = vis['cam']
     res = {}
-    for name in ('synthetic', 'hands_line', 'stick_plane', 'stick_ray'):
+    for name in ('synthetic', 'hands_line', 'stick_plane', 'stick_ray', 'fused_raw', 'fused_gauss', 'fused_kalman'):
+        if name != 'synthetic' and name not in cand:
+            continue
         D = syn_dir if name == 'synthetic' else cand[name]
         ok = real_ok & np.isfinite(D).all(1) & np.isfinite(real['dir']).all(1)
-        if name == 'synthetic':          # the synthetic baseline on the same steps as any cue
+        if name == 'synthetic' or name.startswith('fused'):     # on the same steps as any cue
             ok &= np.isfinite(cand['hands_line']).all(1) | np.isfinite(cand['stick_plane']).all(1)
         res[name] = [angle_deg(D[i], real['dir'][i]) for i in np.flatnonzero(ok)]
     # the same comparison restricted to the steps with a (kept) stick: is the stick better than what it replaces?

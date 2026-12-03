@@ -2922,3 +2922,125 @@ Mid-turn addition (verbatim):
   rule-built (the review frames still show the synthetic blade off the real one at contacts).
 - Tests: tests/test_fight_stick.py (4); suite 73 passed, 1 skipped. README 6b, gallery caption + review_stick in the
   gallery; fights-synth re-rendered, gallery rebuilt; live tracker / web server restarted afterwards.
+
+## Prompt 133 (2026-12-02)
+
+> add a # page location jump thing to quick navigate to the far human pose detection, add skeletal overlay, and confirm theres a kalman filter (like how mediapip does it) for the oponenes sword, also see if an annotation for parrys can be added on the sword detection for line intersection and ath that point see if distance can be sterographically read
+
+**Summary of what was done (prompt 133):**
+- Jump link: gallery section `pose` ("Opponent pose (far person)", after the sparring takes), so `/gallery#pose`
+  works, and a chip at the top. gallery.html now scrolls to the hash after the sections are built; every section
+  has a scroll margin.
+- Skeleton overlay: `fight_pose.py --overlay` (`make fights-pose-overlay`, no model) writes pose_overlay.mp4 (left
+  eye at ~20 fps with the COCO skeleton: left blue, right orange, the wrist-wrist hands line magenta, stereo / mono
+  and depth) and review_pose.jpg per take; 6 takes, about 15 s each. Known failure: the wearer's forearm can take
+  the opponent's wrist keypoints.
+- Kalman: confirmed that the tag-measured opponent sword comes from the tracker's rigid-body Kalman filter. The
+  vision-filled direction had only a 0.05 s Gaussian. Added `fight_stick.kalman_smooth` (constant-velocity Kalman
+  plus RTS smoother) and `smooth_dir`: per-source weights (KF_SIGMA), tag anchors, FILTER='kalman', KF_Q=2000
+  (swept 300 / 2000 / 10000). Accuracy vs the measured sword is the same as the Gaussian (23.8 deg median, 403
+  steps). The jump between measured and filled-in stretches dropped from 55.0 to 11.8 deg (median, 34). MediaPipe
+  itself uses a One-Euro filter, noted in the README.
+- Parries: new `analysis/fight_parry.py` (`make fights-parry`). It intersects the stick line with the wearer's
+  projected blade, then reads the stereo depth of both blades at the crossing (rectified NCC along rows,
+  sub-pixel, fitted along the blade), checks it against the wearer's tags, and labels contact if the gap is
+  <= 10 cm. Outputs: opponent_crossings.csv / .json, crossings_summary.json, review_parry.jpg (with the oriented
+  box as annotation). Results: 34 crossings, 25 read, 21 contact, 4 apart. Stereo vs tags on the wearer's blade:
+  2.4 cm median, 3.2 cm p75 (n=33). 10 of the 21 contacts fall within 0.2 s of an impact. No ground truth for
+  contact.
+- Tests: test_fight_parry.py (3) and 2 Kalman tests in test_fight_stick.py; suite 78 passed, 1 skipped.
+- fights-synth re-rendered and the gallery rebuilt (fights cards gain the parry and pose sheets and a parries
+  stat). README 6b / 6c updated. Not committed.
+
+## Prompt 134 (2026-12-02)
+
+> can website/gallery be updated
+
+**Summary of what was done:** The live web UI (:8080, also behind the Cloudflare tunnel) was already serving the
+rebuilt gallery: the #pose section, hash jumps, parry and pose sheets. Added Progress stages (skeleton overlay,
+YOLO-World + MobileSAM stick, Kalman + RTS on the opponent sword, parries with stereo depth) and a tile "parries
+(stereo contact) 21 / 25, stereo vs tags 2.4 cm" to analysis/gallery_build.py, then rebuilt the manifest
+(built 18:39:03) and checked it at /api/gallery. No server restart needed. "Recent work" lists git commits, so
+this work only shows there once committed.
+
+## Prompt 135 (2026-12-02)
+
+> i dont see skeletal  overlay eitherin gallery, also switch name from #pose to dual
+
+Mid-turn addition (verbatim):
+
+> duel
+
+## Prompt 136 (2026-12-02)
+
+> also can the user's hand and wrist position be used to increase coverage for the duel's fpv player?
+
+Mid-turn addition (verbatim):
+
+> makesure it fuses in and asses wether it takes priority on ghostmode
+
+**Summary of what was done (prompts 135-136):**
+- Skeleton not visible: it existed only in the separate pose videos. It is now drawn on the footage half of every
+  sparring render (fight_keyframes.render_take: nearest pose frame within 0.06 s, fight_pose.draw_skeleton), and a
+  legend entry was added. Section renamed #pose -> #duel ("Duel: opponent pose (far person)"); README and
+  gallery.html updated.
+- Wearer's hands: MediaPipe 1.2.3 installed in the tools venv (on /mnt/shared), plus hand_landmarker.task
+  (7.8 MB, Apache-2.0, sha256 fbc2a300...). New analysis/fight_hands_detect.py (tools venv, both eyes, 20 Hz,
+  about 10 min for 6 takes) and analysis/fight_wearer_hands.py (stereo triangulation; mono only >= 90 px; gate to
+  the ghost's hilt, 0.35 m + 1 m/s; grip s = -9.5 cm, 5.3 cm off-axis, n=261). `make fights-hands`; tools-venv
+  installs mediapipe and the model.
+- Priority vs ghost mode (hold-out on measured stretches, hilt error): Kalman ghost (constant velocity) 2.0 / 4.7 /
+  8.9 / 12.9 / 26 cm at 0.1 / 0.2 / 0.35 / 0.5 / 1 s, vs hands 5.8 / 7.0 / 8.6 / 9.8 / 11.4 cm. The ghost wins for
+  ~0.3 s, then the hands. The offline bridge (1.0-7.3 cm) beats the hands throughout. Two-hand direction: 66 deg
+  off (Messer one-handed: the free hand), so it is off.
+- Fused into fight_keyframes (WEARER_HANDS): inverse variance with the measured sigmas inside bridges; hands alone
+  beyond them (kind 'hands', dashed and translucent). Gain is small: 228 steps over 6 takes (+0.1 to +4.4 % per
+  take), because the hands are mostly in view while the sword is too (264 of 8,085 gap steps). events.json gets
+  wearer_from_hands; the gallery gets a "tags / + bridge / + hands" stat, a method line and a progress stage.
+- All takes re-rendered (keyframes, synth, parry), gallery rebuilt with --force (built 19:08:42, served).
+  Validation unchanged (fused 23.8 deg, boundary jump 11.8 deg; parries 21/25). Tests: test_fight_wearer_hands.py
+  (2); suite 80 passed, 1 skipped. Not committed.
+
+## Prompt 137 (2026-12-02)
+
+> yep add in
+
+(Taken as: yes, add the wearer's FOREARM as a further cue for the wearer's sword in the gaps, as offered.)
+
+**Summary of what was done (prompt 137):** Prototype only, nothing fused. YOLO-World (prompts arm / forearm /
+hand, baked into data/models/yolow_arm.pt) + MobileSAM ran on 12 frames spread over the wearer's gaps in take
+133104. The forearm is visible in only 2 of 12 (f984, f2293), and YOLO-World did not box it there. 4 of 12 are
+before / after the bout (camera pointed away). In about 4 of 12 the wearer's OWN SHINAI is in view, near the
+camera and at the frame edge, but its tags are not decoded. The forearm route would add almost nothing; the
+untagged wearer blade (stick detection + the stereo reader of fight_parry, 2.4 cm vs tags) looks like the real
+gain. Asked the user before building it.
+
+## Prompt 138 (2026-12-02)
+
+> yes build the blade stereo instead, will momentum carry over? also trim dual clips to start at first visual of sword
+
+**Summary of what was done (prompt 138):**
+- Duel clips trimmed: pose_overlay.mp4 starts at the first frame where a sword's tags were measured with a valid
+  pose (fight_pose.overlay_take). 1-6 s of set-up cut per take.
+- Wearer's blade without tags. The YOLO-World edge-box version was tried first: it boxed the wearer's own blade
+  rarely (5 of 62 gap frames) and mostly took the opponent's sword. The final version:
+  - analysis/fight_wearer_blade.py --prompts: the ghost (last measured pose) projected into the image gives the
+    MobileSAM box + points.
+  - analysis/fight_wearer_blade_detect.py (tools venv): rejects the opponent's sword by their wrists / stick.
+  - fight_wearer_blade.py: stereo along the mask line -> 3-D line -> hilt; gated to the ghost.
+  - `make fights-wearer-blade`. About 88 CPU-min under load (5,300 s across 3 workers).
+  - 157 of 563 gap prompts found; 42 kept.
+  - Validation (n = 12 / 9 / 6 at tau 0.2 / 0.5 / 1 s): hilt 4.3 / 7.7 / 6.1 cm vs ghost 6.1 / 10.1 / 7.9 cm.
+  - Fused (fill_cue, inverse variance): +80 steps over 6 takes (+0.2 to +2.4 % per take).
+- Momentum: fight_wearer_hands.momentum (CV Kalman + RTS, q = 200, measured kept, plain bridge steps not
+  observed). Hold-out bridging at tau 0.1 / 0.2 / 0.35 s: 0.5 / 1.4 / 3.2 cm vs 0.8 / 1.9 / 3.5 cm for the straight
+  line. Velocity jump at bridge hand-offs: 0.54 -> 0.41 m/s (take 132904); per take 0.24-0.41 after, against
+  ~0.15 within measured stretches. At hands / blade hand-offs: 2.9 -> 1.0 m/s.
+- fight_keyframes: hands, then blade, then momentum. events.json gets wearer_from_blade and wearer_momentum. The
+  gallery gets stats, method lines, review_wearer_blade.jpg and progress stages. README updated.
+- Tests: 2 more in test_fight_wearer_hands.py. Everything re-rendered; gallery rebuilt (20:24:03). Opponent
+  validation unchanged (23.8 deg; parries 21 contact). Not committed.
+
+## Prompt 139 (2026-12-03)
+
+> commit push, and build out an imitation policy to be deployed on a diffrent machine with a 3070ti and intel b60

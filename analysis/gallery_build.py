@@ -102,10 +102,12 @@ FIGHT_LEGEND = [
     ('#f29e0d', 'gold: the wearer\'s sword (sword_1), tracked from its tags'),
     ('#3380f2', 'blue: the opponent\'s sword (sword_2) where its tags were read'),
     ('#d940d9', 'dashed magenta: SYNTHETIC opponent sword (rules below), never a measurement'),
-    ('#888888', 'faint / dashed sword colour: a gap of up to 0.35 s bridged by interpolation'),
+    ('#888888', 'faint / dashed sword colour: a gap of up to 0.35 s bridged by interpolation, or (wearer) placed '
+                'from the wearer\'s own hand (MediaPipe) where the tags were lost'),
     ('#f29e0d', 'dots in MuJoCo: the keyframes of the last 0.4 s (tip positions)'),
     ('#e64040', 'red frame + text: a hit (the person hit loses the exchange); BLADE CONTACT = blades within 4 cm'),
     ('#a8a29a', 'grey / beige capsules in MuJoCo: the wearer and the opponent (opponent placed by the pose model)'),
+    ('#ffa028', "skeleton on the footage: the opponent's YOLO pose (left limbs blue, right orange, magenta = hands line)"),
 ]
 
 
@@ -153,6 +155,52 @@ def fight_method(td, ev, se, po):
                        f"({vi.get('stick_rejected_as_wearer_sword', 0)}). Where tags measured it: synthetic "
                        f"{num('synthetic')} deg off, hands line {num('hands_line')} deg, stick {num('stick_plane')} deg "
                        f"(median).")
+            if vi.get('filter') == 'kalman':
+                out.append(f"Opponent sword filter: the measured (tag) sword comes from the tracker's rigid-body "
+                           f"Kalman filter; the vision-filled direction goes through a constant-velocity Kalman "
+                           f"filter + RTS smoother, each step weighted by its source and anchored to the tags "
+                           f"(fused {num('fused_kalman')} deg vs measured; jump into / out of measured stretches "
+                           f"{num('boundary_jump_filtered')} deg vs {num('boundary_jump_gauss')} deg with the earlier "
+                           f"Gaussian, median).")
+    wa = load(os.path.join(os.path.dirname(os.path.normpath(td)), 'wearer_hands_assess.json'), {})
+    wh = ev.get('wearer_from_hands') or {}
+    if wa and wh:
+        h = wa['holdout_hilt_err_m']
+        g = lambda m, t: (h.get(m, {}).get(t) or [0, None])[1]                         # noqa: E731
+        out.append(f"Wearer's hands (MediaPipe hand landmarker, both eyes, 20 Hz; stereo-matched, gated to the "
+                   f"ghost's hilt): fill {wh.get('steps_hands', 0)} steps of the wearer's gaps "
+                   f"({100 * wh.get('fraction', 0):.1f} % of the take). Hold-out on tag-measured stretches, hilt error "
+                   f"by time into a gap: Kalman ghost (constant velocity) {100 * g('ghost_cv', '0.2'):.0f} / "
+                   f"{100 * g('ghost_cv', '0.5'):.0f} / {100 * g('ghost_cv', '1.0'):.0f} cm at 0.2 / 0.5 / 1 s vs "
+                   f"hands {100 * g('hands_gated', '0.2'):.0f} / {100 * g('hands_gated', '0.5'):.0f} / "
+                   f"{100 * g('hands_gated', '1.0'):.0f} cm: the ghost has priority for ~0.3 s, then the hands; the "
+                   f"offline bridge (both ends known, <= 0.35 s) beats both. Fused by inverse variance with these errors.")
+    wb = load(os.path.join(os.path.dirname(os.path.normpath(td)), 'wearer_blade_assess.json'), {})
+    if wb and ev.get('wearer_from_blade'):
+        bt = wb.get('by_tau', {})
+        c = lambda t, k: (bt.get(t) or {}).get(k)                                        # noqa: E731
+        out.append(f"Wearer's blade without tags: the ghost (last measured pose) projected into the image prompts "
+                   f"MobileSAM (as the tracker's Kalman ROI search); the blade's depth is read by stereo along it "
+                   f"(3-D line fit). {ev['wearer_from_blade'].get('steps_new', 0)} new + "
+                   f"{ev['wearer_from_blade'].get('steps_fused', 0)} fused steps here. Hold-out (tags hidden): hilt "
+                   f"{100 * (c('0.2', 'blade_p1_m') or 0):.1f} / {100 * (c('0.5', 'blade_p1_m') or 0):.1f} cm vs the ghost "
+                   f"{100 * (c('0.2', 'ghost_p1_m') or 0):.1f} / {100 * (c('0.5', 'ghost_p1_m') or 0):.1f} cm at 0.2 / 0.5 s.")
+    mo = ev.get('wearer_momentum') or {}
+    if mo:
+        out.append(f"Momentum: a constant-velocity Kalman + RTS smoother over the wearer's hilt carries the velocity "
+                   f"through bridges (interpolated from both measured ends with their velocities) and the hand / "
+                   f"blade fills; velocity jump at a hand-off to a bridge {mo.get('dv_handoff_bridge_before_mps')} -> "
+                   f"{mo.get('dv_handoff_bridge_after_mps')} m/s (within measured stretches "
+                   f"{mo.get('dv_within_measured_mps')} m/s).")
+    cr = load(os.path.join(td, 'opponent_crossings.json'), {})
+    if cr:
+        sv = cr.get('stereo_vs_tags_m') or {}
+        out.append(f"Parries (review_parry.jpg): where the opponent's stick crosses the wearer's blade in the image "
+                   f"({cr.get('crossings', 0)} crossings), the depth of both blades at the crossing is read by stereo "
+                   f"(NCC along the rectified rows, {100 * cr.get('baseline_m', 0.06):.0f} cm baseline); on the "
+                   f"wearer's blade it agrees with the tags to {100 * (sv.get('median') or 0):.1f} cm (median, "
+                   f"n={sv.get('n', 0)}). Blades within 10 cm in depth there = touching (a parry / bind): "
+                   f"{cr.get('contact', 0)}, apart {cr.get('apart', 0)}, unread {cr.get('crossings', 0) - cr.get('read', 0)}.")
     return out
 
 
@@ -207,10 +255,18 @@ def fights_section(ffmpeg, force):
             wearer = next((n for n, r in roles.items() if r == 'wearer'), 'sword_1')
             opp = next((n for n, r in roles.items() if r == 'opponent'), 'sword_2')
             vis = ev.get('visible_fraction', {})
+            wh = ev.get('wearer_from_hands') or {}
+            key_vis = ev.get('visible_without_bridge', {})
             stats = {'duration': f"{dur:.0f} s", 'wearer sword seen': f"{100 * vis.get(wearer, 0):.0f} %",
+                     'wearer: tags / + bridge / + hands, blade': (
+                         f"{100 * key_vis.get(wearer, 0):.0f} / "
+                         f"{100 * (vis.get(wearer, 0) - wh.get('fraction', 0) - (ev.get('wearer_from_blade') or {}).get('fraction', 0)):.0f} / "
+                         f"{100 * vis.get(wearer, 0):.0f} %") if wh else '-',
                      'opponent sword seen': f"{100 * vis.get(opp, 0):.0f} %",
                      'opponent body (pose)': f"{100 * ev.get('opponent_body_from_pose', 0):.0f} %",
                      'stops / synthetic actions': f"{se.get('summary', {}).get('stops', 0)} / {len(acc)}",
+                     'parries (stereo contact) / crossings': (lambda c: f"{c.get('contact', 0)} / {c.get('crossings', 0)}"
+                                                              if c else '-')(load(os.path.join(td, 'opponent_crossings.json'), {})),
                      'result': ev.get('winner', '')}
             videos = []
             for name, label in (('mujoco_synth.mp4', 'with synthetic opponent'), ('mujoco.mp4', 'measured only')):
@@ -222,7 +278,10 @@ def fights_section(ffmpeg, force):
             main = os.path.join(ROOT, videos[0]['src'])
             images = [{'label': lab, 'src': rel(os.path.join(td, f))} for f, lab in
                       (('review_synth.jpg', 'synthetic actions on the footage'), ('review_hits.jpg', 'hits on the footage'),
-                       ('review_stick.jpg', "the opponent's shinai: YOLO-World box, SAM mask, fitted line"))
+                       ('review_stick.jpg', "the opponent's shinai: YOLO-World box, SAM mask, fitted line"),
+                       ('review_parry.jpg', 'parries: blade crossings, stereo depth of both blades at the crossing'),
+                       ('review_pose.jpg', "the opponent's pose: YOLOv8 skeleton"),
+                       ('review_wearer_blade.jpg', "the wearer's blade without tags: ghost-prompted SAM"))
                       if os.path.exists(os.path.join(td, f))]
             short = take.split('_')[-1]
             it = video_item(main, f'fight_{short}', f'Sparring take {short[:2]}:{short[2:4]}:{short[4:]}',
@@ -258,6 +317,41 @@ def demos_section(ffmpeg, force):
         it = video_item(p, 'demo_' + re.sub(r'\W+', '_', name[:-4]), title,
                         notes.get(name, group_title.get(group, group)), ffmpeg, force=force,
                         extra={'group': group_title.get(group, group), 'method': DEMO_METHOD.get(group, [])})
+        if it:
+            items.append(it)
+    return items
+
+
+POSE_METHOD = [
+    'YOLOv8n-pose (COCO 17 keypoints, ONNX through OpenCV DNN, no torch) on both eyes at ~20 Hz; the opponent = the '
+    'largest person whose head is visible (the wearer\'s own arms are in view, but never with a head).',
+    'Skeleton: left limbs blue, right orange, keypoints below 0.5 confidence left out; the magenta wrist-to-wrist '
+    'line is the HANDS LINE that orients the opponent\'s sword (both hands are on the grip).',
+    'Bottom-left: stereo = keypoints matched on the same rectified rows in the right eye and triangulated; mono = '
+    'depth from shoulder width / torso length; then the person\'s depth.',
+    'Known failure: when the wearer\'s own forearm crosses the opponent, it can take the opponent\'s wrist keypoints.',
+    'The video plays the pose frames only (~20 fps = real time).',
+]
+
+
+def pose_section(ffmpeg, force):
+    items = []
+    for td in sorted(glob.glob(os.path.join(ROOT, 'data', 'fights', '*', '*', ''))):
+        p = os.path.join(td, 'pose_overlay.mp4')
+        if not os.path.exists(p):
+            continue
+        take = os.path.basename(os.path.dirname(td))
+        short = take.split('_')[-1]
+        po = load(os.path.join(td, 'opponent_pose.json'), {})
+        n = max(po.get('frames', 0), 1)
+        stats = {'frames with a person': f"{100 * (po.get('stereo', 0) + po.get('mono', 0)) / n:.0f} %",
+                 'stereo / mono': f"{po.get('stereo', 0)} / {po.get('mono', 0)}",
+                 'frames with hands': f"{100 * po.get('hands', 0) / n:.0f} %"}
+        im = os.path.join(td, 'review_pose.jpg')
+        it = video_item(p, f'pose_{short}', f'Opponent pose, take {short[:2]}:{short[2:4]}:{short[4:]}',
+                        'far person: YOLOv8 pose skeleton on the left eye', ffmpeg, force=force,
+                        extra={'stats': stats, 'method': POSE_METHOD,
+                               'images': [{'label': 'contact sheet', 'src': rel(im)}] if os.path.exists(im) else []})
         if it:
             items.append(it)
     return items
@@ -358,6 +452,13 @@ def progress(fight_totals, cover):
         ('Hit / win-loss labels + MuJoCo renders', has('data/fights/*/*/mujoco.mp4')),
         ('Synthetic opponent (two-tempo, covered guards)', has('data/fights/*/fight_dataset_synth.csv')),
         ('Opponent body from YOLO pose', has('data/fights/*/*/opponent_pose.csv')),
+        ('Opponent skeleton overlay (#duel)', has('data/fights/*/*/pose_overlay.mp4')),
+        ('Opponent stick: YOLO-World + MobileSAM', has('data/fights/*/*/opponent_stick.csv')),
+        ('Opponent sword: Kalman + RTS smoother on vision', has('data/fights/*/synth_validation.json')),
+        ('Parries: blade crossings + stereo depth', has('data/fights/*/crossings_summary.json')),
+        ("Wearer's sword from the wearer's hands (MediaPipe, vs Kalman ghost)", has('data/fights/*/wearer_hands_assess.json')),
+        ("Wearer's blade without tags: ghost-prompted SAM + stereo", has('data/fights/*/wearer_blade_assess.json')),
+        ("Momentum through gaps (Kalman + RTS on the wearer's hilt)", has('data/fights/*/*/events.json')),
         ('Full-resolution sparring capture (both swords)', False),
     ]
     tiles = [
@@ -367,6 +468,10 @@ def progress(fight_totals, cover):
         {'label': 'opponent sword tracked', 'value': f"{100 * cover.get('opponent', 0):.0f} %",
          'note': 'tags ~10 px at 800x600'},
         {'label': 'opponent body (pose)', 'value': f"{100 * cover.get('pose', 0):.0f} %", 'note': 'YOLOv8 pose'},
+        *([{'label': 'parries (stereo contact)', 'value': f"{cs['contact']} / {cs['read']}",
+            'note': f"stereo vs tags {100 * (cs.get('stereo_vs_tags_m') or {}).get('median', 0):.1f} cm"}]
+          if (cs := next((load(p) for p in glob.glob(os.path.join(ROOT, 'data', 'fights', '*', 'crossings_summary.json'))),
+                         None)) else []),
         {'label': 'synthetic actions', 'value': str(fight_totals['actions']),
          'note': f"from {fight_totals['stops']} stops"},
         {'label': 'synthetic hilt error',
@@ -415,6 +520,9 @@ def build(force=False):
          'blurb': 'Worn stereo camera. Left: the footage with the tracked swords (dashed magenta = synthetic opponent). '
                   'Right: MuJoCo from the keyframes. Hover to preview, click to play.', 'items': fights,
          'legend': [{'color': c, 'text': t} for c, t in FIGHT_LEGEND]},
+        {'id': 'duel', 'title': 'Duel: opponent pose (far person)',
+         'blurb': "The opponent's body from YOLOv8 pose on the worn camera's footage, with the skeleton drawn. "
+                  'The magenta wrist-to-wrist line orients the opponent\'s sword.', 'items': pose_section(ffmpeg, force)},
         {'id': 'captures', 'title': 'Guard captures', 'blurb': 'Messer guard dataset sessions (SVM training data).',
          'items': captures_section(ffmpeg, force)},
         {'id': 'analysis', 'title': 'Analysed clips', 'blurb': 'Speed / guard timelines and 3-D trajectories.',

@@ -409,11 +409,117 @@ too). Both cues fix only the angle in the image; the tilt toward / away from the
 hilt position (placed so the blade meets the contact point), stay rule-built, and that is most of what still looks
 off. The oriented box in `review_stick.jpg` is an annotation only.
 
+**Opponent sword filter.** The tag-measured opponent sword comes out of the tracker's rigid-body Kalman filter
+(`shinai/tracker.py`, as for the wearer). The vision-filled direction goes through its own filter
+(`fight_stick.FILTER = 'kalman'`): a constant-velocity Kalman filter over the unit direction plus a
+Rauch-Tung-Striebel smoother (offline, so each step sees past and future and there is no lag). Each step is an
+observation weighted by its source (`KF_SIGMA`: tags 0.05, stick 0.25, hands line 0.30, rule only 0.50). The
+tag-measured direction anchors it, so the filled-in blade joins the measured one. (MediaPipe smooths its
+landmarks with a One-Euro filter, a speed-adaptive low-pass; the Kalman filter does the same job here and also
+weighs the cues.) Against the tag-measured opponent sword it is as accurate as the earlier 0.05 s Gaussian
+(23.8 deg median, 403 steps; q swept 300-10000). Where the blade passes between measured and filled-in stretches,
+the jump drops from 55 to 11.8 deg (median, 34 boundaries).
+
+**Parries: blade crossings with stereo depth (`make fights-parry`, `analysis/fight_parry.py`).** At each opponent
+stick detection where the wearer's sword was measured:
+1. Project the wearer's blade into the left eye and intersect it with the stick's line.
+2. Read the depth of BOTH blades at the crossing stereographically. Rectify both eyes; match points along each
+   blade (not within 16 px of the other blade) into the right eye by normalised cross-correlation along the row,
+   to sub-pixel; then Z = f B / d, fitted along the blade to the crossing. A blade within 20 deg of horizontal is
+   not read: the match along a row is ambiguous there.
+3. Check the stereo reading against the wearer's tag depth at the same pixel.
+4. Call the crossing a PARRY / bind ('contact') when the two blades are within 10 cm in depth, else 'apart'.
+
+`review_parry.jpg` shows:
+- the wearer's blade in orange;
+- the stick in magenta, with its oriented box in yellow (annotation only);
+- the stereo samples;
+- the crossing ring: red = contact, white = apart, grey = unread.
+
+The results are in `opponent_crossings.csv` / `.json` and the pooled `crossings_summary.json`. On 6 takes:
+- 450 sticks, 187 kept, 34 crossings, 25 read: 21 contact, 4 apart.
+- Stereo on the wearer's blade vs its tags: 2.4 cm median, 3.2 cm p75 (n=33; f = 446 px, 6 cm baseline, blades
+  at 0.3-0.9 m).
+- 10 of the 21 contacts fall within 0.2 s of an impact from the velocity detector.
+- No ground truth for contact; the sheets show binds.
+
+**The wearer's sword from the wearer's own hands (`make fights-hands`).** MediaPipe's hand landmarker
+(tools venv, `data/models/hand_landmarker.task`, Apache-2.0) runs on both eyes at 20 Hz (`fight_hands_detect.py`).
+`fight_wearer_hands.py` then:
+- triangulates a hand ≥ 40 px when it is found on the same rectified rows in the right eye. Without a stereo match
+  a hand is kept only if it is ≥ 90 px: on the measured steps, mono hands (depth from size) were 24 cm off the
+  handle axis vs 4.6 cm for stereo ones;
+- keeps only the hand whose implied hilt is near the ghost's hilt. The gate is 0.35 m plus 1 m/s since the tags
+  were lost, and it drops your free hand (Messer is one-handed) and the opponent's;
+- fits the grip from the tag-measured steps: the palm sits 9.5 cm behind the hilt point along the handle.
+
+Hold-out on tag-measured stretches (pretend the tags were lost, compare with the measured hilt):
+
+| Time into gap | Kalman ghost (constant velocity) | Hold last pose | Offline bridge | Hands |
+|---|---|---|---|---|
+| 0.1 s | 2.0 cm | 2.8 cm | 1.0 cm | 5.8 cm |
+| 0.2 s | 4.7 cm | 4.6 cm | 2.2 cm | 7.0 cm |
+| 0.35 s | 8.9 cm | 6.5 cm | 3.8 cm | 8.6 cm |
+| 0.5 s | 12.9 cm | 7.7 cm | 5.8 cm | 9.8 cm |
+| 1 s | 26 cm | 13 cm | 7.3 cm | 11.4 cm |
+
+Who takes priority:
+- **Live ghost mode (Kalman coasting):** the ghost wins for the first ~0.3 s, then the hands win.
+- **Offline bridge:** with both ends of the gap known (≤ 0.35 s), the bridge beats the hands throughout.
+
+So the fusion uses no fixed rule. In the wearer's gaps it combines the hands and the bridge by inverse variance,
+using these measured errors at the step's time into the gap. Beyond the bridge the hands are used alone, as kind
+`hands` (drawn dashed). The two-hand line as a direction is off (`TWO_HAND`): 66 deg off, because the second hand
+is the free one.
+
+Coverage gain is small. Your hands are mostly in view while the sword is too: they appear in only 264 of 8,085
+gap steps (3 %). Each take's `events.json` has `wearer_from_hands`, and the hold-out is in
+`wearer_hands_assess.json`. The live tracker does not run the hand model yet; doing so would use the same rule
+(ghost first, hands after ~0.3 s).
+
+**The wearer's blade without tags (`make fights-wearer-blade`).** In the wearer's gaps the blade is often in
+view while its tag cube is cut off or turned away. `fight_wearer_blade.py` finds and places it in four steps:
+1. **Prompt:** project the ghost (the last measured pose, as in the tracker's Kalman ROI search) into the left eye.
+   It becomes a MobileSAM box, growing 250 px/s with the time since the tags, plus positive points along the blade
+   (`fight_wearer_blade_detect.py`, tools venv). The opponent's wrists and detected stick reject the opponent's
+   sword.
+2. **Depth:** read the depth along the mask's line stereographically (as for the parries) and fit a 3-D line.
+3. **Hilt:** take the line's point nearest the ghost's hilt, or the tip minus the blade length when the tip is in
+   the image.
+4. **Gate:** keep the result only near the ghost (0.35 m + 1 m/s; 30 deg + 60 deg/s).
+
+**Validation** (measured steps prompted with the pose 0.2 / 0.5 / 1 s earlier, as if the tags had been lost then;
+n = 12 / 9 / 6):
+- hilt 4.3 / 7.7 / 6.1 cm, against 6.1 / 10.1 / 7.9 cm for the ghost;
+- direction 3.3 / 11.7 / 8.4 deg, against 4.4 / 9.0 / 11.3 deg.
+
+SAM found the blade at 157 of 563 gap prompts; 42 survive the stereo read and the gate (about 60 min of CPU under
+load). The blade is fused with the hands and the bridge by inverse variance (`fill_cue`), as kind `blade`.
+
+**Momentum.** Every filled stretch of the wearer's track (bridge, hands, blade) goes through a constant-velocity
+Kalman filter plus RTS smoother over the hilt and direction (`fight_wearer_hands.momentum`, q = 200 m^2/s^3 as the
+tracker's point filter). Measured steps are kept.
+- **Bridges:** their steps are not observations. The smoother interpolates them from the measured ends WITH their
+  velocities, which the hold-out favours over the straight line (gap midpoint at 0.1 / 0.2 / 0.35 s: 0.5 / 1.4 /
+  3.2 cm vs 0.8 / 1.9 / 3.5 cm; at 1 s the straight line wins, 7.1 vs 11.6 cm, but bridges stop at 0.35 s).
+- **Hand-offs:** the velocity jump where the track switches from tags to a bridge drops from 0.54 to 0.41 m/s.
+  Where it switches to hands or blade, it drops from 2.9 to 1.0 m/s.
+- **Remaining jump:** the measured stretch itself is straight lines between keyframes.
+
+**Opponent pose overlay (`make fights-pose-overlay`).** Per take:
+- `pose_overlay.mp4`: the left eye at the pose rate with the YOLO skeleton (left limbs blue, right orange, the
+  magenta hands line, stereo / mono and depth);
+- `review_pose.jpg`: a contact sheet.
+
+Both are in the gallery under `/gallery#duel`. The clips start at the first sight of a sword (the set-up before the bout is cut). Known failure: the wearer's own forearm crossing the opponent can
+take the opponent's wrist keypoints.
+
 ### 6c. Gallery
 
 `make gallery` (after `make fights` / `fights-synth`) builds `data/gallery/manifest.json` with 5 s preview loops and
 posters; the web UI then shows it at **`/gallery`** (linked from the landing page): progress tiles and pipeline
-stages, the analysed sparring takes (measured and synthetic-opponent renders, review sheets), tracking demos
+stages, the analysed sparring takes (measured and synthetic-opponent renders, review sheets), the opponent's pose
+with the skeleton (`#duel`; every section has an anchor, e.g. `/gallery#fights`, and a chip at the top), tracking demos
 (`data/gallery/demos/`, from the Drive folder), guard captures and analysed clips. Only files listed in the
 manifest are served (`/media/...`, with range requests). If the web UI is exposed through the Cloudflare tunnel,
 the gallery is public too: the videos show people.

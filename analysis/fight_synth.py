@@ -527,8 +527,10 @@ class Synth:
         if vis is not None:
             raw_dir = syn['dir'].copy()
             syn, dir_src, cand, vinfo = fst.fuse(syn, ts, vis, hh, L_o, real['kind'] != 'none', ip[wearer],
-                                                  mode=self.stick_mode, rate=fk.RATE)
+                                                  mode=self.stick_mode, rate=fk.RATE, real_dir=real['dir'])
             errs = fst.validate(vis, ts, raw_dir, cand, real, np.isin(real['kind'], ['key', 'interp']))
+            for k in ('filtered', 'gauss'):
+                errs[f'boundary_jump_{k}'] = vinfo.pop(f'boundary_jump_deg_{k}', [])
             vision = {**vinfo, 'vs_measured': fst.summarize(errs), '_errs': errs}
 
         # ---- merge: measured where the opponent's sword was seen
