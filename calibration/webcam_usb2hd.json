@@ -1,0 +1,33 @@
+{
+ "format": "meshcalibrate-calibration/1",
+ "camera": "USB2.0 HD UVC WebCam: USB2.0 HD (self-calibrated from the shoto tags, calibration/auto_sword.py)",
+ "image_size": [
+  1280,
+  720
+ ],
+ "K": [
+  [
+   992.785719,
+   0.0,
+   640.0
+  ],
+  [
+   0.0,
+   992.785719,
+   360.0
+  ],
+  [
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "dist": [
+  0.026879,
+  0.0,
+  0.0,
+  0.0,
+  0.0
+ ],
+ "source": "/mnt/shared/shinai-data/game/sessions/20261209054946_akjde7/feed.webm"
+}

@@ -225,8 +225,12 @@ def _coplanar(body, ids, tol=1e-4):
     return np.linalg.svd(P - P.mean(0), compute_uv=False)[-1] / np.sqrt(len(P)) < tol
 
 
-def estimate(body, det1, det2, cal, prev_T=None, max_err_px=4.0, min_tag_px=8.0):
-    """Pose of `body` in camera-1 frame, or None."""
+def estimate(body, det1, det2, cal, prev_T=None, max_err_px=4.0, min_tag_px=8.0, cont_T=None):
+    """Pose of `body` in camera-1 frame, or None.
+    cont_T (opt-in, prompt 263; the offline analysis passes it, the live tracker / C++ port do not): a FRESH previous
+    pose. One camera on small tags spread over a few faces (the shoto's 18.5 mm cube) can still fit a flipped pose
+    about as well; then among the candidates that fit about as well, the one nearest cont_T is kept (the browser's
+    continuity rule, play.js solvePlate)."""
     o1 = {i: c for i, c in det1.items() if i in body.ids}
     o2 = {i: c for i, c in (det2 or {}).items() if i in body.ids} if cal.stereo else {}
     for o in (o1, o2):
@@ -317,11 +321,45 @@ def estimate(body, det1, det2, cal, prev_T=None, max_err_px=4.0, min_tag_px=8.0)
             def ang(Tc):
                 return np.arccos(np.clip((np.trace(prev_T[:3, :3].T @ Tc[:3, :3]) - 1) / 2, -1, 1))
             rms, T = min(ok, key=lambda c: ang(c[1]))
+    if cont_T is not None and not (set(o1) & set(o2)):
+        T, rms = _continuity(body, o1, o2, cal, T, rms, cont_T)
     if o1 and o2 and set(o1) & set(o2):
         mode = 'stereo'
     elif o2 and not o1:
         mode = 'mono2'
     return PoseResult(T, mode, sorted(set(o1) | set(o2)), rms, sorted(set(o1) & set(o2)))
+
+
+def _rot_dist(A, B):
+    return float(np.arccos(np.clip((np.trace(A[:3, :3].T @ B[:3, :3]) - 1) / 2, -1, 1)))
+
+
+def _continuity(body, o1, o2, cal, T, rms, cont_T):
+    """One eye: candidates = the current fit, a refit started from cont_T, and both IPPE solutions of every single
+    tag, each refined on all the tags; of those fitting within 1.5 x best + 0.5 px, the one nearest cont_T."""
+    cam, o = (0, o1) if o1 else (1, o2)
+    if not o:
+        return T, rms
+    views = [(cam, body.points(list(o)), np.concatenate(list(o.values())))]
+    to0 = (lambda Tc: Tc) if cam == 0 else (lambda Tc: np.linalg.inv(cal.T21) @ Tc)
+    starts = [cont_T]
+    for i, c in o.items():
+        try:
+            _, rvecs, tvecs, _ = cv2.solvePnPGeneric(body.corners[i], c, cal.K[cam], cal.D[cam], flags=cv2.SOLVEPNP_IPPE)
+        except cv2.error:
+            continue
+        starts += [to0(T_from_rt(r.reshape(3), t.reshape(3))) for r, t in zip(rvecs, tvecs)]
+    cands = [(rms, T)]
+    for T0 in starts:
+        if T0[2, 3] <= 0:
+            continue
+        Tr, e = refine(T0, views, cal)
+        if Tr[2, 3] > 0:
+            cands.append((e, Tr))
+    best = min(c[0] for c in cands)
+    ok = [c for c in cands if c[0] <= 1.5 * best + 0.5]
+    e, Tb = min(ok, key=lambda c: _rot_dist(c[1], cont_T))
+    return Tb, e
 
 
 # ---------------------------------------------------------------------------------------------
@@ -421,11 +459,11 @@ def log_rot(R):
 
 
 def estimate_with_contours(body, det1, det2, cal, prev_T=None, max_err_px=4.0, contour_weight=0.5,
-                           use_contours=True):
+                           use_contours=True, cont_T=None):
     """estimate() on the decoded tags, then add the undecoded outlines matched from the previous pose.
     With no decoded tag at all the pose comes from the outlines alone (needs a recent prev_T): mode 'contour'.
     Contour corners count with `contour_weight` in the fit; a contour tag that does not fit is dropped."""
-    pr = estimate(body, det1, det2, cal, prev_T, max_err_px)
+    pr = estimate(body, det1, det2, cal, prev_T, max_err_px, cont_T=cont_T)
     if not use_contours or prev_T is None:
         return pr
     T0 = pr.T if pr is not None else prev_T

@@ -230,7 +230,7 @@ def ffmpeg_exe():
         return None
 
 
-def render(recs, fencers, out_mp4, title, fps=30, h=420):
+def render(recs, fencers, out_mp4, title, fps=30, h=420, note='self-play of the imitation policy: simulated, not a recording'):
     os.environ.setdefault('MUJOCO_GL', 'egl')
     import cv2
     import mujoco
@@ -300,8 +300,8 @@ def render(recs, fencers, out_mp4, title, fps=30, h=420):
         cv2.putText(bar, f"A (gold) {rec['score']['A']}", (10, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.6, BGR['A'], 2, cv2.LINE_AA)
         cv2.putText(bar, f"B (blue) {rec['score']['B']}", (170, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.6, BGR['B'], 2, cv2.LINE_AA)
         cv2.putText(bar, f"blade gap {rec['dist'] * 100:5.1f} cm", (330, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
-        cv2.putText(bar, 'self-play of the imitation policy: simulated, not a recording', (2 * w - 480, 46),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (150, 150, 150), 1, cv2.LINE_AA)
+        (tw, _), _ = cv2.getTextSize(note, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+        cv2.putText(bar, note, (2 * w - tw - 10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (150, 150, 150), 1, cv2.LINE_AA)
         vw.write(np.vstack([frame, bar]))
     vw.release()
     r.close()

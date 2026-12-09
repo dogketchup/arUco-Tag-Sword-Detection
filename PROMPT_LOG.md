@@ -3910,3 +3910,1647 @@ in headless Chromium in both arm modes, no page errors. Static file: live after 
 - the offline session analysis;
 - /play-record-data + /play-back-gallery, the exchange converter, the synthetic exchange generator;
 - tests, README, Makefile and the log.
+
+## Prompt 187 (2026-12-03)
+
+> tune sythetic data
+
+**Summary of what was done (prompt 187):**
+- Defences aimed (analysis/synth_exchanges.py):
+  - path() reproduces the engine's scripted interpolation in Python;
+  - intercept() puts the defender's blade across the attacker's planned blade at t_arrive - 0.1, perpendicular in
+    the defender's frontal plane, within reach of the right shoulder;
+  - each type keeps its approach (counter-Zornhau from above right pressing forward, high from above, side from the
+    side, late +0.3 s); timing error +-0.12 s;
+  - ripostes disengage to the other side and go around the bind (thrust: aim, pause, drive at the torso; cut:
+    windup, then at the side of the head);
+  - the counter-parry intercepts the riposte's path the same way.
+- Engine (play_record.js):
+  - tempo rest detection uses the WANTED pose speed (wantHist): a blade held in a bind is not "at rest". Before,
+    B's tempo ended in the bind before the riposte, so ripostes rarely landed.
+  - Cut labeller rewritten: the wanted pose (the shown one is cut short by parries); strike = the LAST
+    forward-velocity phase at >= half the fastest (the windup and lowering the point are excluded); thrust also when
+    the tip moves along the blade (ALIGN 0.9); after a parry the riposte is looked for from contact + 0.25 s
+    (PARRY_SETTLE); CUT_PARAMS.
+- analysis/cut_classifier.py: a Python mirror of the labeller (features once + threshold grid search with the
+  intent as ground truth). It reads tracks after later truncation, so it scores attacks lower than the browser
+  (84-86 % vs 100 %). The grid gained ~2 points at most, so the defaults are kept (no overfitting to the scripts).
+- Iterations, seed 0, 300 exchanges (attack / riposte agreement, outcomes):
+
+  | version | attack | riposte | outcomes |
+  |---|---|---|---|
+  | start | 80 % | 35 % | A 168 / B 8 / double 24 / open 100 |
+  | aimed defences | 60 % | 30 % | A 77 / B 17 / double 39 (labeller picked windups) |
+  | forward-velocity strike on the wanted pose | 100 % | 44 % | - |
+  | wanted-pose rest | - | - | B 47 / double 36 |
+  | alignment + aimed thrusts | - | 52 % | - |
+  | last forward peak | - | 72 % | - |
+  | parry settle | 100 % | 74 % | A 81 / B 37 / double 39 / open 143 |
+
+  Parry rate of aimed defences: 0.71-0.94. The Zornhau demo still labels A:attack:zornhau / B:parry+riposte:thrust /
+  A:hold, B wins.
+- data/game/synth/ regenerated (51,444 rows, 857 s). README 6f updated; test_play.py 7 passed. Not committed.
+
+## Prompt 188 (2026-12-06)
+
+> add play landing page to offer redirect links to diffrent play modes
+
+**Summary of what was done**
+- New `shinai/web/static/play_home.html`, served at `/play` (it used to 302 to /play-sandbox): three cards linking
+  /play-sandbox, /play-record-data and /play-back-gallery, each with a short description and live counts from the
+  existing APIs (uploaded camera sessions, server exchanges, recorded / synthetic for the gallery).
+- `shinai/web/play.py`: /play serves the landing page (docstring updated); `server.py` docstring and README 6d updated.
+- `play.html`: "← all play modes" link above the sidebar title (shared by all three modes).
+- The tracker's landing page (/) still has no /play links (test_play.py 7 passed). Restarted the 8080 server with
+  its same arguments; /play 200 showing 3 sessions, 1 exchange, 300 synthetic; no horizontal scroll at 380 px.
+  Not committed.
+
+## Prompt 189 (2026-12-06)
+
+> also for record mode if I get hit give me a redo option, for either re record, or end exchange
+
+**Summary of what was done**
+- `play_record.js`: a final hit on the live fencer no longer ends the exchange immediately while recording live. The
+  engine goes to a new `hit_choice` state (scene frozen) and shows a dialog: **Re-record tempo (R)** restores the
+  snapshot taken at the tempo's start (both tracks, including a parry-truncated replay; events; contact state;
+  tempo count) and returns to the start-pose match; **End exchange (E)** labels the tempo and finishes as before.
+  Retries counted in `meta.redos`. Scripted runs (demo, synthetic generator) bypass the dialog (`X.scripting`).
+  Play back is disabled during the choice. Test hook `__playRecord.engine`.
+- `play.html`: the `#rdChoice` dialog. README 6e: a redo note.
+- Checked headless: live tempo 3 of the Zornhau gives `hit_choice` and the dialog; redo restores exactly (events 3,
+  A 44 / B 94 keys, k 2) to `ready`; the second attempt plus E ends with B hitting A's head (same as the demo). The
+  scripted demo is unchanged (redos 0); the synthetic generator runs (10 exchanges); test_play.py 7 passed. The 8080
+  server serves the new static files. Not committed.
+
+## Prompt 190 (2026-12-06)
+
+> add a button to both record and play test to toggle to fpv (near eyes mode)
+
+(and, sent while it was being built: "and default it")
+
+**Summary of what was done**
+- `play.js`: FPV mode. Camera at the fencer's eyes (local (0, 1.64, 0.02), following the bob), looking at (0, 1.0,
+  -1.8), fov 78; the viewer's own head + eyes hidden (the camera sits inside them), and A's own Meyer square hidden
+  in A's FPV. Orbit disabled while on. **Default on**; the toggle is remembered (`localStorage play.fpv`).
+  Top-right **FPV** button next to Opponent (new `#topBtns` row in `play.html`) plus the **V** key.
+  `__playAPI.FPV / setFpv`.
+- `play_record.js` (record + gallery): FPV follows the fencer in focus (X.active; in playback the active fencer of
+  the tempo playing, X.playActive). Turning it off goes back to that fencer's orbit view.
+- Checked headless (sandbox, record ready, playback): no page errors; the view switches to B during B's tempo.
+- My first screenshot runs clicked "Load example", which uploads the demo. I removed those two test uploads
+  (20261206103953_y0z9em, 20261206104030_pbsxi6) by exact id from data/game/exchanges + index.csv. The test now
+  uses runScripted noSave. README 6c: an FPV note. Not committed.
+
+## Prompt 191 (2026-12-06)
+
+> de paret the camera from bobbing view port
+
+**Summary of what was done**
+- `play.js` applyFpv: the FPV camera no longer adds the body's bob offset. The eye sits at a fixed height in the
+  fencer's frame and the avatar still bobs. Not committed.
+
+## Prompt 192 (2026-12-06)
+
+> slow bobbing down, and de link arms from that movement too
+
+**Summary of what was done**
+- `play.js`: bob frequency 1.4 -> 0.7 Hz (same 2.5 cm amplitude). The IK arms' shoulders no longer follow the body's
+  bob: only the head + torso bob, and the arms, hands, sword and FPV camera stay still. Not committed.
+
+## Prompt 193 (2026-12-06)
+
+> can kalman filter be added for smoothing? opencv seems to jitter with lighting
+
+(and, sent while it was being built: "would complimentary filter help")
+
+**Summary of what was done**
+- `play.js` kalmanPose, now the default filter (Controller > Filter: Kalman | One-Euro, saved in the settings):
+  - Constant-velocity Kalman per camera axis (as shinai/kalman.py). Measurement sigma, mono: x/y 3 mm, depth
+    12 mm, rotation 0.035 rad. Stereo: 2 / 4 mm, 0.02 rad.
+  - Orientation as an error-state filter: rotation-vector residual in the body frame plus angular velocity.
+  - Adaptive process noise: baseline 10^(0.7-4*smoothing) m^2/s^3, scaled by the cube of the normalised innovation
+    (up to 1e4x).
+  - Speed caps: hand 8 m/s, spin 40 rad/s.
+  - 6-dof chi-square gate (32): a failing frame is held one frame (glitch); two in a row re-lock with the velocity
+    of those frames (a real fast cut).
+  - The HUD shows "Kalman, N glitches skipped"; switching filters resets the state. `__playAPI.filterPose`.
+- Tuning, headless, synthetic mono noise (12.7 mm / 3.5 deg raw) with depth+flip glitches every 47 frames:
+  - First version, fixed q: hardly smoothed (q about 100x too high: posterior variance = measurement variance).
+  - Lowering q alone made cuts lag and get gated, then snap.
+  - Final, at smoothing 0.5, Kalman vs One-Euro:
+
+    | case | Kalman | One-Euro |
+    |---|---|---|
+    | still: error | 7.5 mm | 13.3 mm |
+    | still: jitter | 6.5 mm | 12.5 mm |
+    | slow motion: error | 8.8 mm | 25.6 mm |
+    | fast cut (0.4 m in 0.17 s): error | 12.3 mm | 31.3 mm |
+    | fast cut: peak error | 56 mm | 103 mm |
+    | after a glitch | 23 mm | 83 mm |
+    | angle error | 2.4-3.2 deg | 4.5-6.2 deg |
+
+- README 6c updated; test_play.py 7 passed.
+- Complementary filter (answer): only helps with a second sensor (an IMU / phone gyro on the shinai: gyro for fast
+  rotation, camera to correct drift). With the camera alone it is just a low-pass, i.e. what One-Euro already is.
+  The Kalman filter can take a gyro later as an extra measurement. Not committed.
+
+## Prompt 194 (2026-12-06)
+
+> uploading a recording of th eplaytest, anaylize and see whats causing jitters(lightig seems to be a issue)
+
+**Summary of what was done**
+- Session `20261206105041_37qt11` ("testingfilter", Firefox, laptop webcam 1280x720, 32 s, 710/731 frames tracked,
+  processing at 20.8 fps with 23 ms detection, 6-tag card 38,100-101,103,105-106).
+- New `analysis/play_jitter.py` (`make play-jitter SESSION=<id>`): the raw per-frame pose (p_cam / q_cam) minus a
+  9-frame quadratic fit = jitter, against its causes: tag size, tags in the solve, tag-set changes, frame timing,
+  and lighting from the feed (aligned by re-detection, 1.8 px). Writes analysis/jitter.json + jitter.csv.
+- Findings:
+  - Raw jitter 1.8 mm (depth 3.1 mm RMS) and 1.6 deg median. The orientation is the visible part: a 2-3 cm tip
+    wobble on a 1 m blade.
+  - Lighting = underexposure, not glare. The room is dark (frame mean 38-68 / 255). The darkest quarter of tag views
+    has 1.7 px corner error vs 1.1 px for the brightest; clipped tags are fine. Blur: 1.4 vs 1.1 px.
+  - Tag-set changes (9 % of frames): 2.4x position jitter, 1.9x angle jitter.
+  - The biggest cause: the browser's learned plate layout. It was learned from single-tag IPPE poses (10-20 deg
+    noise per frame) and put the flat card's bottom row (101, 106) at 23-26 deg tilt.
+    - A converged offline refinement (alternating PnP + layout fit, 30 iterations) gives a nearly flat card (0.7 / 5 /
+      7 deg); reprojection 1.50 -> 0.76 px; angle jitter 1.74 -> 1.11 deg median, p90 9.8 -> 4.0 deg.
+    - An earlier sparse BA stopped at max_nfev after moving 2 mm, wrongly suggesting the layout was fine.
+  - Worst 8 moments (frames viewed): the card at the bottom edge of the frame, or fingers over the lower tags.
+  - Calibration from this feed (play_session.py) is weak: fx 1610 with k1 1.26 / k2 -4.2, tilt only 7-27 deg,
+    25 % of the image covered; it disagrees with the earlier sessions (904 / 1199). Not used.
+  - OpenCV.js does apply CORNER_REFINE_SUBPIX (checked).
+- Fixes in `play.js`:
+  - **Flat plate layout (default; Tag > Plate: flat | 3D).** A built-in DLT homography maps each new tag's corners
+    into the plane of the known tags: an in-plane offset plus a turn about the normal. Auto-detect seeds through
+    the reference tag's homography too.
+    - Replayed in the page on this session's corners: within 1-2 mm of the offline refinement.
+    - Jitter: angle 1.74 -> 1.14 deg median, 9.8 -> 3.6 deg p90; at set changes 3.8 -> 1.0 deg; position p90
+      5.3 -> 4.3 mm.
+  - **Kalman filter:** measurement noise scaled by the plate reprojection error (/1 px)^2 and x2 at a tag-set change
+    (capped at 4x); rotation process noise lowered 3x (tuned on this session's replay). It matches One-Euro's jitter
+    (0.82 mm / 0.76 deg) with less median lag (2.3 vs 3.2 mm); synthetic results unchanged.
+  - Sessions now record `plate_err_px`, `kf_quality` and `controller.filter`. Test hooks `S.kfTune`,
+    `__playAPI.learnLayout / layout`.
+- README 6c, Makefile `play-jitter`. test_play.py 7 passed. Not committed.
+
+## Prompt 195 (2026-12-06)
+
+> actually add a mobile show-tag endpoint the generates a arUco tag, the server tracks which ID it is, and IMU data is streamed into to server at that point(fast udp or websocket) fuse with kalman and autodetect phone webpage aruco tag vs panel
+
+**Summary of what was done**
+- `shinai/web/phone.py` (wired into play.py's GET / POST):
+  - `POST /api/play/phones` gives each phone a tag (DICT_ARUCO_ORIGINAL 200-249), kept per phone_id in
+    `data/game/phones/phones.json`, with name and size_mm.
+  - `GET /api/play/phones` lists phones seen in the last 60 s (streaming, rate, subscribers).
+  - A minimal RFC 6455 WebSocket server on the existing threaded HTTP server: `/api/play/phones/<id>/imu` (phone ->
+    server, logged to `data/game/phones/<id>/<date>.jsonl`) and `/sub` (relayed to play pages). Browsers cannot send
+    UDP, so a WebSocket is the fast path.
+- `static/play_phone.html` (`/play-phone`): shows the phone's tag full screen.
+  - Black square estimated at 0.17 mm / CSS px; the measured size can be set in the gear menu.
+  - Start asks for motion permission (iOS) and takes a wake lock, fullscreen and portrait lock.
+  - Gyro (rad/s), acceleration and the orientation quaternion, rotated into the screen frame (= the tag frame),
+    sent ~30 messages/s; the status bar warns when the page is not https.
+- `play.js`:
+  - Polls the streaming phones every 3 s (Tag panel list). Auto-detect picks a phone's tag over a panel: that tag
+    alone, the phone's size, and the IMU WebSocket subscribed.
+  - Kalman: the gyro is a rate measurement of the angular-velocity states (kfAxisV, sigma 0.05 rad/s).
+  - With the tag lost, the gyro is integrated for up to 2 s (pose kept, HUD "GYRO ONLY").
+  - Recordings get `frames[].imu` / `imu_coast` and `meta.phone`.
+- Checked headless:
+  - A phone page registered and streamed (synthetic DeviceMotion) at 62 Hz, relayed to the desktop.
+  - Fusion: the rate state follows the gyro (0.997 of 1 rad/s); coasting turned 113.6 deg for 113.6 expected (the
+    first version over-rotated through the filter's cross-covariance; it now integrates the gyro directly).
+  - Fake webcam showing the phone screen: Auto-detect -> "PHONE tag 203 (49.5 mm), its gyro is fused", HUD
+    "IMU 69 Hz, gyro fused".
+- Fixed during the work: a duplicate `ph` declaration in autoDetect (the page did not load); the list now shows only
+  streaming phones.
+- Test phones (200-203) removed by exact id; server restarted. tests/test_play.py: +1 test (registry reuse, frames),
+  8 passed. README 6c. Not committed.
+
+## Prompt 196 (2026-12-06)
+
+> also add slerp between pose positions and current sword position for extra smoothing and to combat teleporation
+
+**Summary of what was done**
+- `play.js` easePose, applied to every controller pose (sandbox and record / gallery modes, after the filter):
+  - The shown sword moves toward the new pose with time constant `ease`: lerp of the hand, slerp of the orientation.
+  - Steps capped at 6 m/s / 25 rad/s, so jumps glide instead of teleporting.
+  - Slider Controller > "Sword easing" 0-0.15 s, default 0.04, saved in the settings; 0 = off.
+- Headless check: a 40 cm / 90 deg jump at 20 fps -> 28.5, 36.7, 39.1, 39.7 cm (64, 83, 88, 89 deg): ~150 ms. Pages
+  load without errors.
+- Also in this turn: the `/play` landing page got a "Phone tag" card (streaming count). test_play.py 8 passed.
+  README 6c. Not committed.
+
+## Prompt 197 (2026-12-06)
+
+> uploading sample data exposure seems to be an issue on a web cam with auto
+
+**Summary of what was done**
+- Session `20261206111856_aeh41u` (iPhone /play-phone tag 200, laptop webcam with auto exposure, 20.8 s): the tag
+  was seen in 54 % of frames.
+  - When seen, tracking was good: 0.4 mm / 0.8 deg median jitter.
+  - The IMU was not fused: the tag id was typed by hand (auto_detect null), so the page never subscribed. The
+    phone did stream: 20,690 samples in 345 s at ~60 Hz.
+- Exposure. In the feed, the screen glows in a dark room (frame mean 36-88 / 255) and bleeds into the black cells.
+  - Detection by the darkest 5 % of the tag box: 60-90 -> 75 %; >= 90 (80 % of frames) -> 23 %.
+  - Detector sweep (960 px, every 2nd frame), frames with the tag: default 24 %; `perspectiveRemoveIgnoredMarginPerCell`
+    0.3 -> 89 %; + gamma 2 -> 91 %; + threshold 15 + border 0.6 / ECC 1.0 -> 97 % but 15 false ids; CLAHE 0 %.
+  - Panel session check (37qt11): margin 0.3 gives 2.24 -> 2.34 tags/frame; gamma lowers it.
+  - Chosen: margin 0.3 only. It is a real OpenCV.js parameter (default 0.13, checked).
+- Changes:
+  - `play.js`: detector cell margin 0.3 (CELL_MARGIN). Tag-light feedback (`S.tagLight` p5 / p95 of the largest tag)
+    in the HUD, with OVER-EXPOSED / DARK warnings.
+  - Camera exposure controls when the track exposes them (exposureMode + exposureTime or exposureCompensation):
+    Auto / "Expose for the tag" (a 0.4 s loop: darker when white >= 250 or black > 70, brighter when white < 170) /
+    Manual. Otherwise a note (Firefox has none; v4l2-ctl on Linux; dim the phone).
+  - A hand-typed single tag id that is a streaming phone's also subscribes its IMU.
+  - `play_phone.html`: black page (only the tag and its one-cell quiet zone lit); a tag brightness setting (gear,
+    default 70 %, CSS brightness).
+- **Gyro axes bug found and fixed.** Comparing the phone log with the camera rates of this session:
+  - Gyro "y" matched the camera's z (correlation 0.77). Against the phone's own orientation events, iOS reports
+    rotationRate alpha = x, beta = y, gamma = z (0.98 each, slope 0.98-1.00); the spec (assumed) has alpha = z.
+  - With the iOS order: z correlation 0.93, slope 0.95; x / y slopes 1.06 / 0.91; lag ~20 ms. The camera's
+    single-tag tilt rate is mostly noise (1 rad/s RMS vs 0.2-0.3 from the gyro).
+  - The phone page now starts from the platform's order (iOS / spec) and checks it: body rates from successive
+    deviceorientation quaternions are correlated with the raw components while moving (60 pairs); the best
+    component + sign is taken per axis and remembered. Messages carry `ax` / `axs`.
+  - Headless: an iOS-ordered simulated phone with a non-iOS UA switched to the iOS map; a spec-ordered one kept the
+    spec map.
+  - The existing log in data/game/phones/5324d6a7e5e66837/ was recorded with the spec order: true rate =
+    [w[2], w[0], w[1]].
+- Fake-camera e2e (dark, dimmed page): Auto-detect -> PHONE, "tag light: black 0 / white 178", gyro fused.
+- Test phones registered by my runs (201-206 over two rounds) removed by exact id; the user's phone (200) kept.
+  Server restarted. test_play.py 8 passed. README 6c. Not committed.
+
+## Prompt 198 (2026-12-06)
+
+> uploading a recording also should move dummies onto extension hit distance currently in lunge distance
+
+**Summary of what was done**
+- **Distance:** Controller > "Opponent / target distance" (1.3-2.2 m, default **1.55 m**, saved); `setOppDistance`
+  moves the mirror opponent and the post (was opponent 1.8 / post 1.5).
+  - At 1.55, a thrust from the middle guard reaches the head with 0.26 m of avatar hand travel (0.17 m real at
+    gain 1.5) vs 0.51 m at 1.8; the guard tip is 0.25 m short at rest (headless check).
+  - Record mode: runScripted (the Zornhau demo, synthetic exchanges) sets 1.8 m, where they were made; loadIntoEngine
+    plays an exchange back at its recorded distance (meta.fencers.B.origin); Start returns to the user's setting.
+  - Checks: demo unchanged (B hits A, A:attack:zornhau / B:parry+riposte:thrust / A:hold, origin -1.8); the synthetic
+    generator runs (6).
+- **Session `20261206112838_ty3qp6`** (phone tag 200 via Auto-detect, the new dark page, iOS axes "checked"):
+  - IMU fused in all 759 frames (36 ms median age); gyro-only coasting through all 251 lost frames.
+  - Tag seen in 68 % (was 54 %). Offline on the VP8 feed: default cell margin 12 %, 0.3 -> 51 %.
+  - Jitter when seen 0.6 mm / 0.6 deg median.
+  - Remaining losses are not motion (seen 0.68 at |w| < 0.5 rad/s vs 0.71 at 0.5-1). A third start with the tag
+    within 40 px of the frame edge; tag black still at 86 / 255 (dim the phone further); loss runs median 2 frames,
+    longest 38 (1.5 s).
+- Frames now record `tag_light` [black, white] for the next analysis. README 6c; test_play.py 8 passed.
+  Not committed.
+
+## Prompt 199 (2026-12-06)
+
+> uploaded feed inspect, motion did not feel very good or cotrolling
+
+**Summary of what was done**
+- Session `20261206113437_ep7ajv`: phone tag 200, 52 s, IMU fused in all frames, tag seen 72 %, 20.8 fps.
+- The filter and fusion are fine:
+  - Filtered orientation vs the camera: 2.4 deg median, 5.7 p90.
+  - The output follows the raw tag in 40-50 ms (x / y) at the expected scale (amplitude 1.00-1.02 x gain).
+- The main cause is a wrong neutral:
+  - The phone was played sideways (landscape, gripped like a hilt), but the neutral came from Auto-detect with
+    the phone upright.
+  - The camera orientation was 90 deg from the neutral from frame 0 (median 98, p95 174 over the session); the
+    tag's top edge sits at about -90 deg in the image. The sword stayed rolled ~90 deg.
+- Also:
+  - The phone was 22-43 cm from the camera: a 43 x 24 cm view (fov 65), so motion runs off the frame.
+  - 28 % of frames gyro-only: the position stalls; tag white clipped at 255, black 77.
+  - A recording bug: imu_coast stayed set after the 2 s coast limit (recorded runs up to 3.8 s).
+- Changes:
+  - `play_phone.html`: a large "Set neutral (hold your guard, tap)" button, sent over the IMU WebSocket as
+    {cmd: 'neutral'} and relayed by the server unchanged.
+  - Fixed during the test: the status bar covered the button; it now passes clicks through and the button sits
+    above it.
+  - `play.js`: the relayed command sets the neutral ("neutral set from the phone" in the HUD).
+  - HUD hints: > 60 deg from neutral for 3 s -> "press N (or tap Set neutral on the phone)"; tag < 40 cm from the
+    camera -> "hold it 50-70 cm away".
+  - The coasting flag is cleared when coasting ends.
+- Checked headless with the fake camera: Auto-detect -> phone; the phone tap set the desktop neutral; the 34 cm
+  hint shows.
+- Test phones (201, 202) removed by exact id; server restarted. test_play.py 8 passed. Not committed.
+
+## Prompt 200 (2026-12-06)
+
+> also have starting phone pose be upright and fush with the camera, I think theres an offset from the IMU
+
+**Summary of what was done**
+- IMU offset checked on session 20261206113437 (its IMU, camera and fused poses):
+  - Fused -> camera rotation in the tag frame: mean (-0.01, -0.13, -0.04) deg, RMS ~2 deg: **no offset**.
+  - Gyro while still: 0.4 / 0.3 / 0.0 deg/s (< 1 deg over the 2 s coast limit).
+  - On re-acquisition after gyro-only: 4.4 deg (losses < 0.2 s), 6.7 (0.2-0.5 s), 12.4 (one 0.5-1 s), 6.0 (> 1 s);
+    much of it is the camera's single-tag noise as the tag comes back.
+  - The felt offset was the neutral (see prompt 199).
+- `play.js`: Controller > "Neutral orientation".
+  - Default **"Tag upright, facing the camera (fixed)"**: Q_UPRIGHT = 180 deg about the camera x (tag x = camera x,
+    tag up = -camera y, tag z toward the camera).
+  - N / Auto-detect / the phone's Set neutral then set only the position; "As held" = the old behaviour.
+  - The HUD hint, messages and session meta (`neutral_orientation`, `neutral_q_used`) follow the mode.
+- Checked with the fake camera (phone screen upright, facing): the sword is 3.6 deg from the middle guard (the
+  synthetic image's pose error); rolling the phone 90 deg rolls the sword 90 deg; no page errors.
+- Test phones removed by exact id; server restarted. test_play.py 8 passed. README 6c. Not committed.
+
+## Prompt 201 (2026-12-06)
+
+> uploading the recording, also need to add thrust regestring a hit
+
+Sent while it was being built:
+- "also add an simple mode showing only the essential controls (record, start camera, detect tag, set neutral) ad an advanced mode showing all"
+- "in sandbox add a text popup on the point of hit saying what type hit it was with a velocity based (strong, suffient,weak) rating"
+- "also make sure those are logged to training data now"
+
+**Summary of what was done**
+- **Session `20261206114108_nl68vi`** (70 s, phone, post target, seen 80 %):
+  - 18 contacts with the post, 4 hits (9 hit events, 5 of them during contacts).
+  - The misses had tip speed 0.1-1.05 m/s at the touch (the rule: > 1 m/s at the first touch only), while the
+    tracked tip went 4-29 cm into the post: slow thrusts.
+- **Thrust rule** (play.js detectEvents, play_record.js detect):
+  - A hit when the contact is within 12 cm of the tip and the tracked (wanted) tip pushes on through along the blade
+    by >= 4 cm; evaluated every frame of a contact, once per contact.
+  - Offline on the session: 13 of 18 contacts (the 5 left are grazes / side touches).
+  - The Zornhau demo and the synthetic outcomes are unchanged (same 60 specs: identical; their thrusts were fast).
+  - Events carry kind (strike | thrust) and push_m.
+- **Hit name and rating:**
+  - Name: a thrust by the rule, or when the blade turned < 20 deg in the last 0.15 s with the tip moving along it
+    (|cos| > 0.6). An alignment-only check (> 0.8) still called the demo's thrust riposte a diagonal cut (0.72).
+    Else vertical / diagonal / horizontal / rising cut from the frontal-plane direction.
+  - Rating from the peak tip speed of the last 0.3 s: thrust 0.6 / 1.4 m/s, cut 2.0 / 4.5 m/s -> weak / sufficient /
+    strong. The record engine's tip history went 8 -> 24 samples to cover the window.
+  - Demo: A vertical cut strong (14.6 m/s), B thrust strong (4.2 m/s).
+- **Sandbox popup** at the hit point (projected each frame, rises and fades over 2.2 s; green / yellow / grey).
+  Headless: a slow thrust -> "Thrust . post / sufficient . 0.8 m/s"; a fast cut -> "Vertical cut . post / strong .
+  10.8 m/s".
+- **Simple / Advanced switch** (default Simple, remembered). Simple: camera picker + Start / Stop, Auto-detect + the
+  phone list + messages, Set neutral, Record, and the exchange buttons in record mode. Everything else has class
+  `adv`. The gallery hides the switch. The Tag panel's long hint moved to Advanced.
+- **Training data:**
+  - Session events keep the full hit.
+  - Exchange hits get name / rating / peak_mps.
+  - `analysis/play_exchanges.py`: columns hit_kind / hit_name / hit_rating / hit_peak_mps on hit steps; RL events
+    carry kind / name / rating / peak_mps.
+  - New `analysis/play_hits.py` (`make play-hits`): every real hit of sandbox sessions + exchanges (synthetic
+    excluded) -> data/game/hits.csv. Now 20 hits, all recorded before the labels: 19 sandbox, 1 exchange.
+  - Checked through the converter on the demo exchange.
+- tests/test_play.py: +1 test (hit table, synthetic excluded); the RL event expectation updated; 9 passed.
+  README 6c. Not committed.
+
+## Prompt 202 (2026-12-06)
+
+> uploading a new recording, check the hits, also depth seems weird need explanation on calibrate depth and asses whether it should be added to simple mode if it essential
+
+Sent while it was being built:
+- "also can was having framedrops is program to heavy or is that hust the tracker"
+
+**Summary of what was done**
+- **Hits** (session `20261206115046_nbvdbt`, 44 s, phone): 2 contacts with the post, both scored as thrusts (pushed
+  6.2 / 7.0 cm; weak 0.48 m/s, sufficient 0.87 m/s). The post was rarely reached: the tracked tip came within 5 cm
+  in only 19 frames.
+- **Depth:**
+  - In a facing view, depth x tag size (px) = focal length x tag size: ~49.5 for 0-20 s, then a step to 87 at 20 s and
+    constant after. 87 / 49.5 = 1.76 = 60 / 34: Calibrate depth was pressed with the distance box at its 60 cm
+    default while the phone was ~34 cm away, so every distance after it was 76 % too far.
+  - An IMU check (camera vs phone acceleration per axis) was inconclusive (correlation 0.08-0.48; double-differentiated
+    mono depth is mostly noise).
+  - Depth steps: 1.2 mm median, p95 12 mm, 3 steps > 3 cm.
+- **Calibrate depth rebuilt** as a guided dialog (`play.js` calibrateDepth / runDepthCal):
+  - An explanation, steps, a distance box with NO default; 1 s average of the solved depth; f_new = f_old * d / z
+    (handles tilt, unlike the old one-frame pixel-size version).
+  - Refused when the tag moved (> 10 % spread) or the result is outside 35-100 deg.
+  - Remembered per camera (label + resolution); Reset to 65 deg; a `calibrate_depth` session event +
+    meta.depth_calibration; a depth status line.
+  - Assessment: essential once per mono camera (it sets the forward / back scale and so thrust reach), not afterwards.
+    So Simple mode shows the button until this camera is calibrated, then only the status.
+  - A one-time migration resets a stored field of view to 65 deg when no per-camera calibration exists; the fov slider
+    goes to 0.1 deg steps, minimum 35.
+  - Headless: 300 cm rejected (8 deg); 43 cm -> 54.5 deg and the tag then solves at 43 cm; the button hides after.
+- **Frame drops:**
+  - 4 sessions: camera 30 fps, processed 21-23 fps. Detection median 21-23 ms (p90 31-35) of the 33 ms per frame;
+    the rest (frame copy, pose, three.js, feed encoding) runs on the same main thread.
+  - Stalls: single detections of 300-455 ms (OpenCV.js WASM / GC), and 0.7-2.75 s gaps with no frames (camera /
+    browser).
+  - Headless: 960 px 29 ms, 640 px 18 ms, 480 px 13 ms per detection.
+  - Fix: processing width "auto" (default, migrated once): from the tag's full-res size with hysteresis (>= 240 px ->
+    480, >= 130 -> 640, else 960; lost -> 960). The fake phone camera (tag 144 px) runs at 640.
+  - Further option (not done): detection in a Web Worker.
+- README 6c. test_play.py 9 passed. Not committed.
+
+## Prompt 203 (2026-12-06)
+
+> uploading a new recording, check the depth and hits, seems like my problem was just starting the neutral posistion back instead of foward
+
+Sent while it was being built:
+- "cutting from right was weird though"
+
+**Summary of what was done**
+- Session `20261206115930_tmgduk` (54 s, phone, auto processing 640 px, 24.3 fps):
+  - Depth consistent: depth x tag size 48-50 throughout (no bad calibration; fov 65 guess, still uncalibrated).
+  - 10 hits, all strong: 5 diagonal, 3 rising, 1 vertical cut, 1 thrust (vs 2 contacts in the previous session).
+  - Neutral 36 cm from the camera, played median 33 cm (ahead of it); avatar hand z median -0.41 vs rest -0.24, so
+    the post was in reach. The previous session: neutral 30 cm, played 34 cm (behind it). The user's diagnosis holds.
+- Neutral guidance: Controller text and the phone button ("hands back in guard"). HUD hint when play averages > 6 cm
+  behind the neutral (reset on each neutral); tested at 8 cm behind (fires) and ahead (quiet). `__playAPI.gripHint`.
+- **Cuts from the right:**
+  - Per stroke (tip > 2.5 m/s), right vs left: tag seen 0.59 / 0.60, gyro-only 0.45 / 0.42, phone turned away
+    41 / 40 deg, edge distance 122 / 131 px, hits 4/9 vs 4/12, per-frame jumps 7 / 6 deg raw, 16 / 14 deg sword,
+    re-acquisition snaps up to 32 / 33 deg. No right-side tracking fault.
+  - The blade never went up and back over the shoulder: its z stayed forward in every stroke (e.g. starts
+    (0.47, 0.47, -0.75)). A wind-up needs 60-100 deg of hilt turn, where the tag faces away.
+- **Rotation gain** (Controller, default 1.5x): the camera-frame turn since neutral scaled on the same axis (capped
+  175 deg) before the avatar mapping, so a 40 deg tag turn -> 60 deg (checked). Used by the sandbox and the exchange
+  modes.
+- README 6c. test_play.py 9 passed. Not committed.
+
+## Prompt 204 (2026-12-06)
+
+> uploaded tracker seems to move to 0 if moving to fast or if auto exposure changes, have phone send current brightness if that will help
+
+Sent while it was being built:
+- "can we optimize tracking to debloat or use webcam browser interface to lock exposure"
+
+**Summary of what was done**
+- **Session `20261206120545_x6evv0`** (37 s, phone, neutral 47 cm):
+  - No snaps to the rest pose (0 frames within 1 cm of it). The "jump" is the tag dropping out: 24 losses in 37 s.
+    The position holds while the gyro turns the sword, then 13 one-frame hand jumps of 8-17 cm at re-acquisition or
+    after raw depth glitches of 5-14 cm.
+  - Only 15.5 fps (65 ms per frame, detection 32 ms).
+  - Tag seen 0.73 at |w| < 1 rad/s vs 0.60-0.62 above.
+  - The white clipped at 255 in every frame; black p10 / 50 / 90 = 36 / 53 / 121 (64 the frame before a loss); tag
+    124-216 px.
+- **Phone tag auto-dim:** web pages cannot read or set the phone's screen brightness, so the camera's measurement
+  steers the phone page's own tag brightness.
+  - `phone.py`: the play page's `/sub` socket accepts {cmd: 'dim', level}, forwarded to the phone's socket (kept in
+    the registry while streaming, not saved).
+  - `play_phone.html`: applies it (marked "auto") and reports its level (`dim`) in every IMU message.
+  - `play.js`: a 0.7 s loop (Tag > "Phone tag: adjust its brightness to the camera", default on): -8 when white >= 250
+    or black > 70, +6 when white < 200.
+  - Frames record `phone_dim` and `proc_w`.
+  - Headless: a dim 40 command -> the phone at 40 % (`brightness(0.4)`); the loop then raised it (static fake image,
+    white 178).
+- **Exposure lock:** Camera > Exposure > "Lock at the current exposure" takes the auto value from getSettings() and
+  holds it as manual (Chrome / Edge on Linux, V4L2; Firefox exposes none).
+- **Lighter tracking: region of interest** (Camera checkbox, default on).
+  - Search only a box around the last tags (bbox + one box margin, full-res coordinates) at the processing scale; a
+    full scan every 10th frame or when empty; corners mapped back to processing coordinates.
+  - First version at full resolution: no faster (the box had as many pixels as the 640 px frame: 16.7 vs 18.9 ms).
+  - At the processing scale, headless: 960 px 27.5 ms, auto 640 px 22.1 ms, ROI 10.8 ms; same depth (34.7 cm).
+- Auto width thresholds lowered: >= 220 px -> 480, >= 110 -> 640 (was 240 / 130).
+- Test phone removed by exact id; server restarted. test_play.py 9 passed. README 6c. Not committed.
+
+## Prompt 205 (2026-12-06)
+
+> is live debugging on 3js lagging system?
+
+Sent while it was being built:
+- "also recording sent up analyize framedrops on swings(looks like hist cause spike)"
+
+**Summary of what was done**
+- **CPU profile** (Chrome DevTools Profiler over CDP, 6 s, headless with the fake phone camera, 15 fps):
+  - onFrame 29.6 %, drawImage 20.5 %, detectEye 17.3 %, drawOverlay 11.9 %; HUD 0.1 %, popups 0.5 %, filter / pose /
+    avatar ~0.1 %.
+  - "(program)" 69 % = native work incl. WebGL, which is software-rendered headless, so not representative for a
+    GPU.
+- **Session `20261206121312_d743x8`** (40 s): 14.8 fps, interval median 65 ms; detection median 25 ms; proc widths
+  480 / 640 / 960 in use; ROI used in 438 / 589 frames; phone dim 25-30 (auto-dim working).
+  - Hits: intervals in the 3 frames after a hit median 75 ms (max 127) vs 64 before; fast swings without hits 60 ms
+    (normal). Detection time climbed after hits (41 -> 73, 48 -> 64 ms): the frame read-back stalls behind the GPU
+    re-paint of the hit flash (a blurred inset box-shadow over the whole view, re-applied with a forced reflow).
+- **Changes in `play.js` / `play.html`:**
+  - Camera view canvas at its displayed size (x dpr, <= 2), drawn in video coordinates through a scale; labels and
+    the Meyer square adjusted. Overlay share 11.9 -> 5.3 %.
+  - Three.js: pixel ratio cap 2 -> 1.5; rendering capped at ~60 fps.
+  - Hit / parry flash: two permanent pre-painted layers (will-change: opacity) animated with the Web Animations API
+    (no class swap, no reflow).
+  - Hit popups positioned by transform (no per-frame layout).
+  - HUD (Advanced): "cost per frame: detect (width, box) / camera view / 3D render" in ms (S.overlayMs, S.renderMs).
+- After: headless 19.8 fps (was 15); hit test unchanged (thrust sufficient, vertical cut strong, popups in place).
+  test_play.py 9 passed. README 6c. Not committed.
+
+## Prompt 206 (2026-12-06)
+
+> uploading a new recording, check fps and hit spikes
+
+**Summary of what was done**
+- **Session `20261206121822_q1giej`** (41.5 s, phone): **21.5 fps** (was 14.8 before prompt 205's changes).
+  - Frame interval median 37 ms (was 65), p90 65; detection median 17 ms (was 25), p90 30.
+  - Processing width 640 in 793 frames, 480 in 51, 960 in 49 (lost tag); ROI 662 / 893; auto-dim settled at 25-31 %.
+  - Hits (5: thrust strong, diagonal strong / weak, horizontal strong / sufficient): detection after a hit 22 ms
+    (median, max 46) vs 21 before; previously it climbed 41 -> 73 ms. Intervals after hits 51 vs 42 ms median, no
+    longer driven by detection.
+- **Gaps > 200 ms** (7): detection normal on both sides; not aligned with the 1 s feed slices (phases 0.07-0.96).
+  - The camera feed has steady frames through every gap (29.7 fps, 7-41 frames in each): the camera did not stall.
+  - The 3 longest (0.77-1.36 s) are the tag lost beyond the coast window: frames without a pose were not recorded.
+  - The 4 short ones (0.25-0.57 s, seen on both sides) cannot be told apart in this data (page not called vs. no pose).
+- **Recording change** (`play.js`): every processed frame is recorded, with `fn` (the page's frame counter) and
+  `no_pose = 1` when there is no sword pose (no hand / tip then); the frames doc says so. Headless: 50 frames,
+  fn 38-87 consecutive.
+- test_play.py 9 passed. Not committed.
+
+## Prompt 207 (2026-12-06)
+
+> is ROI (when its redraw is wrong) causeing drops?
+
+**Summary of what was done** (analysis only, session `20261206121822_q1giej`): no.
+- Frames after a detection: box (ROI) frames 662, tag missed 2.3 % (15); full scans 76, missed 6.6 % (5).
+- Box misses are not motion-linked: gyro |w| 0.57 rad/s at a miss vs 0.50 at box hits.
+- When the tag was found again on the next frame (2 / 15), it lay inside the previous box (0 / 2 outside); the
+  other 13 losses lasted longer (out of view / glare / edge-on): a full scan would not have found them either.
+- Seen share by session: 0.71 without ROI (20261206120545), 0.83 / 0.826 with it (20261206121312 / 20261206121822).
+
+## Prompt 208 (2026-12-06)
+
+> uploading a new recording, check the frame gaps, could also be stream from phone gyro to server
+
+Sent while it was being built:
+- "add a ping test to auto determine if gyro can be fused or should only be from aruco tag"
+- the user's laptop specs (pasted): Linux Mint 22, i5-1335U, Iris Xe, 11.6 / 15.6 GB RAM used, on battery
+
+**Summary of what was done**
+- **Session `20261206122152_s619mh`** (64 s): 20.6 fps, interval median 38 ms, detection 17 ms; 15 no_pose frames.
+  - The frame counter `fn` runs consecutively across every gap: no frames were processed in them.
+  - 9 page freezes of 0.53-1.32 s, roughly every 8.5 s (7.0, 15.9, 24.8, 33.3, 36.7, 42.5, 50.8, 54.3, 62.8 s). Two
+    inside a detection call (965 / 1286 ms). IMU age climbs to ~1 s at each.
+  - Phone stream at the server: 1895 messages, 35 ms median spacing, max 61 ms, 15-37 messages inside each page gap.
+    The stream was fine; the page was frozen.
+  - Headless Chromium repro (45 s recording, 4 Mbit feed): no frame gaps > 300 ms, WASM heap flat at 134 MB, JS heap
+    45-65 MB sawtooth.
+  - Conclusion: a Firefox main-thread freeze (most likely GC of the per-frame image buffers under memory pressure /
+    battery power saving on the user's low-power laptop). Advice: AC power + performance profile, free RAM, or
+    Chrome.
+  - Not done yet: a zero-garbage frame path (WebGL readPixels into a fixed buffer instead of getImageData).
+- **Link test** (`play.js` linkPong / linkGap / linkDecide; `phone.py` forwards {cmd: 'ping'}; `play_phone.html`
+  echoes {pong}):
+  - One-way delay = RTT / 2; median / p90 of the last 10 pings plus IMU gaps of the last 3 s.
+  - Fused when p90 < 60 ms and gaps < 150 ms; off at p90 > 120 ms or a gap > 300 ms (hysteresis).
+  - `imuFresh` (gyro update and coasting) requires `S.link.ok`. HUD line; frames record link_ms and imu.fused; reset
+    per phone.
+  - Headless with the fake camera: good link 51 / 55 ms, gap 62 ms -> fused; pongs delayed 300 ms -> 179 / 202 ms ->
+    tag only.
+- Test phone removed by exact id; server restarted. test_play.py 9 passed. README 6c. Not committed.
+
+## Prompt 209 (2026-12-06)
+
+> uploading a new recording plugged in, check frame gaps, ram usage also down
+
+(The user's specs pasted again: memory 6.0 / 15.6 GB used; the battery line still read "Discharging" 68 %.)
+
+**Summary of what was done** (analysis, session `20261206122958_m0tjxi`, 46 s):
+- **22.4 fps**; interval median 36 ms, p90 67, p99 149, max 464 ms (the previous session on battery with 11.6 GB
+  used: 20.6 fps, 9 freezes of 0.53-1.32 s).
+- No frames skipped (fn consecutive). Gaps: 100-200 ms x 44, 200-300 x 1, 300-500 x 4, none > 500 ms.
+- The 5 gaps > 200 ms (296-464 ms): detection normal on both sides (9-27 ms); 4 of them at a tag loss /
+  re-acquisition. The ~1 s freezes are gone with more free memory (and AC power).
+- 12 hits (diagonal / rising / horizontal / vertical cuts, 10 strong, 2 sufficient); seen 0.69; processing 640 px
+  x 830, 960 x 172 (tag lost), 480 x 32; ROI 646 frames; IMU age median 33 ms, p99 108, max 406.
+- No link-test fields: the page predates the ping test (reload needed).
+
+## Prompt 210 (2026-12-06)
+
+> uploading a new recording, check the link test, still getting glitches but smoother
+
+**Summary of what was done**
+- **Session `20261206123230_allsl6`** (57 s): **27.6 fps**, interval median 33 ms, p90 50, max 147 ms (no gap > 200
+  ms); detection median 13 ms; seen 0.83; 69 no_pose frames.
+- **Link test:** one-way (RTT / 2) median ~230 ms, p90 235-317 -> gyro fused 0 % of the session (tag only
+  throughout). With the gyro off, tag losses > 0.5 s have no pose (the 69 frames): the remaining glitches.
+  - Real gyro delay check: the camera's in-plane rate vs the gyro the page held per frame, cross-correlated: best at
+    ~220 ms (correlation 0.94; 0.63 at 0 ms). The gyro really reaches the page ~220 ms late (phone -> Cloudflare ->
+    server -> Cloudflare -> laptop), so "tag only" was right.
+- **Server** (`phone.py`): TCP_NODELAY on the WebSocket connections (small frames such as pings could wait on Nagle
+  batching); the server times its own ping -> pong leg and adds `phone_rtt_ms` to the relayed pong.
+- **Page:** HUD "phone<->server round trip"; frames record link_ms [median, p90, phone leg].
+- Headless: phone leg 0.6 ms with TCP_NODELAY; the slow-pong case still -> tag only.
+- Proposed (not built): a direct WebRTC data channel phone <-> laptop (server for signalling only), ~5-20 ms on the
+  same Wi-Fi.
+- Test phone removed by exact id; server restarted. test_play.py 9 passed. Not committed.
+
+## Prompt 211 (2026-12-06)
+
+> yes build the webrtc direct link
+
+**Summary of what was done**
+- `phone.py`: the play page's `/sub` socket also accepts {cmd: 'rtc', type: 'offer' | 'ice'} (< 20 kB), passed through
+  to the phone's socket; the phone's {rtc: 'answer' | 'ice'} replies reach the page through the normal relay.
+- `play.js` (offerer):
+  - startRtc: RTCPeerConnection with no ICE servers (host candidates only); a data channel 'imu' {ordered: false,
+    maxRetransmits: 0}; ICE trickled through the relay, early candidates queued.
+  - Not open within 8 s -> failed, retried every 30 s.
+  - handlePhoneMsg(d, via) serves both paths; relayed IMU copies are ignored while the direct channel is open.
+  - sendPhone() sends pings and dim commands direct when open; the link test restarts when the path changes.
+  - HUD shows the path; frames record link_via; closeRtc on disconnect.
+- `play_phone.html` (answerer): rtcSignal answers the offer and trickles ICE; handleCmd serves commands from both
+  paths (a ping is echoed on the channel it came on). IMU batches go on the data channel when open AND on the socket
+  (the server log / fallback). The status bar shows "direct link".
+- Headless (fake camera, phone + play page in one browser):
+  - Direct link open, IMU via 'rtc', link 27 / 35 ms (median / p90; mostly the page's loop) -> fused.
+  - Phone without RTCPeerConnection -> stays on the relay, 48 / 57 ms locally, working.
+  - Fixed: a link that never opened was labelled "closed" instead of "failed".
+- Expected on the user's setup: direct only when phone and laptop share a network (no STUN by design); otherwise
+  relay ~220 ms -> tag only, as before.
+- Test phones removed by exact id; server restarted. test_play.py 9 passed. README 6c. Not committed.
+
+## Prompt 212 (2026-12-06)
+
+> they are on the same vpn would that work?
+
+**Summary of the answer** (no code changes): probably yes, if the VPN lets its clients reach each other directly
+(mesh VPNs like Tailscale / WireGuard do; some corporate / university VPNs isolate clients).
+- The laptop has camera permission, so its browser offers real host candidates, VPN address included.
+- The phone page (no camera) offers obfuscated mDNS host names, which do not resolve over a VPN. But its checks to
+  the laptop's VPN address still arrive, and the laptop learns the phone's address from them (a peer-reflexive
+  candidate), so one routable side is enough.
+- Check: the HUD shows "via DIRECT (WebRTC)" within ~8 s, or "server relay (direct: failed)". If it fails, test
+  whether the phone can reach the laptop's VPN address at all (client isolation).
+- The direct VPN path adds the VPN's own latency; the link test decides whether that is fast enough to fuse.
+
+## Prompt 213 (2026-12-06)
+
+> also uploaded
+
+**Summary of what was done**
+- **Session `20261206124102_6m3dge`** (45 s): 27.0 fps, interval median 33 ms, max 157 ms (no gap > 200 ms);
+  detection 12 ms; seen 0.85; 13 hits.
+- **The direct WebRTC link opened over the user's VPN** at 20.1 s (relay before: the first attempt timed out,
+  retried after 30 s); 671 / 1227 frames direct.
+  - Link one-way: relay 240 ms (p90 269), direct 209 ms (p90 238), drifting 196 -> 221 ms.
+  - Real gyro delay by cross-correlation: relay 200 ms, direct 180 ms. Gyro fused only 20.1-23.1 s (before the
+    first measurements), then rightly off.
+  - The VPN routes phone -> VPN server -> laptop: hardly shorter than the tunnel.
+  - Advice: same Wi-Fi with the VPN off on the phone (or split tunnel) for a local host -> host path.
+- `play.js`: every 2 s while direct, getStats() -> the selected candidate pair's types (host / prflx / srflx),
+  protocol and currentRoundTripTime. No addresses recorded. HUD "DIRECT (WebRTC: host->host, network round trip
+  N ms)"; frames record `rtc`.
+- Headless: host -> host, network RTT 2 ms, fused. Test phone removed by exact id; server restarted. test_play.py
+  9 passed. Not committed.
+
+## Prompt 214 (2026-12-06)
+
+> same wifi now
+
+Sent while it was being built:
+- "also upload"
+
+**Summary of what was done**
+- **Session `20261206124546_4uhxva`** (70 s, same Wi-Fi): 27.0 fps, max gap 150 ms, seen 0.89; but the direct link
+  never opened (relay for all 70 s), so the gyro was not fused (0 %).
+- The server's phone log: the phone answered every offer (4 answers, at the 30 s retries), each with a single ICE
+  candidate of kind host / mDNS (*.local, iOS Safari's obfuscated address). No pair connected. Most likely the Wi-Fi
+  blocks device-to-device traffic / multicast DNS (client isolation, usual on campus / enterprise Wi-Fi); the VPN
+  attempt connected because it ran through the VPN server.
+- No newer session arrived for "also upload".
+- `play.js` diagnosis:
+  - Each attempt records the kinds of the laptop's and the phone's candidates (host / srflx / prflx x mdns / ipv4 /
+    ipv6, no addresses) and the ICE connection states; frames carry `rtc_try` every 30 frames while not open.
+  - The HUD explains a failure with only .local phone candidates and suggests the phone's hotspot (laptop on it).
+- Headless: direct host -> host still opens (network RTT 8 ms), fused; the page loads without errors. Test phone
+  removed by exact id; server restarted. test_play.py 9 passed. Not committed.
+
+## Prompt 215 (2026-12-06)
+
+> they are on the same vpn would that work?cha
+
+**Summary of the answer** (no code changes; the question repeats prompt 212, now answered from data): yes, it
+connects, but it does not help.
+- Session 20261206124102 (same VPN): the direct link opened at 20 s.
+- Link one-way 209 ms vs 240 ms on the relay; real gyro delay by cross-correlation 180 vs 200 ms.
+- The VPN routes phone -> VPN server -> laptop, so the gyro stays too late to fuse (threshold p90 < 60 ms).
+- A peer-to-peer mesh VPN (Tailscale / WireGuard with direct peers) or the phone's hotspot would give a short path.
+
+## Prompt 216 (2026-12-06)
+
+> caheck new recording
+
+**Summary of what was done** (analysis, session `20261206125128_qirl3s`, 55 s):
+- 26.6 fps, interval median 33 ms, max 130 ms (no gap > 200 ms); detection 13 ms; seen 0.80; 65 no_pose frames;
+  18 hits.
+- The direct link failed again (relay all 55 s, one-way 223 / 241 ms, gyro fused 0 %).
+- The new attempt diagnosis: the laptop offered 18 host / IPv4 candidates (Wi-Fi, VPN and virtual interfaces) + 1
+  unparsed; the phone offered 1 host / mDNS; ICE went straight to "failed" without a working pair.
+- The laptop's real addresses would have been enough, so the phone's checks never reached it: the Wi-Fi blocks
+  device-to-device traffic (client isolation), or the phone's VPN tunnels them away from the local network.
+- Advice: VPN off on the phone on this Wi-Fi, or the laptop on the phone's Personal Hotspot.
+
+## Prompt 217 (2026-12-06)
+
+> also slow blade on blade interactions should result in a bump(think beat attack) currently ending an exchange, allow beat attack(right of way) for recording see how unplayable the newest exchange bout was
+
+**Summary of what was done** (cut short by the usage limit)
+- **Newest exchange `20261206102751_xgvd8s`** (A:attack:thrust / B:parry): A's slow replayed thrust (tempo 3.5 s)
+  reached B's torso at 1.48 s of B's live tempo (final, 1.18 m/s). B's parry contact came at 1.63 s (A 0, B 2 m/s),
+  0.15 s late, and the exchange ended. Any defender contact during a replay counted as a full parry (cut + freeze).
+- **`play_record.js` blade contacts:**
+  - parry: the replay is still running and the live tip >= 0.8 m/s (unchanged behaviour: cut + freeze);
+  - bump: slower. No parry / freeze; the replayed blade is pushed 6 cm along the contact normal, decaying over 0.3 s;
+  - beat: the live fencer hits a non-attacking blade at >= 1.0 m/s. The other blade is knocked 12 cm aside and held
+    there, and the beater gets right of way for 2 s: their hit is final at once (right_of_way), wins a double
+    (outcome rule 'right_of_way'); a parry by the other fencer takes it back.
+  - Tempo labels beat / beat+attack (parries now only real parries); flags beat / bump / right_of_way per fencer.
+- Checked: the Zornhau demo is unchanged (parry, B wins); test_play.py 9 passed.
+- NOT done: a live / scripted test of the beat and bump paths; the synthetic data re-check (slow scripted blocks may
+  now be bumps); play_exchanges.py columns for beat / bump; the sandbox naming. Not committed.
+
+## Prompt 218 (2026-12-06)
+
+> continue
+
+**Summary of what was done** (finishing prompt 217)
+- **Scripted tests of the new contact rules** (runScripted: A holds, B acts):
+  - A fast sweep across A's blade + thrust -> beat (6.9 m/s), the hit final with right of way, B wins,
+    "B:beat+attack:thrust".
+  - The same sweep slowly (0.86 m/s) -> bump, play on. The Zornhau demo is unchanged.
+- **Fixes found by the tests / synthetic comparison:**
+  1. A fast contact during a held (non-attacking) replay counted as a parry: a parry now needs the replay to be
+     really coming (its own tip >= 0.5 m/s).
+  2. The replayed attacker's SHOWN blade is stopped by the contact (shown speed ~0): use the replay track's own
+     speed.
+  3. Wind-ups clipping the crossed guard blades became beats (26 of 40 in the synthetic set): a beat needs the live
+     tip's motion >= 60 % sideways in the fencer's own frame.
+  4. A static block is a real parry: a parry no longer needs the defender's blade to move.
+  5. Bump keyframes added to a RESTING blade moved that fencer's next tempo start 0.3-0.4 s later (defences started
+     late): a resting blade's track is left alone (beats still displace and hold).
+  - Same 60 synthetic scripts after the fixes: A 21 / B 8 / double 5 / open 26 (was 18 / 6 / 7 / 29); 6 of the 7
+    changes involve a beat; contacts 41 parries / 35 bumps / 9 beats.
+- **Training data** (`play_exchanges.py`): columns ev_beat_given / ev_beat_taken / ev_bump; RL events beat_given /
+  beat_taken and right_of_way on hits; docstring.
+- **Sandbox** (`play.js`): blade contacts get kind beat (>= 1 m/s, >= 60 % lateral: yellow flash + "Beat" popup) or
+  bump (spark only); HUD "hits / beats / bumps". Headless: fast sweep beat (3.3 m/s), slow bump (0.67).
+- **Synthetic set regenerated** (`make play-synth N=300 SEED=0`): A 86 / B 61 / double 31 / open 122 (was 81 / 37 /
+  39 / 143); contacts 196 parries / 192 bumps / 71 beats; data/game/synth/exchanges_dataset.csv 53,948 rows with the
+  new columns.
+- README 6c. test_play.py 9 passed. Not committed.
+
+## Prompt 219 (2026-12-06)
+
+> if i wanted to do an on policy model that learns as I fence what RL method should i use
+
+**Summary of what was done:** Answered only (no code). Recommendation: a strictly on-policy method (PPO) throws away
+every exchange after one update and live fencing gives only ~300 exchanges / ~1,000 tempo decisions an hour, so PPO
+is for pre-training in a simulator. For learning while fencing, use an off-policy method with a replay buffer:
+RLPD (SAC + the imitation demos in each batch) training a bounded residual on the imitation policy, or at the tempo
+level a discrete choice (attack / beat / parry / wait) learned with discrete SAC or a contextual bandit, with the
+existing hit / beat / bump / right-of-way events as the reward. Updates between exchanges on the GPU box; weight
+recent exchanges because the fencer adapts too. Consistent with docs/RL_ON_IMITATION.md.
+
+## Prompt 220 (2026-12-06)
+
+> with cuda 10 or 12 can an mlp trained for the hardware on this server and what would be standard model sizes to fit on this card
+
+**Summary of what was done:** Answered only (no code). Checked the hardware: Quadro K4200 (Kepler GK104, compute
+capability 3.0, 4 GB), nouveau driver loaded (no NVIDIA driver), i7-4790 (4 cores / 8 threads, AVX2), 7 GB RAM,
+Ubuntu 26.04, kernel 7.0, Python 3.14. CUDA 12 does not support compute capability 3.0; CUDA 10.2 is the last that does,
+and needs the legacy 470 driver (it doesn't build cleanly on kernel 7.0), and current PyTorch wheels don't include
+sm_30 (only a source build of an old PyTorch on an old Python). Advice: train the small RL MLPs on this CPU (or the
+3070 Ti box); listed standard MLP sizes and what 4 GB would hold.
+
+## Prompt 221 (2026-12-06)
+
+> install gpu nessesary dependancies for this
+
+**Summary of what was done:** Checked before installing anything; nothing installed. Blockers found: sudo needs a
+password (no non-interactive root); Ubuntu 26.04's repos only carry NVIDIA drivers 535-615, none of which support the
+Kepler K4200 (the legacy 470 driver, the last for this card, isn't packaged; its .run installer targets kernels up to
+~6.x and gcc of that era, this machine has kernel 7.0 and gcc 15); CUDA 10.2 needs gcc <= 8 and ~3 GB on a root
+disk with 1.8 GB free; no PyTorch build for compute capability 3.0. The machine boots to a desktop on the card, so a
+failed proprietary driver install could leave it without a display. Stopped and gave the user options (CPU PyTorch
+venv on /mnt/shared, or the 3070 Ti box) instead of forcing it.
+
+## Prompt 222 (2026-12-06)
+
+> can space be cleaned out
+
+**Summary of what was done:** Measured the root disk (15 GB, 1.8 GB free) and /mnt/shared (205 GB, 19 GB free).
+Deleted only my own scratchpad test files (fake camera frames, phonecam.y4m, tracker.log, profiles, ~0.9 GB); /tmp
+is a RAM tmpfs, so that freed memory, not disk. Listed the root-disk candidates for the user to confirm: disabled
+snap revisions ~0.87 GB (sudo), uv cache 1.1 GB (`uv cache prune`), the previous Claude Code binary 2.1.332
+(0.4 GB; 2.1.333 is the one running), podman containers 0.26 GB, nvim mason 0.65 GB, apt cache 0.1 GB (sudo).
+Nothing else deleted.
+
+## Prompt 223 (2026-12-07)
+
+> yes run those three
+
+**Summary of what was done:** `uv cache prune` freed only 128 KB (everything was still referenced), so ran
+`uv cache clean` (534 MB; the rest of the cache's files are hard-linked into venvs and stay); deleted the previous
+Claude Code binary 2.1.332 after checking 2.1.333 is the one in use (~0.4 GB); `podman system prune -a -f` removed
+the two unused ubuntu images (194 MB; the running cloudflared tunnel container and its image were kept). Root disk
+1.8 GB -> 2.5 GB free (82 %). Project .venv checked (cv2 5.1.0 imports). Snap revisions / apt clean left for the
+user (sudo).
+
+## Prompt 224 (2026-12-07)
+
+> make a mobile port of record , it uses guroscope for orientation, finger touch verticle for depth, and horiszontal for pan, identify holes in sword dof if there is
+
+## Prompt 225 (2026-12-07, sent while 224 was in progress)
+
+> adjust UI to not need aruco tag for this mobile browser UI
+
+**Summary of what was done (224 + 225):**
+- New page **`/play-record-mobile`** (play.py route, landing-page card): the exchange recording of /play-record-data
+  with the phone as the hilt and no camera, tag or OpenCV (225: the camera / tag / controller / recording panels are
+  hidden, OpenCV.js is not loaded).
+- `static/play.js` (MOBILE section): orientation from `RelativeOrientationSensor` (else `deviceorientation`, iOS
+  permission from the tap; a denial is a note, not a stop); neutral = the phone as held (screen toward you) = the
+  middle guard, the turn since then mapped through the room frame (forward = where the back of the phone points,
+  levelled) into avatar axes, rotation gain 1.5 (shared helper `scaleTurn`, also used by controllerPose). Touch
+  (pointer events on the 3D view): 1 finger vertical = depth (up = forward), horizontal = pan; 2 fingers vertical =
+  height; double-tap = hands to the guard; lift = stay (or glide back, a setting). Arm model: hands rise with the
+  blade up / back (up to +45 cm). Own frame loop (mobFrame) into the exchange engine's modeHook; compact HUD;
+  orbit off; canvas resized to the full screen. `__playAPI`: MOBILE, MOB, mobPose, mobNeutral, inputMeta.
+- `static/play.html`: full-screen 3D view, bottom bar (Motion/Neutral, Start, End tempo, End, Play, menu), a drawer
+  with "Phone controls" (rotation gain, drag scale, arm model, release) and the record panel.
+- `static/play_record.js`: the route maps to record mode; exchanges get `meta.input` (source, sensor, gains);
+  `meta.tag` / `gain` null on mobile.
+- **DOF holes** (README): yaw drift with deviceorientation on iOS (re-tap Neutral); the phone's long axis is not
+  the blade's, so a twist about it swings the tip and the blade's roll is a steering-wheel turn; turning range
+  limited by seeing the screen (gain); height has no natural input (2 fingers + arm model); moving the phone through
+  space is unused (accelerometer gives no position); no footwork (as with the tag).
+- Tested headless (Chromium, 390x844 touch, simulated deviceorientation + pointer events): neutral = HAND_REST /
+  Q_NEUTRAL; top back 40 deg -> blade vertical, hands +22 cm; turn left 30 deg -> blade 45 deg left; 1 finger up 150 px
+  -> 38 cm forward, right 100 px -> 20 cm right; 2 fingers up 120 px -> +21 cm; double-tap -> guard; Start -> tempo;
+  a phone wind-up + cut -> "A:attack:scheitelhau", switched to B. Desktop /play-record-data, /play-sandbox,
+  /play-back-gallery: no errors, scripted beat exchange unchanged. test_play.py 9 passed.
+- A first test run auto-uploaded its exchange (20261207085339_sxjq5a) to data/game/exchanges: deleted (file + its
+  index.csv row, by exact id); the test now turns auto-upload off. Not committed.
+
+## Prompt 226 (2026-12-07)
+
+> restart the server so I can try it on my phone
+
+**Summary of what was done:** Restarted the tracker web server on :8080 with the same command line (`python -m shinai
+track --source sbs:auto --size 3200x1200 --udp 127.0.0.1:5005 --web 8080 --print --relocate --sim-fallback
+--shaft-lines --rigid --roi`, log appended to /mnt/shared/shinai-data/web8080.log), stopped by its pid. /play-record-mobile
+and /play answer 200; the cloudflared tunnel container kept running. The stereo camera (/dev/video2) is not attached
+(only video0/1), so the tracker itself runs on its sim fallback; the phone page does not use it.
+
+## Prompt 227 (2026-12-07)
+
+> add a sandbox version
+
+**Summary of what was done:** New page **`/play-sandbox-mobile`** (play.py route, landing-page card): the sandbox
+with the phone controller of /play-record-mobile (gyro = sword orientation, fingers = hands, arm model), no camera /
+tag / OpenCV. `static/play.js`: MOBILE now covers both pages (MOBILE_MODE 'record' | 'sandbox'); in the sandbox the
+frame loop feeds updateAvatar (collisions, hits, thrusts, beats / bumps, popups), the bottom bar is Motion/Neutral,
+Post / Opponent (toggles the still mirror opponent) and the menu; the HUD adds hits / beats / bumps; the target
+distance slider moves into the phone drawer on both mobile pages; inputMeta records the page. `static/play.html`:
+mOpp button. README updated. Headless test (390x844 touch, simulated orientation): three phone cuts at the post ->
+hits named "vertical cut", popups shown, opponent toggle works, no errors (the test's 100-deg orientation jumps give
+unrealistic 17-24 m/s speeds). No session recording on the phone. Restarted the :8080 server (same command);
+/play-sandbox-mobile, /play-record-mobile, /play-sandbox, /play answer 200. test_play.py 9 passed. Not committed.
+
+## Prompt 228 (2026-12-08)
+
+> i dont think mobile version has an upload button
+
+## Prompt 229 (2026-12-08, sent while 228 was in progress)
+
+> also make surescene inheritance is followed so fixes to the main js transfer to everything, and I meant play record has o upload that I can find
+
+**Summary of what was done (228 + 229):**
+- **Phone record page:** an **Upload** button on the bottom bar ("Upload n" in amber while n recorded exchanges are
+  not uploaded); it sends them and the HUD says "uploaded exchange ..." / "everything is uploaded" / the error. The
+  drawer also has "Upload exchanges not yet uploaded" (rdSync; also on the camera record page, hidden in the gallery).
+  The bulk upload skips the Zornhau demo (meta.example). Auto-upload of finished exchanges was already on.
+- **Phone sandbox:** a **Rec / Stop** button: records a sandbox session (same session format as the camera page, no
+  feed; frames carry hand / q_sword / tip / events and the phone orientation dev_q + finger offsets), saves it in the
+  browser and uploads it on Stop; the Sessions panel (Upload / Download / Delete, "Upload all not yet uploaded") is in
+  the drawer. `analysis/play_hits.py`: new column `input` (aruco tag | phone motion + touch).
+- **Shared code (229):** all play pages are one play.html + play.js (+ play_record.js); the per-frame step from a
+  controller pose to the scene is now one function `stepSword` (easing -> exchange engine modeHook or sandbox
+  updateAvatar) called by both the camera loop (onFrame) and the phone loop (mobFrame), so fixes there reach every
+  page; inputs only produce {hand, q}.
+- Tested headless (uploads intercepted in the browser: no test data reached data/game; server sessions 20 -> 20,
+  exchanges 3 -> 3): phone record exchange -> "Upload 1" -> Upload -> 1 POST (input phone motion + touch, tempo
+  A:attack:scheitelhau) -> "Upload", again -> "everything is uploaded"; phone sandbox Rec/Stop -> 1 session POST with
+  3 hits, play_hits.py on it -> 3 rows input "phone motion + touch"; desktop pages unchanged (scripted beat exchange
+  the same), desktop sandbox through stepSword -> a vertical-cut hit. test_play.py 9 passed. Restarted :8080.
+  Not committed.
+
+## Prompt 230 (2026-12-08)
+
+> also i was just red character and I hit blue character and then I got prompted with I was hit, watch newest upload and see what I mean, the flow should be blue starts until hits red, red gets hit by blue and prompt starts again, and then red blocks and hits blue,if blue blocks  and hits red we switch again but if red hit prompt allows blue to try and defend.
+
+**Summary of what was done:**
+- Newest upload 20261208062307_3b9fby (iPhone, /play-record-mobile, 1 redo): tempo 1 A (blue) held; tempo 2 B (red,
+  the user) beat A's blade (1.65 m/s, 88 % lateral) and cut A's torso 0.73 s later. The prompt-217 right-of-way
+  rule made a hit within 2 s of a beat FINAL at once, so the exchange ended on the user's own hit (A never got to
+  defend), and the end prompt's heading was hard-coded "You were hit".
+- `play_record.js`: the live fencer's hit is always provisional (the sides switch, the one hit gets a tempo to parry
+  the replayed attack and riposte); only the replayed fencer's hit is final. Right of way after a beat now only
+  decides a double in the beater's favour (flag on the beater's hits, provisional or the replay's final one); a parry
+  still takes it back. The prompt heading names who was hit ("You were hit (A, blue)" / "B hit A" / "Double hit").
+- Scripted checks (headless, noSave): A holds, B beats + hits -> B's hit provisional, switch to A; then A does nothing
+  -> B's replay lands (final); then A answers -> parry + riposte, A's hit provisional (switch again). test_play.py 9
+  passed. README (blade-on-blade + the flow). Restarted :8080. Regenerating the synthetic set (make play-synth N=300
+  SEED=0) under the new rule.
+- Synthetic set regenerated (`make play-synth N=300 SEED=0`, prompt 230 rule): A 78 / B 55 / double 31 / open 136
+  (prompt 218: 86 / 61 / 31 / 122): beaters no longer win at once, so 14 more exchanges stay open after the last
+  scripted tempo; contacts 211 parries / 199 bumps / 71 beats; 1 double decided by right of way.
+  data/game/synth/exchanges_dataset.csv 55,884 rows, 600 RL records.
+
+## Prompt 231 (2026-12-08)
+
+> exchange just ended two early after I beat sword
+
+## Prompt 232 (2026-12-08, sent while 231 was in progress)
+
+> make only head the target
+
+**Summary of what was done (231 + 232):**
+- Newest upload 20261208062824_767949 (iPhone, /play-record-mobile): tempo 1 A thrust, provisional head hit at 3.30 s;
+  tempo 2 B (the user) beat A's blade at 1.02 s (A's replay still slow, 0.33 m/s). The beat deleted every A keyframe
+  after the contact (A's track ended at 1.17 s, the thrust gone), so B's tempo (it may only end after the other
+  track's end) ended at 1.53 s, 0.5 s after the beat, with no room for a follow-up.
+- `play_record.js`: a beat keeps the beaten blade's action if it is still moving (tip >= 0.5 m/s somewhere after the
+  contact), knocked aside and then BEAT_DELAY = 0.4 s late (`delayed_keyframes` on the event); a held blade stays
+  knocked aside (its rest keys are dropped as before: keeping them pushed that fencer's next tempo past the beater's
+  hit, found by the scripted test). The beater's tempo lasts at least BEAT_FOLLOW = 1.5 s after the beat.
+- 232: only the head scores. Torso colliders are kind 'body' (they still stop the blade): exchange engine hit
+  detection uses targets only; the sandbox's mirror opponent the same (the post is still a target). Exchange meta:
+  `targets: ['head']`. `analysis/synth_exchanges.py`: the rising cut (unterhau) and the riposte thrust aimed at the
+  torso now aim at the head.
+- Tests (headless, noSave): A thrust + B early beat -> A's thrust lands 0.4 s late (final); A holds + B beat + hit ->
+  provisional, A does nothing -> B's replay lands; A answers -> parry + riposte, switch; a horizontal thrust at the
+  mirror opponent's chest -> nothing, at the head -> hit; a torso thrust in an exchange -> no hit. test_play.py 9
+  passed. README. Restarted :8080; regenerating the synthetic set (make play-synth N=300 SEED=0).
+- Synthetic set regenerated after 231/232 (`make play-synth N=300 SEED=0`): A 65 / B 41 / double 31 / open 163 (was
+  78 / 55 / 31 / 136: torso touches no longer score); contacts 210 parries / 215 bumps / 63 beats; all 480 hit events
+  on the head; median tempo 1.45 s; data/game/synth/exchanges_dataset.csv 86,650 rows (1444 s; was 55,884 / 931 s:
+  tempos no longer cut short by torso touches, beats keep / delay the beaten action).
+
+## Prompt 233 (2026-12-08)
+
+> and lest remove rule to switch on blade on blade contact, only if hit target(loose two tempo rule)
+
+## Prompt 234 (2026-12-08, sent while 233 was in progress)
+
+> and change upload to upload/flush where all the downloaded runs are sent to the server
+
+**Summary of what was done (233 + 234):**
+- 233 `play_record.js`: LIVE tempos end only on a hit on the head (provisional: the sides switch) or End tempo; the
+  rest-based end (which switched shortly after a parry / any stroke) applies to scripted tempos only (they stand for
+  End tempo presses); LIVE_MAX_TEMPO = 30 s safety stop. Status line: "a hit on the head switches sides; End tempo /
+  Space switches without one". Headless phone test: a missed cut + 2.5 s rest -> still A's tempo; a thrust to the head
+  -> provisional hit, switch to B.
+- 234: "Upload / flush" on the record pages (drawer button rdSync, phone bar "Upload/flush n" / "Flush n"): uploads
+  every exchange saved in the browser that is not uploaded yet, then deletes from the browser every exchange the
+  server confirmed (the Zornhau demo excluded; failures kept and reported). Phone sandbox drawer: "Upload / flush"
+  for sessions (except one being recorded), deleting their feed pieces too. Headless test (uploads intercepted, no
+  data reached the server): record page 2 exchanges -> "Upload/flush 2" -> 2 POSTs, "uploaded + cleared 2 runs",
+  list empty; sandbox 2 Rec/Stop -> flush -> local store empty.
+- test_play.py 9 passed. README. Restarted :8080. Not committed.
+
+## Prompt 235 (2026-12-08)
+
+> blue hit me in head and bour did not stop and prompt me for end
+
+## Prompt 236 (2026-12-08, sent while 235 was in progress)
+
+> ald add end delimiter to fit upload and flush on same button
+
+**Summary of what was done (235 + 236):**
+- Newest upload 20261208063840_wt57nz (iPhone, /play-record-mobile): tempo 1 A's vertical cut bumped B's still
+  blade at 1.169 s and slid past it to B's head at 1.25 s (provisional hit). In tempo 2 (B live, the user) B's blade
+  was in the same place; A's replay met it at 1.168 s and, as an attacking replay touching a blade (a still block
+  counts), it was a PARRY: A's track was cut and frozen 0.08 s before the head, so the hit never landed and no prompt.
+- `play_record.js`: not a parry when the live fencer's blade is where it was when the attacker recorded (guard and tip
+  within SAME_BLADE_M = 5 cm of that fencer's track as of the tempo start, X.snap): the attack already went past it,
+  so the contact is a bump (`passed_through`), the replay is not pushed, it goes on and lands (final -> the prompt).
+  runScripted takes the snapshot per tempo too.
+- Tests (headless, noSave): a scripted vertical cut to the head (3 lines x 2 distances): B still -> A's hit final
+  (outcome hit:A); B moves its blade above the head -> parry; a cut that only bumped B's still blade in A's tempo
+  (no hit) -> PASSED in B's tempo, no hit either (consistent). The user's own A track replayed: the contact is
+  PASSED. Earlier flow / beat / torso tests unchanged.
+- 236: the phone bar button's label in two lines ("Upload/" newline "flush n", "Flush" newline n; the bar buttons use
+  white-space: pre-line), fits at 390 px. test_play.py 9 passed. README. Restarted :8080. Not committed.
+
+## Prompt 237 (2026-12-08)
+
+> check newest upload
+
+## Prompt 238 (2026-12-08, sent while 237 was in progress)
+
+> have blades momentem 1.4 kg effect other blade on contact
+
+## Prompt 239 (2026-12-08, sent while 237 was in progress)
+
+> also tempo two happened too fast so somethings buggy
+
+## Prompt 240 (2026-12-08, sent while 237 was in progress)
+
+> annd take into account swing momentum when determing knockback, a faster blade needs more momentum to be stopped
+
+**Summary of what was done (237-240):**
+- 237: newest upload 20261208064242_fg14v9 (iPhone, /play-record-mobile, 3 tempos, outcome double). T1 A's thrust
+  bumped B's still guard (2.79 s) and reached B's head (4.44 s, provisional). T2 (B, the user): A's replay met B's
+  blade at 2.74 s -> PARRY although B was still (0.02 m/s): guard 0.8 cm but tip 11.6 cm from its T1 place, over the
+  5 cm "same blade" tolerance (a phone held still drifts ~7 deg). B riposted, head 4.35 s (provisional). T3 (A):
+  A's thrust 4.92 s (provisional) + B's replayed riposte 4.95 s (final) -> double (correct by the rules). Fix: same
+  blade = guard within 6 cm and tip within 15 cm and not moving into the attack (< 0.5 m/s); `same_blade_cm` logged on
+  contacts. (The user's T1 cannot be re-run exactly: its track after the parry was cut in the file.)
+- 238/240: blade momentum (`play.js`: SWORD_KG 1.4, effMass = I/r^2 about the hands capped 4 m, bladeImpulse with
+  restitution 0.3 and a 0.5 m/s grip, knockOf / knockAt: displacement dv x 0.12 s, max 30 cm, recovery 0.35 s;
+  blockHolds: attack m_eff x v vs block m_eff x (1.5 + own speed into it)). Record engine: the live blade's velocity
+  from its wanted pose, the replay's from its track; knocks applied to both shown blades (live: on screen and in its
+  recorded track; a moving replay: its track knocked and recovering; a resting one: on screen); beat displacement from
+  the momentum (>= 6 cm), held; a parried attack bounces off and freezes there; a block the attack's momentum
+  exceeds is BROKEN (kind `broken`: the live blade knocked by the excess, the attack goes on slowed by 0.15 s x the
+  share taken). Sandbox: the player's sword and the still opponent's blade knock each other (fast sweep 8 m/s: J 4.1
+  N s, both knocked; slow sweep: absorbed by the grip). `analysis/play_exchanges.py`: ev_block_broken / ev_broke_block.
+  Synthetic batch (80, scratch): 55 blocks held (attack 1.6 vs block 4.1 N s), 6 broken (4.8 vs 2.1), knocks: parry
+  attacker bounce 22 cm, beat 13 cm, bump 5 cm (median). Bug found by it and fixed: the contact normal was
+  block-scoped (ReferenceError on a broken block).
+- 239: on the phone the guard is always the start pose, so the next tempo started 0.4 s after the 0.9 s pause, before
+  the player was ready: READY_HOLD 2 s with an on-screen countdown ("your tempo starts in 2 ... 1"); the status now
+  switches to the tempo message at once.
+- Tests: flow / beat / same-blade / head-only scripted checks, sandbox knocks, the countdown; test_play.py 9 passed.
+  README. Restarted :8080; regenerating the synthetic set (make play-synth N=300 SEED=0). Not committed.
+- Synthetic set regenerated with momentum (`make play-synth N=300 SEED=0`): A 74 / B 48 / double 41 / open 137 (was
+  65 / 41 / 31 / 163); contacts 180 parries / 252 bumps / 47 beats / 13 broken blocks; held blocks: attack 1.3 vs
+  block 5.9 N s (median), broken: 4.7 vs 3.1. Columns ev_block_broken / ev_broke_block present.
+
+## Prompt 241 (2026-12-08)
+
+> check newest upload got flicked so fast it wasnt fair
+
+**Summary of what was done:**
+- Newest upload 20261208065350_d3nmzo (iPhone, /play-record-mobile, 1 redo): T1 A a 7.8 s tempo, a vertical cut to B's
+  head at 7.55 s (provisional). T2 (B): B's thrust reached A's head at 1.82 s (provisional), then B's blade met A's
+  slow replay at 1.90 s -> parry, cutting A's track at 1.90 s. T3 (A, the user): A's tempo started at 1.90 s, after
+  B's hit time, with B's replayed blade already on A's head -> a FINAL hit 16 ms in, speed 81.8 m/s (the tip
+  history spanned the jump back in time). No chance to defend.
+- `play_record.js`: on a switch after a provisional hit, the hit fencer's track is cut back to REACT_S = 0.6 s before
+  the hit if it went on later (event field `rewound` {fencer, to, removed_keyframes}); tip histories are cleared at
+  every tempo start (live and scripted).
+- Test (scripted, 1.8 m): A slow wind-up, B thrust to the head at 0.65 s -> A rewound to 0.05 s, A's tempo starts
+  there, B's replay lands at 0.65 s at 2.46 m/s (not a jump). Flow / beat / torso tests unchanged; test_play.py 9
+  passed. README. Restarted :8080. Not committed.
+
+## Prompt 242 (2026-12-08, sent while 241's synthetic check was in progress)
+
+> check newest video, theres also a clipping through the sword frm the time delay, the sword should act as a wall
+
+## Prompt 243 (2026-12-08)
+
+> whenblade blocks blade instead of time delay, have a ghost mode show the real position, and have the real sword act like a spring tring to reach it
+
+## Prompt 244 (2026-12-08)
+
+> use that same mechanic as a speed limmiter too where swinging too fast also brings out ghost mode
+
+**Summary of what was done (241 follow-up + 242-244):**
+- 241 follow-up: the synthetic set after the reaction rule still had hits up to 42 m/s: a held blade released after
+  RELEASE_S snapped up to 1.4 m in one frame (synth000_0058), and fast scripted swings (~17 m/s tips).
+- 242: no new video on the server; the newest upload is exchange 20261208065601_ku97ur (5 tempos, 4 redos, outcome
+  hit B; again a final hit 16 ms into tempo 5 at 21 m/s, likely recorded before the 241 reload). Cause of clipping:
+  the timed release let the shown blade jump / pass through the other blade once the wanted pose had been clear
+  0.5 s. Now a wall: the side of the other blade the wanted blade is on is tracked; a change THROUGH the blade (inside
+  it, or its frame-to-frame sweep crossed it) holds the shown blade on its side until the wanted one comes back; a
+  change AROUND it (disengage) is free. Record engine (wallTrack in collideRaw) and sandbox (sandboxWall).
+- 243 / 244: `play.js` springFollow (shared): engaged when the shown blade is held (block) or the wanted tip moves
+  faster than SWING_MAX = 12 m/s (speed limiter); critically damped spring (28 rad/s) toward where the blade may go,
+  tip speed capped at 12 m/s; `releasing` (after a block: no hits) / `limited` (speed cap: hits count). Ghost:
+  sandbox ghost and a new white ghost in the record pages show the real pose while held / springing / limited.
+  Replayed blades are not sprung (collideRaw only) and their thrust rule uses the recorded wanted pose (sampleWant);
+  beats are judged by the wanted swing (speed, lateral) since the shown blade is stopped at the contact. Sandbox hit
+  speed / peak capped at 12 m/s.
+- Tests: rule tests (flow / beat / reaction / same-blade: a still defender now always gives the same final hit at
+  1.55 m); a 70 deg one-frame jump -> shown tip 5.7, 10.6, 12, 12, 12, 11.2 ... m/s with the ghost on; a phone flick
+  -> ghost on in 13 / 19 frames; sandbox knocks / head-only / post hits. A blue thrust replayed into red's blade
+  lying across it is now blocked (it clipped through before). test_play.py 9 passed. README. Restarted :8080;
+  regenerating the synthetic set. Not committed.
+- 244 follow-up: synthetic set with the spring: hits 332 (was 548), 3 above the cap (replayed blades jumping out of
+  a bind, up to 24 m/s) -> strikes faster than 1.5 x SWING_MAX are ignored as jumps (max 13.8 after).
+
+## Prompt 245 (2026-12-08)
+
+> colliders sweem funky, i jsut uploaded a bonk which did nothing and a face thrust which did something
+
+**Summary of what was done:**
+- Upload 20261208070933_pxp94f (/play-record-mobile, one 16.7 s tempo of A): the shown tip came 12.3 cm from B's
+  head centre (inside head 17 cm + blade 1.9 cm) with stuck = 0 and no hit (the bonk); the face thrust at 16.49 s
+  scored by the thrust rule (push 5.2 cm).
+- Causes (both mine, prompts 242-244): (a) removing the timed release also removed the frame-to-frame SWEEP for
+  heads / bodies (only the blade wall was swept), so a fast cut crossed the head between frames unseen; (b) the
+  spring ran AFTER the collision, so a blade stopped at the head arrived there slowed (< 1 m/s) and the strike rule
+  (>= 1 m/s at the touch) never fired.
+- `play.js` swordFollow (replaces springFollow; shared by the record pages and the sandbox): speed limiter first
+  (tip <= 12 m/s, `limited`), then the collision of that pose (collideRaw / the sandbox collide: sweep restored for
+  bodies with the 0.5 s release, the blade stays a wall via crossed), then the spring only after a block
+  (`releasing`). `play_record.js`: collide = API.swordFollow(f, want, t, p => collideRaw(...)); strikes > 1.5 x
+  SWING_MAX ignored as jumps.
+- Tests: scripted head cuts at 1.55 m, x0.5-x3 speed -> hits at 4.5 / 6.8 / 10.5 / 12.9 m/s (final when B holds);
+  1.8 m: short (stops on the torso, no score: correct); the earlier rule tests back to their intended results (a
+  still B -> A's hit final; B blocks -> parry; beat flow; reaction rewind); sandbox: speed cap 12.0-12.3 m/s with the
+  ghost, knocks, head-only, post hits. test_play.py 9 passed. README. Restarted :8080; regenerating the synthetic
+  set. Not committed.
+- 245 follow-up: synthetic set with swordFollow: 28 hits still reported 13-38 m/s (live fencers: the momentum knock is
+  added after the speed limit and moves the blade up to 30 cm in a frame). Reported hit speed and the rating's peak
+  are now capped at SWING_MAX (12 m/s). Regenerated (`make play-synth N=300 SEED=0`): A 86 / B 58 / double 38 / open
+  118; 176 parries / 272 bumps / 41 beats / 12 broken blocks; 540 hits (524 strikes before the cap rounding),
+  median 4.32 m/s, max 12; 58,776 rows. test_play.py 9 passed. (Static file change: reload the page.)
+
+## Prompt 246 (2026-12-08)
+
+> add a playmode tutorial explaining how to move and swing the sword with the phone as a seperate endpoint starting explaing hitting the post and then have user hit blade and opponent, and them show a dummy way to do the record two tempo actions
+
+## Prompt 247 (2026-12-08, sent while 246 was in progress)
+
+> also add adjusting sensitivities like distance scale and reasoning behind it
+
+**Summary of what was done (246 + 247):**
+- New endpoint **`/play-tutorial`** (play.py route, landing-page card "Phone tutorial (start here)"): play.html +
+  play.js (MOBILE mode 'tutorial') + play_record.js (mode 'tutorial': the engine is off until the tutorial turns it
+  on; nothing saved or uploaded) + new `static/play_tutorial.js` (the step card, #tutCard in play.html).
+- Steps (each detected from the game, auto-advance after a tick; Skip / Back; the card folds): 1 hold the phone +
+  Motion; 2 turn the sword (> 45 deg from the guard); 3 move the hands (20 cm, then double-tap back); 4 (247) tune it:
+  turn multiplier, finger distance scale, hands follow the blade, target distance, finger release, each with its
+  reasoning, as sliders bound to the real drawer controls (saved); 5 hit the post; 6 meet the opponent's blade (beat /
+  bump, blades are a wall); 7 hit the head (only the head scores); 8 the Zornhau example replayed with captions per
+  tempo (provisional hit, switch, parry into the bind, final hit); 9 a guided live exchange (blue attacks, the switch,
+  red blocks and hits back; the card shows how far the start pose is off); 10 links to the phone record page and
+  sandbox.
+- play.js: setOpp / mobStart exported, the sandbox opponent blade's orientation reset each frame. play_record.js:
+  recordHook installed only outside the tutorial; tutorial on / off / demo / start; on the phone the hands go back to
+  the guard at every side switch (they stayed pushed forward from the other fencer's tempo: red started 55 cm off).
+- Headless walkthrough (390x844 touch, simulated orientation + fingers, exchange uploads intercepted: none): all
+  steps advance on the real actions (Motion, wind-up, drag + double-tap, the tune slider changes the drawer value,
+  post cut, blade contact, the demo captions, a live thrust -> provisional hit -> switch to red); no page errors.
+  Bugs found and fixed: the tune sliders were wired before the card was drawn; the guided exchange never started
+  (hands still forward from the post step). test_play.py 9 passed. README. Restarted :8080. Not committed.
+
+## 2026-12-08 - prompt 248
+
+> add an transparent eleavation slider for the left ththumb to control sword hiegth
+
+**Summary of what was done**
+- `play.html`: `#mElev`, a see-through vertical slider (46 x up to 320 px) on the left edge above the button bar, with
+  a knob and a dashed zero line; the tutorial card moves right (left 58 px) so it does not cover it.
+- `play.js`: `MOB.elev` + `mobElevSet` / `mobElevPointer`: a relative drag (touching does not jump the hands), the
+  full track = the hand-height range -25..+45 cm (x the finger distance scale), held on release (also in "glide
+  back" mode), added to the hand offset before clamping; its touches never reach the 3D view's finger drags, so the
+  right thumb can push forward while the left sets height. Double-tap and Neutral reset it to 0; recorded per frame
+  as `fingers.elev`. Exported `mobElevSet`.
+- `play_record.js`: the side-switch guard reset also zeroes the slider; `play_tutorial.js`: step 3 and the arm-model
+  text mention the slider; the guided exchange resets it.
+- Headless test (390x844 touch): thumb up 120 px -> +30 cm, holds after release, clamps at -25 cm, Neutral -> 0,
+  no finger pointers registered on the view, no page errors; screenshots of record + tutorial pages checked.
+  test_play.py 9 passed. README. Restarted :8080. Not committed.
+
+## 2026-12-08 - prompt 249
+
+> check newest upload, this is without the eleavtor but someparts are choppy and want an analysis
+
+> start pose should slerp to thresholded pose at allowable speed
+
+**Summary of what was done**
+- Analysed `20261208152437_xw4krp` (iPhone, Chrome iOS, deviceorientation, 5 tempos, 15 redos). Input was smooth
+  (60 fps, wanted pose <= 12 deg / 5 cm per frame, no frozen readings); the chop was in the SHOWN sword:
+  - 40-48 cm single-frame jumps of the whole sword along its own axis (A 4.92 s, 11.26 s; B 4.52 s, then held 49 cm
+    off for 0.4 s): the other blade moved INTO the held pose and `collideRaw` pulled it straight back in 2 cm steps.
+  - a 16 cm snap at a tempo start (A 10.59 s): the start pose vs the player's pose within the 10 cm ready tolerance.
+  - two frame hitches (106 ms at 4.40 s, 150 ms at the 10.44 s switch); otherwise dt 17 ms.
+- Fixes (`play_record.js`, `play.js`): `pushOut` / `pushOutPose` (smallest push along the contact normal, applied to
+  the held pose before either branch: before, once the wanted pose was clear the other blade passed through it);
+  the parry rule uses the wanted speed (a pushed blade is not parrying); live START GLIDE `entryGlide` (offset
+  start pose - player shrinking at 0.6 m/s / 150 deg/s; scripted runs exact, no glide).
+- Tests: direct collider test (a blade sweeping through a held one at 0.7 m/s): max step 1.2 cm / frame (was a snap
+  back through it); rule tests unchanged except test_beat2 "A answers nothing": B's resting blade now blocks A's
+  delayed thrust (it landed before only because the axial yank cleared B's blade). test_play.py 9 passed.
+
+## 2026-12-08 - prompt 250
+
+> also add a tracer for each perficted path, but make it an onion skin where it gets feinter and feinter
+
+**Summary of what was done**
+- `play_record.js`: onion skin of the replayed fencer's coming path: up to 7 ghost swords in its colour, one per
+  7 cm of tip travel (a held guard makes no pile), opacity 0.42 falling to ~0; a 48-segment tip trail fading the same
+  way. Ready countdown: the whole action to answer (<= 6 s); tempo: the next 1.2 s. Checkbox `rdOnion` (saved).
+- Found + fixed on the way: a side switch while the thumb was still down: lifting it added the whole drag back (55 cm
+  forward at the next start pose). `mobGuard()` (play.js) re-anchors fingers still down; used at switches, Neutral,
+  double-tap and the tutorial.
+- Headless phone test: onion + trail visible in ready, side screenshot checked; no uploads, no errors. Restarted
+  :8080. Not committed.
+
+## 2026-12-08 - prompt 251
+
+> can we also add an auto-snap feature to make starting the next tempo easier
+
+**Summary of what was done**
+- `play_record.js`: AUTO-SNAP in the 'ready' countdown: when the player is off the start pose and the (raw) tip
+  stays under 0.25 m/s for 0.5 s, `X.snapOff` = {hand offset, turn in the blade frame (q * dq)} re-anchors the
+  controller so that pose = the start pose; the countdown then runs (2 s), the tempo starts with no jump, the offset
+  holds through the tempo and is cleared at the next countdown. Tempo field `snapped: {cm, deg}`. Status text "hold
+  still to snap to the start pose (N cm, N deg off)".
+- `play.html`: checkbox `rdSnap` (on by default on the phone pages, off with the camera / tag; saved).
+- `play_tutorial.js`: the guided exchange hint says to hold still when auto-snap is on.
+- Headless phone test: B left 29 cm / 60 deg off, still -> snapped, countdown, tempo started, first frames 0 cm step;
+  a 20 deg phone turn after the snap moves the tip as without snap (0.06 -> -0.39 m). e2e_tut, onion, rule tests
+  unchanged; test_play.py 9 passed. Restarted :8080. Not committed.
+
+## 2026-12-08 - prompt 252
+
+> also change sword rotation point to be about the top hand
+
+**Summary of what was done**
+- `play.js` `mobPose` (the phone controller; the camera / tag pose is physical and unchanged): the pivot is the top
+  (lead) hand, HANDLE - 0.11 m along the grip: pivot = guard top hand + finger / slider offsets + arm lift, pommel =
+  pivot - along(q) x 0.16 m. Same pose at the guard (start poses, recordings consistent).
+- Headless check: turning the phone 30 deg left keeps the top hand at the same point (pommel swings 10 cm); tilting
+  back lifts it only by the arm model. e2e_tut, auto-snap, slider tests pass. README. Restarted :8080. Not committed.
+
+## 2026-12-08 - prompt 253
+
+> check newest upload
+
+> (mid-turn) i think sword got tangled somewhere so verify
+
+**Summary of what was done**
+- Newest uploads: `20261209024903_4qh68f` (empty, ended_by_user, 0 tempos) and `20261209024934_r9lyaw` (iPhone
+  CriOS, 5 tempos, 3 redos, outcome double at 19.84 s). Input smooth: 60 fps, no gaps over 40 ms, no frozen sensor runs.
+- The "tangle" (B, tempo 2): at 6.0-6.3 s B wound up smoothly (about 5 deg/frame) to 170 deg from the guard, so the blade
+  pointed backward over B's shoulder (tip about 35 cm behind B's head). It stayed there for 5 s with no contact
+  (not stuck). At 11.63 s the input jumped in one frame to exactly the guard pose (172 deg, 31 cm: a Neutral tap).
+  The speed limiter swept the blade forward at about 12 m/s for 9 frames into A's blade: bump at 11.75 s, held
+  (stuck) from 11.77 s. The tempo-2 cut peak_mps of 58.7 comes from that jump.
+- Separate chop (A, tempo 3): while A was held in a bind, the release snapped the shown blade to the wanted pose in
+  one frame. The tip moved 34 cm at 17.555 s, 45 cm at 17.622 s and 28 cm at 18.339 s (up to 32 m/s); the held pose
+  does not go through the speed limit.
+- Tempo 5: auto-snap applied a 62 cm / 55 deg offset with no shown jump.
+- Nothing changed (verification only).
+
+## 2026-12-08 - prompt 254
+
+> fix
+
+**Summary of what was done**
+- Correction to prompt 253: B's blade direction peaked at 115 deg from the guard; most of the 170 deg was a twist about
+  the blade. No wind-up cap was added (it would not have triggered).
+- `play.js` `swordFollow`: a held (stuck) output is now rate limited to SWING_MAX (12 m/s at the tip / hands). It moves
+  toward the held pose along the lerp if that lerp is clear (optional `penFn`), else waits. Callers pass `penFn`: the
+  sandbox (`penetrates`) and `play_record.js` `collide` (`pen`).
+- `play.js` `mobGlide` (end of `mobPose`): Neutral and double-tap set `MOB.glide = 'pending'`. The offset (the last shown
+  pose minus the new pose) shrinks at NEUT_V 1.2 m/s and NEUT_W 240 deg/s; the phone steers on top.
+- Headless test (`test_neut.py`): Neutral from a twisted wind-up moves the tip at 4.3 m/s at most (was a one-frame jump
+  then 12 m/s); double-tap glides at 1.2 m/s; a 60 cm held jump is spread over 3 frames at the 20 cm cap.
+- Regressions: test_flow, react, passed2, bonk, mom, sbeat, e2e_knock, stuck (41 vs 42 shown-in-post, unchanged),
+  ghost, tut, onion, snap, elev, pivot; test_play.py 9 passed. README. Restarted :8080. Not committed.
+
+## 2026-12-08 - prompt 255
+
+> neutral not reseti g orinetation
+
+> (mid-turn) have a button for snap remove auto snap
+
+> (mid-turn) actually have neutral button be the snap
+
+**Summary of what was done**
+- Cause: after an auto-snap, the snap offset (`X.snapOff`, a turn and a hand offset) stayed on top of the controller
+  for the whole tempo. Neutral reset the phone, but the sword did not come back to the guard. Neutral itself worked:
+  sandbox and idle record page at 0 deg after the 0.6 s glide.
+- `play_record.js`: Neutral (event `shinai-neutral` from `play.js`) fades the snap offset out at NEUT_V / NEUT_W;
+  double-tap fades only the hand part. Then the sword ends exactly at the guard with no jump.
+- Auto-snap removed (the hold-still detection, SNAP_STILL / SNAP_V and the `rdSnap` checkbox with its localStorage).
+  The snap is manual: in the countdown the phone's **Neutral** button snaps (`API.snapHook`, called from `mobStart`;
+  the phone reference is not reset); outside the countdown Neutral is Neutral. Desktop: a `Snap to start pose` button
+  (`rdSnap`) and the `S` key. Status: "match the start pose or press Neutral (desktop: Snap)". A separate phone `Snap`
+  button was added and then removed again on request. Tutorial hint updated. README.
+- Headless test (`e2e_nsnap.py`): B left 40 cm / 103 deg off and held still, so no snap; Neutral snaps, the countdown
+  starts, the tempo begins with a 0.0 cm tip step; in the tempo a phone tilt (55 deg / 22 cm off the guard) and then
+  Neutral give 0 deg / 0 cm off the guard, snap cleared. Regressions: flow, react, passed2, mom, knock (opponent blade moved
+  8.5-13 cm, run-to-run noise), tut, onion, stuck, elev, neut, pivot; test_play.py 9 passed. e2e_snap (auto-snap) is
+  obsolete. Restarted :8080. Not committed.
+
+## 2026-12-08 - prompt 256
+
+> instead of parrys always stopping the cut, have it where the users swords momentum slows or div
+
+> (follow-up) or diverts the opposing cut
+
+**Summary of what was done**
+- `play_record.js` `divertParry` (replaces the freeze; constants DIVERT_*): the parried replay keeps 0.3 s of its
+  motion, time-stretched by `slow` = the share of its contact speed along the parrying blade (min 0.3), and turned
+  about its hands (axis = blade x contact normal, ramped in) so the contact point moves D = 5 cm + 0.12 s x the
+  parrying blade's speed into it (max 50 cm) away from the parrying blade; the keys after that are removed and the
+  attacker resumes from there next tempo. The wall still keeps it from passing the parrying blade. Event `diverted`
+  {cm, slow, follow_s, push_mps, attack_mps}; track keys `diverted`; `frozen` dropped (doc string updated).
+- Tutorial demo texts: "blue's cut is slowed and pushed aside" (tempo 2), "Pushed aside" (tempo 3).
+- Headless test (`test_divert.py`, scripted A head cut): no block -> A hits. Still block above the head -> parry,
+  slow 0.30, 5 cm, no hit. Block rising into the cut at 3.9 m/s -> parry, diverted 50 cm (cap), A's tip lifted and thrown
+  away from the head, no hit.
+- Regressions: test_passed2, mom, flow, react, beat2 outcomes unchanged; e2e_demo / test_demo unchanged (B parry +
+  riposte, A hold, B's thrust lands); e2e_tut passes after the test presses Neutral (= snap, prompt 255) in the
+  countdown; nsnap, stuck, sbeat, knock; test_play.py 9 passed. README. Restarted :8080. Not committed. The synthetic
+  exchanges (`analysis/synth_exchanges.py`) were generated with the old freeze rule (not regenerated).
+
+## 2026-12-09 - prompt 257
+
+> just recorded a new footage shot of a minishinai I built add an auto detct and use what esists from the other parts of the repo for shinai tracking
+
+> (mid-turn) tags are 18.5mm by 18.5mm
+
+> (mid-turn) also call this profile shoto
+
+> (mid-turn) also added footage of a zwerchau see if it translates into the js world
+
+> (mid-turn) if successful add footage to gallery at last second
+
+> (mid-turn) added more footage see if guards and cuts can be found here also
+
+**Summary of what was done**
+- Footage: `data/game/sessions/20261209054946_akjde7` (20 s, profile clip), `20261209060954_faj1hk` (Zwerchau, 12.8 s),
+  `20261209061327_d7h6f6` (46 s). Webcam 1280x720 at 15 fps. The browser's own tracking: 15.8% / 0% / 1.1% (tag
+  set to 200, then auto-detect took 10 and 14 as one flat plate at the default 50 mm).
+- New `calibration/auto_sword.py`: auto-detects the dictionary (moving tags only; a background 4X4 tag 190 left out),
+  self-calibrates the focal length from the tag squares, builds a consensus layout from both IPPE solutions (weak
+  links for tags rarely seen together), bundle-adjusts layout + frame poses + f (scipy, sparse Jacobian), drops tags
+  that do not fit, splits the cubes, picks the tip by the end-cap tag (or speed, or `--tip-ids`), fits cube centres,
+  and writes the model + camera calibration. Profile named **shoto** (user): `shinai/config/shoto.json`, camera
+  `calibration/webcam_usb2hd.json`. 18.5 mm tags (user): base 10-12, tip 14-17 + cap 20, 270.6 mm cube to cube,
+  f 993 px, 1.0 px median error.
+- `shinai/model.py`: cubes may carry `tag_corners_mm` (no plate files); per-sword `min_hilt_depth_mm` (default 400).
+  `shinai/tracker.py` `hilt_ok` uses it. The 0.40 m limit dropped every tip-only frame of a shoto held 0.35-0.42 m
+  from the webcam; tracking of the profile clip went from 59% to 90% (with `--roi --shaft-lines`).
+- `analysis/sword_analysis.py`: `--model`, `--view facing` (the fencer faces the camera: rules run in the fencer's
+  frame), speed and cut-path thresholds scaled by the sword's length (x0.32 for the shoto). matplotlib installed into
+  `.venv` (uv cache on /mnt/shared).
+- Results: profile clip 90% tracked, guards (seigan, waki) and a small thrust. Zwerchau clip 21%, the cut not tracked
+  (tags smear at 15 fps, only 10% of frames decode at all, detector settings tried: best 21/192), so it does not
+  translate. 46 s clip 40% tracked: chudan, gedan, seigan guards and one thrust; some labels doubtful (a blade
+  across the body read as chudan: mono depth).
+- Gallery: `data/gallery/demos/shoto_20261209/` (two overlays as H.264 + README); `analysis/gallery_build.py`
+  group title + method; rebuilt (demos 10 -> 12, other sections unchanged; test_gallery passes; served by :8080).
+- Tests: `pytest tests` 101 passed, 2 skipped. README section 6g. Not committed.
+
+## 2026-12-09 - prompt 258
+
+> yes load the shoto profile into the browser
+
+**Summary of what was done**
+- `shinai/web/play.py`: `sword_profiles()` + `GET /api/play/profiles`. For every sword in `shinai/config/*.json`
+  (Model loader), each tag's pose and size are given in a plate frame P = R_S_G Q_NEUTRAL^-1 Q_M Q_UPRIGHT of the sword
+  frame (origin = the smallest base tag's centre). With it, play.js's controllerPose shows the physical sword's
+  orientation: middle guard facing the camera = the game's middle guard.
+- `play.js` / `play.html`: the "Sword profile" selector (remembered); `applyProfile` sets dictionary / ids / size /
+  3D plate / upright neutral / rotation gain 1x and a fully locked layout. Per-tag sizes (`tagSizeOf`: single-tag
+  IPPE, plate corners, flat samples). Auto-detect loads a profile when most tags in view belong to it (phones first).
+  Profile-aware neutral and grip hints; `tag.profile` in session meta and input meta.
+- Test (`e2e_shoto.py`, the profile clip as a fake webcam, uploads blocked): without profiles, auto-detect learned a
+  flat 10/14 plate at 50 mm and solved a pose in 42% of frames (2.22 px rms); with the shoto profile, 83% (1.22 px). The game
+  blade's median direction was within 3 deg of the Python tracker's on the same clip (rotation gain 1.5 had bent it by
+  ~50 deg: hence gain 1 with a profile).
+- Regressions: single-tag fake-webcam test (`e2e_play2.py`: 100% seen, 1.5 mm, 0.4 deg, no flips, no uploads), e2e_tut,
+  test_flow, e2e_nsnap; tests/test_play.py 10 passed (new `test_sword_profiles_guard`). README. Restarted :8080.
+  Not committed. Test videos in /mnt/shared/shinai-data/tools/tmp/ (shoto clip 420 MB, fake tag 166 MB).
+
+## 2026-12-09 - prompt 259
+
+> will it work in play-record?
+
+> (mid-turn) also just uploaded data
+
+**Summary of what was done**
+- /play-record-data: verified with the shoto clip as a fake webcam (`e2e_shoto_rec.py`, POSTs intercepted): the
+  selector and Auto-detect are there, the profile loads, the live fencer follows the shoto in the countdown, Snap applies,
+  and `API.inputMeta()` (exchange meta.input) carries `tag.profile: shoto`. The tempo itself needs the start pose held
+  for 2 s, which the waving clip never does.
+- Pose flips: on the browser shoto run, 18 of 20 jumps > 30 deg were one-tag frames taking the IPPE mirror. `solvePlate` now
+  also solves single-tag frames against the last pose (< 0.3 s old) and keeps, of the candidates within 1.5x + 0.5 px
+  of the best fit, the one nearest the last pose (`S.noContinuity` = A/B switch). A/B in one page (`ab_flip.py`):
+  jumps > 30 deg 28.1% -> 5.3%, one-frame flips 10.4% -> 3.4%; single-tag fake-webcam test unchanged (0% flips, 1.6 mm).
+- New upload 20261209063623_rmgmkf (30 fps, 30 s): the recording started with ids 10,14 / 50 mm and the profile was
+  loaded at 16.0 s: before it, 0% detected although the shoto was in view (offline: tags in 54% of frames, mostly
+  11 / 15 / 16 / 20); after it, a pose in 56% of frames (offline 51%), 18% of steps > 30 deg (recorded before the
+  continuity fix). Its meta mixed the start setup with the final layout: `saveSession` now writes the final setup to
+  meta.tag (+ `at_start`), and `frames[].tag_cfg` marks the change (`e2e_cfgchange.py` verified).
+- Offline analysis of that clip (sword_analysis, facing view): 83% tracked, 9 cuts (clearest: rising cut at 28 s, 3.2 m/s,
+  0.7 m tip path; the 4-6 cm ones doubtful) and 6 guards (chudan, seigan). Added to the gallery as
+  `03_shoto_30fps_cuts_and_guards.mp4` (demos 12 -> 13).
+- tests/test_play.py + test_gallery pass. README. Not committed.
+
+## 2026-12-09 — prompt 260
+
+> shoto 30fps cuts and guards remove this shot will re do it
+
+**Summary of what was done:** removed `data/gallery/demos/shoto_20261209/03_shoto_30fps_cuts_and_guards.mp4` and its
+thumbnails (`data/gallery/thumbs/demo_03_shoto_30fps_cuts_and_guards.{jpg,mp4}`), dropped its line from the demo
+folder's README, noted the removal in README.md, rebuilt the gallery (demos 13 -> 12; manifest has no reference left).
+`tests/test_gallery.py`: 2 passed. The recorded session 20261209063623_rmgmkf itself was left untouched.
+
+## 2026-12-09 — prompt 261
+
+> new upload
+
+## 2026-12-09 — prompt 262
+
+> also add additional camera searchinputs to play cameras , browser not detecting stereo camera
+
+**Summary of what was done (prompt 261):** session 20261209142500_zyehc1 (39 s, 30 fps, USB2.0 HD webcam, shoto
+profile loaded from the start, no setup change). Browser: a pose in 67% of frames, plate error 0.64 px median;
+steps > 30 deg 11.3% (rmgmkf: 18%), one-frame flips 3.8%. Offline (`sword_analysis.py --model shoto --view facing`):
+86% tracked, 6 guards (chudan, seigan), 5 cuts. Checking the overlay showed that the big speed spikes (6-14 m/s at 1.5,
+26.7, 30, 37 s) and probably the 3.5 m/s "do" cut at 24.5 s are base-cube pose flips (the blue blade line points away
+from the real blade), not swings; the motion was mostly slow raises / turns. Not added to the gallery.
+
+**Summary of what was done (prompt 262):** `play.html`/`play.js` camera block: **Rescan** button (asks for camera
+access once when names are hidden), **Find camera** name search, camera count / "stereo found" line, `devicechange`
+re-listing, stereo by name -> sbs mode + 2560x720, a > 2.4:1 frame -> sbs on start, mode per device
+(`play.camMode.<id>`), fallback to the default camera when the saved id is gone. On this machine the stereo camera is
+now /dev/video0 (+ metadata node video1) and the HD webcam is unplugged, so a saved HD-webcam id was stale; nothing
+held the device. Playwright with fake cameras (record page and sandbox): listing, search, name -> stereo, 1280x480 frame
+-> stereo; no errors, no uploads. `pytest tests/test_play.py tests/test_gallery.py`: 12 passed. README 6e updated.
+
+## 2026-12-09 — prompt 263
+
+> add the flip fix to the offline analysis, also stereo camera not being detected by browser either
+
+**Summary of what was done (prompt 263):**
+- Flip fix offline: `shinai/pose.py` `estimate(..., cont_T=None)` + `_continuity()` (one eye: the fit, a refit from
+  cont_T, both IPPE solutions of each tag refined on all tags; within 1.5 x best + 0.5 px keep the one nearest cont_T);
+  `estimate_with_contours` passes it; `shinai/tracker.py` `Tracker(continuity=False)`, CONT_MAX_AGE 0.3 s;
+  `analysis/sword_analysis.py` on by default, `--no-continuity`. Opt-in, so the live tracker / C++ parity are unchanged.
+  zyehc1 A/B: > 5 m/s frames 21 -> 3, max 13.9 -> 6.3 m/s, tip steps > 15 cm 64 -> 36, hilt steps > 10 cm 71 -> 61.
+  Short-sword cut path floor 10 cm (was 0.15 m x 0.32 = 5 cm, slow drifts counted as cuts). Result: 87% tracked,
+  7 cuts, 7 guards; a few dives remain (9.6, 32.5, 37.8 s). `pytest tests`: 102 passed, 2 skipped.
+- Stereo camera in the browser: the 3D USB Camera (32e4:2b10) is plugged into THIS server (/dev/video0); no desktop
+  session or browser runs here (only the gdm greeter on seat0), and a browser can only open cameras of the computer
+  it runs on, so the browser on the user's own computer cannot see it. Also: /dev/video0 is root:video with an ACL for
+  gdm-greeter only, and the running processes (incl. the :8080 tracker, which logs "can't open camera by index" and runs
+  on --sim-fallback) do not carry the video group (onearm was added to it after login), so the server cannot open it
+  either until a fresh login / reboot. Nothing changed on the system.
+
+## 2026-12-09 — prompt 264
+
+> i want play-sandbox to open the stereo camera
+
+> (mid-turn) and do it by browser where I take the webpage and read my canmera plugged into the webpage
+
+**Summary of what was done (prompt 264):** first looked at streaming the server's camera to the page; dropped after
+the clarification (the camera is read by the browser, on the computer the page is open on); no server code changed.
+`play.js`: `openStereo()` asks for exact side-by-side sizes (chosen, 2560x720, 3200x1200, 1600x600, 1280x480;
+`resizeMode: 'none'`) until one is wider than 2.4:1, used when stereo mode is set or the camera's name is a stereo
+name; `camReport()` + `#camDiag` (play.html) show the camera name, delivered size / fps, offered range, every size
+tried, and every camera the browser sees; saved as `meta.camera.open`; "NotReadable" error explains another program
+holds the camera. Playwright with a fake "3D USB Camera" 1280x480 device: 2560x720 / 3200x1200 / 1600x600 refused,
+1280x480 taken, stereo, 640x480 per eye; a mono 1280x720 webcam unchanged; no errors, no uploads.
+`tests/test_play.py` passed. README 6e updated. Note: the stereo camera is currently plugged into the server, so it
+has to be moved to the browser's computer.
+
+## 2026-12-09 — prompt 265
+
+> analyze, maybe slerp ibbetweens but otherwise video seems to be fine
+
+> (mid-turn) update this shot of browser and run a native pipeline on it too to compare and place side by side in gallery
+
+**Summary of what was done (prompt 265):** no new upload since zyehc1, so the analysis was of zyehc1.
+- Slerp in-betweens: `analysis/sword_analysis.py` `inbetween()` + `--max-inbetween S` (default 0.5, 0 = off): gaps
+  of predicted / ghost / lost frames between two measured frames, <= S s, filled with the hilt lerped and the blade
+  slerped, speeds re-derived, source 'slerp'. zyehc1: 66 frames filled; > 5 m/s frames 3 -> 0, max 6.3 -> 4.7 m/s,
+  tip steps > 15 cm 36 -> 27; 6 cuts, 8 guards (the 0.8 m/s "men" at 14.7 s, 82% tracked, became a seigan guard).
+- Browser re-run: `analysis/browser_replay.py` (Playwright; fake 1280x720 camera, then the page's <video> switched to
+  feed.webm at 1/4 speed; shoto profile, fov 65, proc 960; POSTs blocked): 1128 frames processed, 741 with a pose.
+- Comparison: `analysis/browser_vs_native.py`: the browser's fused tag pose -> hilt / tip via the shoto model fitted to
+  the page's layout (0.0 mm rms), same slerp gap fill (199 frames), against the native frames.csv: pose 64% vs 78%
+  (81% vs 83% with in-betweens); both: 894 frames, blade angle diff 9.4 deg median / 57.7 p90, 62% within 15 deg,
+  tip 1.9 cm, hilt 3.7 cm; jumps > 30 deg 7.6% vs 3.2%, one-frame flips 2.7% vs 0%.
+- Gallery: `data/gallery/demos/shoto_20261209/03_shoto_browser_vs_native.mp4` (1920x580, left browser, right native
+  overlay) + README note; gallery rebuilt (demos 13). `pytest tests/test_gallery.py tests/test_play.py`: 12 passed.
+
+## 2026-12-09 — prompt 266
+
+> add resume capability to record in case i want to to toggle from play back to resume
+
+**Summary of what was done (prompt 266):** `/play-record-data` (and -mobile): Play back during an open exchange
+(state ready / pause) stores `X.resume = {active}`; a **Resume recording (C)** button (`#rdResume`, play.html) appears
+and `resumeRecording()` goes back to `enterReady` for that fencer (tracks untouched, view switched back); End (E) in
+that playback finishes the exchange; P during a tempo is refused ("end the tempo first"); the slider no longer
+starts playback mid-tempo; a new exchange clears a pending resume. Playwright (play-record-mobile, gyro + finger
+thrusts, POSTs aborted): A tempo -> P (playback, Resume shown) -> C (ready, B, A track unchanged) -> Snap -> B tempo
+recorded (tempo 2) -> P + E ends it; no page errors. `tests/test_play.py`: 10 passed. README updated.
+
+## 2026-12-09 — prompt 267
+
+> uploaded a few sample bouts see if an imitation policy can be built for each player and see if the two agents can reconstruct whats being fenced, if not enough data let me know and i will add
+
+## 2026-12-09 — prompt 268
+
+> add the rendered result highlights to gallery at the most bottom and title imitation policies
+
+## 2026-12-09 — prompt 269
+
+> also going foward rewrite that scrip to ise the jupyter pab endpoint with the 3070 ti
+
+## 2026-12-09 — prompt 270
+
+> also we need to add a play shiani calibrator endpoint that allows for deducing distance scale and other need calibration constants including tuning kalman filters for best results
+
+> (mid-turn) that should have a record feature so claude can access the video for analysis
+
+> (mid-turn) also neutral acting wierd where it wont allow me to bring back blade with seipe, when snap mode appears too far distance to move gets updated there, need to have positional finger drag distance work the same no matter where snapping occurs
+
+**Summary of what was done (prompts 267-270):**
+- 267, policies: `analysis/play_exchanges.py` skips exchanges without tracks (4qh68f crashed it).
+  `analysis/play_policies.py` (new): per-player BC policies, leave-one-bout-out on the newest 4 bouts, open loop,
+  replay (agent vs recorded opponent) and duel (both agents) rollouts, per-tempo moved / same-direction, contact / hit
+  scoring (policy/duel.py rules), recon plots, trajectories (npz), final A/ B/ bundles. 16 bouts, 241 s per player,
+  yp7jfc excluded. Verdict: NOT enough data. 0.2 s tip error 4-9 cm vs constant velocity 1-4 cm; 150 epochs worse
+  (overfit); rollout tips 30-90 cm off, often no better than holding; duel tempo directions 0-1 of 4.
+- 268, gallery: `analysis/play_policies_render.py` (MuJoCo, recorded on top of the two agents, per held-out bout);
+  `policy/duel.py` render takes a `note` (now drawn top-right); gallery section "Imitation policies" last
+  (`data/gallery/policies/`: 4 videos + tip plots + report.json).
+- 269, GPU: `policy/jupyter_remote.py` (Jupyter client: login, contents upload / download, run in a kernel;
+  JUPYTER_URL added to .env, password from .env, neither printed); `play_policies.py --remote jupyter` (uploads the
+  filtered dataset + code to shinai_remote/ on the server, trains on cuda:0, downloads `out/`), `--device`,
+  `--dataset`; torch optional for the launcher. 2 s per model on the 3070 Ti vs > 10 min on the CPU.
+- 270, calibrator: `/play-calibrate` ("Calibrate shinai"; play.py route, play.html script, landing card):
+  `play_calib.js` wizard (distance via runDepthCal, still noise, turns, cuts, Kalman grid replay through kalmanPose,
+  apply per camera), recorded + uploaded with meta.calibration. `play.js`: kfTunes / applyKfTune / saveKfTune
+  (`play.kfTune`, loaded at camera start), exports. `analysis/play_calib.py` (offline: focal self-calibration from
+  the recorded tag squares, calib.json + camera_selfcal.json; zyehc1: 1041 px / 63.2 deg vs the 65 deg guess).
+  Playwright (shoto clip as camera, POSTs aborted): every step ran, grid tuned, tune saved, no page errors.
+  :8080 restarted for the route (/play-calibrate 200 locally and on the public URL). A /calibrate-shinai alias was
+  dropped (the server only forwards /play... paths).
+- 270, phone snap: `mobShift` (play.js) + the record page's snap folds the hand offset into the finger offset
+  (within the limits; `tempos[].snapped.finger_shift_m`). From wvm8zt tempos 3-5 (snaps of 53-77 cm). Test: start pose
+  60 cm forward, Neutral, full swipe back: before -0.40 m (stuck in front of the guard), now +0.15 m.
+  `tests/test_play.py`: 10 passed. Nothing committed.
+
+## 2026-12-09 — prompt 271
+
+> uploaded calibration run, analyze it
+
+## 2026-12-09 — prompt 272
+
+> are imitation policies over fitted they look identicle to the recorded footage
+
+**Summary of what was done (prompt 271):** session 20261209212553_7qb9ba (purpose calibration; 3D USB Camera,
+2560x720 = 1280x720 per eye, stereo; shoto; distance step skipped, as for stereo). Browser results: "still" noise
+73 / 96 / 15 mm, 35 deg; best Kalman qP 10, qR 3 (cost 367 vs 382 built-in). Causes found:
+(1) the page squashed the 1600x1200 stereo calibration into 1280x720 per eye (fx 523, fy 392); offline left-eye
+multi-tag solves fit 1.11 px rms as a centred crop vs 3.74 px squashed -> `play.js intrinsics()` now uses a centred
+crop (and the camera message says so). Replay of the feed through the page with the old vs the new model (Playwright,
+2560x720 fake camera, feed swapped in): plate error 2.34 -> 0.58 px, steps > 5 cm 8.7 -> 3.7 %, turns > 30 deg
+5.9 -> 0.6 %. (2) the "still" step: the shoto pointed straight at the camera from ~37 cm (end-cap tag head-on) and moved
+between 1 s and 3 s. (3) Firefox refused every exact stereo size (OverconstrainedError) but the fallback still gave
+2560x720. The tuning of this run came from the skewed poses: redo it. `:8080` serves the static JS live (reload).
+
+**Summary of what was done (prompt 272):** checked the "Imitation policies" gallery videos. The agents are not copies:
+held-out tips are 36-92 cm from the recording at the median, with ~0 % identical frames, and the halves differ (e.g.
+ukdops blade gap 50 vs 12 cm at 3 s). They looked identical because the gallery posters / hover previews were taken
+at 0 s, where both start from the same recorded pose by design. `analysis/gallery_build.py`: policy posters at 40 %
+of the bout; thumbnails rebuilt. Overfitting is real in the other sense (more epochs = worse held-out open loop), but
+a held-out bout is never seen in training.
+
+## 2026-12-09 — prompt 273
+
+> shinai seems too far from post
+
+**Summary of what was done (prompt 273):** session 20261209213422_5nj7zp (a second Calibrate shinai run; stereo
+2560x720, the crop camera model, shoto, gain 1.5, target 1.55 m). The avatar's tip reached 1.26 m forward (p98, cuts)
+against the post's front face at 1.42 m (1.55 - 0.13 radius): 16 cm short. The hands moved 15 cm in depth (23 cm in
+the game). `play_calib.js`: reach step result (tip p98 in the cuts -> target distance = reach + post radius - 5 cm,
+clamped 1.0-2.2 m), shown with "Use the suggested target distance" (sets #oppDist: post + mirror opponent);
+`play.html`: distance slider minimum 1.3 -> 1.0 m. For this run: 1.35 m. Also from the run: still noise 7 / 4 / 12 mm,
+3.4 deg (crop fix confirmed); tuned Kalman qP 10, qR 3 vs built-in: still jitter 14.5 vs 18.8 mm, 3.1 vs 4.1 deg,
+cut lag 28.6 vs 29.0 mm. Calibrator e2e re-run: reach computed and the button shown; no page errors.
+
+## 2026-12-09 — prompt 274
+
+> extension still too far see new data
+
+**Summary of what was done (prompt 274):** session 20261209213917_xbwrby (Calibrate shinai, from the page before
+the reach step: no reach result): tip p98 1.34 m forward vs the post's front face at 1.42 m; cube depth 0.24-0.74 m
+from the camera (neutral 0.44). The tip's furthest frames had the hands only 4-5 cm out of the guard (5nj7zp too):
+a forward-only reach gain would need 3.7-6x, so it was not used. Instead `play.js` / `play.html`: a separate
+"Training post distance" (`postDist`, default 1.35 m, 1.0-2.2; `setPostDistance`, saved, in the phone sandbox drawer
+too); `setOppDistance` no longer moves the post; the opponent distance slider is back to 1.3-2.2 with its own label.
+`play_calib.js` reach suggestion now sets the post distance. Recorded tips inside the post: 5nj7zp 0 -> 3 frames,
+xbwrby 0 -> 21. Playwright (sandbox, record, sandbox-mobile): post at 1.35, opponent 1.55, slider saved, no errors.
+`tests/test_play.py`: 10 passed.
+
+## 2026-12-09 — prompt 275
+
+> uploaded new data, check post reach
+
+**Summary of what was done (prompt 275):** two sessions.
+- 20261209214102_51zuc4: Calibrate shinai with the reach step; the post was still at 1.55 m. Tip 1.36 m (p98 in the
+  cuts) vs the post's front face at 1.42 m: 6 cm short. The page suggested 1.45 m.
+- 20261209214214_8qa18o (sandbox, 29.7 s, post at 1.45 m = that suggestion): tip p98 1.34 m vs the front face at
+  1.32 m; the tracked tip inside the post on 27 frames; the shown sword held at the post surface on 49 frames; 2 post
+  hits (11.29 s at 2.17 m/s, 26.70 s at 1.04 m/s; a hit needs >= 1 m/s at the contact). Before: 0 contacts at 1.55 m.
+  The post is reachable now. Nothing changed in the code.
+
+## 2026-12-09 — prompt 276
+
+> set post default to 1.35 and commit and decrease min threshold
+
+**Summary of what was done (prompt 276):** `play.js`: the sandbox post hit threshold HIT_SPEED 1.0 -> 0.6 m/s
+(session 8qa18o: 3 post contacts at ~1.2-1.4 m/s by the recorded tip, 1 missed on the page's smoothed speed; the
+record pages keep their own 1 m/s); a one-time migration (`play.v5`) puts a saved training post distance back to the
+1.35 m default (POST_D_DEFAULT; the user's browser had 1.45), later choices are kept. Playwright: saved 1.45 -> 1.35
+on first load, 1.5 kept after a reload; no errors. Tests: 12 passed. Committed on `sparring-analysis` everything since
+e59457b (34 files; data/, .env and srv8081.log not included).

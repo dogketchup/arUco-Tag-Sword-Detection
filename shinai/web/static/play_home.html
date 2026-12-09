@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shinai Play</title>
+<style>
+  :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --text: #e6e6e6; --dim: #9aa0a6; --acc: #f2a516;
+          --ok: #4caf50; --bad: #e05252; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+               font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 40px 16px 56px; }
+  h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: .01em; }
+  h1 span { color: var(--acc); }
+  .sub { color: var(--dim); margin: 0 0 28px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  a.card { display: flex; flex-direction: column; gap: 8px; padding: 18px 18px 16px; background: var(--panel);
+           border: 1px solid var(--line); border-radius: 10px; color: inherit; text-decoration: none;
+           transition: border-color .12s, transform .12s; }
+  a.card:hover, a.card:focus-visible { border-color: var(--acc); transform: translateY(-2px); outline: none; }
+  .card h2 { margin: 0; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .card h2 svg { flex: none; color: var(--acc); }
+  .card p { margin: 0; color: var(--dim); font-size: 14px; }
+  .card .path { font: 12px ui-monospace, monospace; color: var(--acc); }
+  .card .meta { margin-top: auto; padding-top: 6px; font-size: 13px; color: var(--dim); min-height: 1.5em; }
+  .card .meta b { color: var(--text); font-weight: 600; }
+  .card ul { margin: 0; padding-left: 18px; color: var(--dim); font-size: 13px; }
+  footer { margin-top: 28px; color: var(--dim); font-size: 13px; }
+  footer code { color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Shinai <span>Play</span></h1>
+  <p class="sub">Webcam + ArUco tag controller for the two-tempo fencing game. Pick a mode.</p>
+
+  <div class="grid">
+    <a class="card" href="/play-sandbox">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><path d="M4 20 18 6"/><path d="M15 4l5 5"/><path d="M3 21l3-1-2-2z"/></svg>
+        Sandbox</h2>
+      <span class="path">/play-sandbox</span>
+      <p>Free play with the player controller: camera picker (mono / stereo), tag upload and auto-detect,
+         orbit view, mirror opponent and the hit / parry event system.</p>
+      <div class="meta" id="mSandbox"></div>
+    </a>
+
+    <a class="card" href="/play-calibrate">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18"/><path d="M6 9v6"/><path d="M12 7v10"/><path d="M18 9v6"/></svg>
+        Calibrate shinai</h2>
+      <span class="path">/play-calibrate</span>
+      <p>A one-minute guided run for this camera and sword: distance scale from a tape measurement, measurement noise,
+         and the Kalman filter tuned on your own cuts. Recorded and uploaded for offline analysis.</p>
+    </a>
+
+    <a class="card" href="/play-record-data">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+        Record exchanges</h2>
+      <span class="path">/play-record-data</span>
+      <p>Record both fencers tempo by tempo: attack, then switch sides to parry and riposte, until a hit or a
+         double. Labelled exchanges upload to the server for imitation learning and RL.</p>
+      <div class="meta" id="mRecord"></div>
+    </a>
+
+    <a class="card" href="/play-tutorial">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg>
+        Phone tutorial (start here)</h2>
+      <span class="path">/play-tutorial</span>
+      <p>Step by step on the phone: turn and move the sword, hit the post, meet the blade, hit the head, tune the
+         sensitivity, then watch a two-tempo exchange and record one yourself (practice, nothing saved).</p>
+    </a>
+
+    <a class="card" href="/play-sandbox-mobile">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M9 15l6-6M13 9h2v2"/></svg>
+        Sandbox on a phone</h2>
+      <span class="path">/play-sandbox-mobile</span>
+      <p>Cut and thrust at the post or the still opponent with the phone as the hilt: gyro for the sword, fingers for
+         the hands. Hit popups with type and strength. Open on a phone (https).</p>
+    </a>
+
+    <a class="card" href="/play-record-mobile">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 6v8M9 9l3-3 3 3"/></svg>
+        Record on a phone</h2>
+      <span class="path">/play-record-mobile</span>
+      <p>The same exchange recording with no camera or tag: the phone is the hilt. Its gyro turns the sword, one
+         finger moves the hands forward / back / sideways, two fingers up / down. Open on a phone (https).</p>
+    </a>
+
+    <a class="card" href="/play-back-gallery">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 9v6l5-3z" fill="currentColor"/></svg>
+        Playback gallery</h2>
+      <span class="path">/play-back-gallery</span>
+      <p>Replay demos (Zornhau), server exchanges, runs saved in this browser and synthetic exchanges, with the
+         event timeline. No camera needed.</p>
+      <div class="meta" id="mGallery"></div>
+    </a>
+
+    <a class="card" href="/play-phone">
+      <h2><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><rect x="9" y="8" width="6" height="6"/></svg>
+        Phone tag</h2>
+      <span class="path">/play-phone</span>
+      <p>Open on a phone (https): it shows its own tag and streams its gyro. Auto-detect on a play page uses it
+         instead of a printed panel, with the gyro fused.</p>
+      <div class="meta" id="mPhone"></div>
+    </a>
+  </div>
+
+  <footer>Not linked from the tracker's landing page.</footer>
+</main>
+<script>
+  const get = (u) => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null);
+  const n = (x, k) => (x && Array.isArray(x[k])) ? x[k].length : null;
+  get('/api/play/phones').then((p) => {
+    const k = p && Array.isArray(p.phones) ? p.phones.filter((x) => x.streaming).length : null;
+    document.getElementById('mPhone').innerHTML = k == null ? '' : `<b>${k}</b> phone${k === 1 ? '' : 's'} streaming now`;
+  });
+  Promise.all([get('/api/play/exchanges'), get('/api/play/exchanges-synth'), get('/api/play/sessions')])
+    .then(([ex, sy, se]) => {
+      const e = n(ex, 'exchanges'), s = n(sy, 'exchanges'), c = n(se, 'sessions');
+      document.getElementById('mRecord').innerHTML = e == null ? '' : `<b>${e}</b> exchange${e === 1 ? '' : 's'} on the server`;
+      document.getElementById('mGallery').innerHTML = (e == null && s == null) ? '' :
+        `<b>${e ?? 0}</b> recorded · <b>${s ?? 0}</b> synthetic`;
+      document.getElementById('mSandbox').innerHTML = c == null ? '' : `<b>${c}</b> camera session${c === 1 ? '' : 's'} uploaded`;
+    });
+</script>
+</body>
+</html>

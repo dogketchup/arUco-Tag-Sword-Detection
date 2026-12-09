@@ -50,6 +50,7 @@ TEX_SIGMA_PX = 40.0     # px: texture centroid vs cube centre (median 33 px wher
 MIN_HILT_DEPTH = 0.40   # m: the hilt (in the fencer's hands) is never closer to the camera than this
 HAND_REACH = 1.20       # m: ... nor further than this from where the base cube was last seen (within HAND_MAX_AGE)
 HAND_MAX_AGE = 20.0     # s
+CONT_MAX_AGE = 0.3      # s: continuity's reference pose must be this fresh (the browser uses the same)
 HAND_FRESH = 3.0        # s: base cube seen this recently -> of the plausible mirror poses, the hilt nearest it wins
 ROI_SIGMAS = 3.0                                                    # window covers the prediction's 3-sigma ellipse
 ROI_MAX_HALF_PX = 400.0                                             # px, cap on the half window (cost / false hits)
@@ -143,7 +144,7 @@ class SwordTrack:
 class Tracker:
     def __init__(self, model, cal, world='camera', world_save=None, q=200.0, max_err_px=4.0, contours=True,
                  undistort=None, undistort_detect=False, use_kalman=True, shaft_lines=False, rigid=False,
-                 noise='adaptive', blur=False, exposure_ms=None, roi=False, texture=False):
+                 noise='adaptive', blur=False, exposure_ms=None, roi=False, texture=False, continuity=False):
         """undistort=ALPHA straightens the lens distortion in what is SHOWN/RECORDED (draw()); detection stays on the
         raw images, which decodes more tags (measured on a real session: 1093 raw vs 846-906 straightened, edge tags
         129 vs 26-36) - the distortion is already modelled in the pose maths. undistort_detect=True also detects on
@@ -169,6 +170,7 @@ class Tracker:
         self.use_kalman = use_kalman                # fuse with the Kalman filter (off: raw per-frame poses)
         self.contours = contours                    # undecoded tag outlines (box contours) continue a track
         self.shaft_lines = shaft_lines              # RANSAC shaft-line matching continues a track sideways
+        self.continuity = continuity                # one-eye flip fix (pose.estimate cont_T), opt-in
         self.rigid = rigid                          # rigid-body filter (pose + twist) instead of two point filters
         self.noise = noise                          # 'adaptive' (per-detection covariance) or 'fixed' (per-mode table)
         for tr_ in self.tracks:                     # adaptive process noise goes with adaptive measurement noise
@@ -289,8 +291,13 @@ class Tracker:
             s = tr.sword
             fresh_b = self.contours and t - tr.t_base <= CONTOUR_MAX_AGE
             fresh_t = self.contours and t - tr.t_tip <= CONTOUR_MAX_AGE
-            pb = estimate_with_contours(s.base, d1, d2, self.cal, tr.prev_base, self.max_err_px, use_contours=fresh_b)
-            pt = estimate_with_contours(s.tip, d1, d2, self.cal, tr.prev_tip, self.max_err_px, use_contours=fresh_t)
+            # continuity (opt-in, prompt 263): one-eye flips resolved toward a pose at most CONT_MAX_AGE old
+            cb = tr.prev_base if self.continuity and t - tr.t_base <= CONT_MAX_AGE else None
+            ct = tr.prev_tip if self.continuity and t - tr.t_tip <= CONT_MAX_AGE else None
+            pb = estimate_with_contours(s.base, d1, d2, self.cal, tr.prev_base, self.max_err_px, use_contours=fresh_b,
+                                        cont_T=cb)
+            pt = estimate_with_contours(s.tip, d1, d2, self.cal, tr.prev_tip, self.max_err_px, use_contours=fresh_t,
+                                        cont_T=ct)
             if pt and not pb:
                 pt = self._unmirror_tip(tr, pt, d1, d2, t)
             if pb:
@@ -724,7 +731,7 @@ class Tracker:
     def hilt_ok(self, tr, T, t, is_hilt=False):
         """Is a hilt (base cube) pose T (camera 1) physically possible? T may be the tip pose (is_hilt=False)."""
         Tb = T if is_hilt else T @ np.linalg.inv(tr.sword.T_base_tip)
-        if Tb[2, 3] < MIN_HILT_DEPTH and '@place' not in self.world.name:   # a WORN camera (FPV) can be that close
+        if Tb[2, 3] < getattr(tr.sword, 'min_hilt_depth', MIN_HILT_DEPTH) and '@place' not in self.world.name:   # a WORN camera (FPV) can be that close
             return False
         if tr.hand is not None and t - tr.hand[1] <= HAND_MAX_AGE:
             return bool(np.linalg.norm(self.world.apply(Tb[:3, 3]) - tr.hand[0]) <= HAND_REACH)

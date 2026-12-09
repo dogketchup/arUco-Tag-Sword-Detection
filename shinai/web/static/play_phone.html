@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>Phone Tag</title>
+<style>
+  :root { --text: #111; --dim: #666; --acc: #f2a516; --ok: #2e7d32; --bad: #c62828; --line: #ddd; }
+  * { box-sizing: border-box; }
+  /* dark page: only the tag and its one-cell white quiet zone emit light, so a webcam's auto exposure (metering a dark
+     room) does not blow the screen out and its glow does not bleed into the black cells */
+  html, body { margin: 0; height: 100%; background: #000; color: var(--text); font: 15px/1.4 system-ui, sans-serif;
+               overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #tagWrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #tag { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+         font: 12px/1.3 ui-monospace, monospace; color: #888; text-align: center; background: #000; pointer-events: none; }
+  #bar b { color: #ddd; }
+  #bar .ok { color: #66bb6a; } #bar .bad { color: #ef5350; }
+  #neutral { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(58px + env(safe-area-inset-bottom)); z-index: 2;
+             width: min(320px, calc(100% - 32px)); padding: 14px; font-size: 17px; font-weight: 700; border-radius: 10px;
+             border: 1px solid #555; background: #1b1b1b; color: #eee; display: none; }
+  #neutral.sent { background: #2e7d32; border-color: #2e7d32; color: #fff; }
+  #gear { position: fixed; top: calc(8px + env(safe-area-inset-top)); right: 10px; width: 36px; height: 36px; border-radius: 50%;
+          border: 1px solid #333; background: #000; color: #777; font-size: 18px; line-height: 34px; text-align: center; padding: 0; }
+  #start, #panel { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(340px, calc(100% - 32px));
+                   background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 18px 16px;
+                   box-shadow: 0 10px 40px #0003; z-index: 3; }
+  #start h1, #panel h2 { margin: 0 0 6px; font-size: 19px; }
+  #start p, #panel p { margin: 0 0 12px; color: var(--dim); font-size: 13px; }
+  button.primary { width: 100%; padding: 12px; font-size: 16px; font-weight: 700; border: 0; border-radius: 8px;
+                   background: var(--acc); color: #111; }
+  #panel { display: none; }
+  #panel label { display: block; font-size: 13px; margin: 10px 0 4px; color: var(--dim); }
+  #panel input { width: 100%; padding: 9px; font-size: 15px; border: 1px solid var(--line); border-radius: 6px; }
+  #panel .row { display: flex; gap: 8px; margin-top: 14px; }
+  #panel .row button { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: #f6f6f6; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="tagWrap"><img id="tag" alt="ArUco tag"></div>
+<button id="gear" aria-label="settings">&#9881;</button>
+<button id="neutral">Set neutral (hands back in guard, tap)</button>
+<div id="bar">connecting ...</div>
+
+<div id="start">
+  <h1>Phone as a tracked tag</h1>
+  <p>This phone shows its own ArUco tag and streams its motion sensors to the server. Hold it facing the camera like a
+     hilt; on the play page press <b>Auto-detect</b>: the phone is recognised and its gyro is fused with the camera.</p>
+  <p>Turn the screen brightness up and auto-rotate off.</p>
+  <button class="primary" id="go">Start</button>
+</div>
+
+<div id="panel" role="dialog" aria-labelledby="panelH">
+  <h2 id="panelH">Settings</h2>
+  <p>The tracker needs the black square's real size for distances. It is estimated from the screen; measure it with a
+     ruler for the best depth.</p>
+  <label for="sizeMm">Black square side (mm)</label>
+  <input id="sizeMm" type="number" inputmode="decimal" min="5" max="300" step="0.5">
+  <label for="dim">Tag brightness: <span id="dimVal"></span> % (lower it if the camera shows the screen washed out)</label>
+  <input id="dim" type="range" min="25" max="100" step="5">
+  <label for="name">Name (shown on the play page)</label>
+  <input id="name" type="text" maxlength="40" placeholder="my phone">
+  <div class="row"><button id="save">Save</button><button id="close">Close</button></div>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const MM_PER_CSS_PX = 0.17;          // typical phone: ~0.16-0.18 mm per CSS px (the browser cannot tell the real DPI)
+const BLACK = 7 / 9;                 // DICT_ARUCO_ORIGINAL: 7 black cells of the 9 in /api/play/tag.png (1-cell quiet zone)
+const P = { phone: null, ws: null, sent: 0, rate: 0, buf: [], last: null, orient: null, started: false };
+const store = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+                set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } } };
+
+function layoutTag() {
+  const vw = window.innerWidth, vh = window.innerHeight - 150;    // room for the Set neutral button + status bar
+  const side = Math.floor(Math.min(vw, vh) * 0.96);
+  const img = $('tag'); img.style.width = img.style.height = side + 'px';
+  return side * BLACK;                // CSS px of the black square
+}
+function estimatedMm() { return Math.round(layoutTag() * MM_PER_CSS_PX * 2) / 2; }
+function dimLevel() { const v = parseFloat(store.get('phone.dim')); return v >= 25 && v <= 100 ? v : 70; }
+function applyDim() { $('tag').style.filter = `brightness(${dimLevel() / 100})`; }
+function sizeMm() { const v = parseFloat(store.get('phone.size_mm')); return v > 0 ? v : estimatedMm(); }
+
+async function register() {
+  const body = { phone_id: store.get('phone.id'), name: store.get('phone.name') || '', size_mm: sizeMm() };
+  const r = await fetch('/api/play/phones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error('register: HTTP ' + r.status);
+  P.phone = await r.json();
+  store.set('phone.id', P.phone.phone_id);
+  const px = Math.min(2000, Math.ceil(layoutTag() / BLACK * (window.devicePixelRatio || 1)));
+  $('tag').src = `/api/play/tag.png?id=${P.phone.tag_id}&dict=${P.phone.dict}&px=${px}`;
+}
+
+// Commands from the play page, over the relay socket or the direct WebRTC channel: the tag brightness its camera
+// wants, a latency ping (echoed at once, on the channel it came on), WebRTC signalling.
+function handleCmd(d, via) {
+  if (d.cmd === 'ping') { sendTo(via, { pong: d.id, t: d.t }); return; }
+  if (d.cmd === 'dim' && d.level >= 25 && d.level <= 100) { store.set('phone.dim', String(d.level)); P.autoDim = true; applyDim(); status(); }
+  if (d.cmd === 'rtc') rtcSignal(d);
+}
+function sendTo(via, obj) {
+  const m = JSON.stringify(obj);
+  if (via === 'rtc' && P.dc && P.dc.readyState === 'open') P.dc.send(m);
+  else if (P.ws && P.ws.readyState === 1) P.ws.send(m);
+}
+// ---- WebRTC DIRECT LINK: the play page offers, this page answers. Host candidates only (no STUN / TURN servers): it
+// connects when the phone and the laptop share a network, else everything keeps going through the server relay.
+P.pc = null; P.dc = null; P.iceQ = [];
+async function rtcSignal(d) {
+  if (!window.RTCPeerConnection) return;
+  try {
+    if (d.type === 'offer') {
+      if (P.pc) P.pc.close();
+      const pc = new RTCPeerConnection({ iceServers: [] }); P.pc = pc; P.iceQ = [];
+      pc.ondatachannel = (e) => {
+        P.dc = e.channel;
+        P.dc.onmessage = (ev) => { let c; try { c = JSON.parse(ev.data); } catch (x) { return; } handleCmd(c, 'rtc'); };
+        P.dc.onopen = status; P.dc.onclose = () => { P.dc = null; status(); };
+      };
+      pc.onicecandidate = (e) => { if (e.candidate && P.ws && P.ws.readyState === 1) P.ws.send(JSON.stringify({ rtc: 'ice', cand: e.candidate.toJSON() })); };
+      await pc.setRemoteDescription({ type: 'offer', sdp: d.sdp });
+      for (const c of P.iceQ) await pc.addIceCandidate(c); P.iceQ = [];
+      const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
+      P.ws.send(JSON.stringify({ rtc: 'answer', sdp: pc.localDescription.sdp }));
+    } else if (d.type === 'ice' && d.cand) {
+      if (P.pc && P.pc.remoteDescription) await P.pc.addIceCandidate(d.cand); else P.iceQ.push(d.cand);
+    }
+  } catch (e) { /* signalling failed: the relay keeps working */ }
+}
+function connect() {
+  if (!P.phone) return;
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + `/api/play/phones/${P.phone.phone_id}/imu`;
+  const ws = new WebSocket(url); P.ws = ws;
+  ws.onopen = () => status();
+  ws.onmessage = (ev) => { let d; try { d = JSON.parse(ev.data); } catch (e) { return; } handleCmd(d, 'ws'); };
+  ws.onclose = () => { P.ws = null; status(); setTimeout(connect, 1500); };
+  ws.onerror = () => ws.close();
+}
+
+// device -> screen frame: the tag is drawn upright on the SCREEN, which turns with the browser's orientation
+function screenAngle() {
+  if (screen.orientation && typeof screen.orientation.angle === 'number') return screen.orientation.angle;
+  return typeof window.orientation === 'number' ? window.orientation : 0;
+}
+function toScreen(v) {                // rotate a device-frame vector about z by -angle (deg)
+  const a = -screenAngle() * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+  return [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
+}
+function eulerQuat(alpha, beta, gamma) {   // W3C device orientation (Z-X'-Y'') -> quaternion [x, y, z, w]
+  const d = Math.PI / 180, [x, y, z] = [beta * d / 2, gamma * d / 2, alpha * d / 2];
+  const cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
+  return [sx * cy * cz - cx * sy * sz, cx * sy * cz + sx * cy * sz, cx * cy * sz + sx * sy * cz, cx * cy * cz - sx * sy * sz];
+}
+
+// rotationRate's alpha / beta / gamma are NOT the same axes everywhere: the W3C spec has alpha about z, beta about x,
+// gamma about y; iOS Safari reports alpha about x, beta about y, gamma about z (measured: session 20261206111856,
+// correlation 0.98 each against the orientation events). The map starts from the platform and is then CHECKED on
+// the phone: the body rate from successive deviceorientation quaternions (consistent everywhere) is correlated with
+// each raw component while the phone moves, and the best-matching component + sign is taken for each axis.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const MAP_SPEC = [[1, 1], [2, 1], [0, 1]], MAP_IOS = [[0, 1], [1, 1], [2, 1]];   // per axis x,y,z: [raw index (a,b,g), sign]
+let AXMAP = (() => { try { const m = JSON.parse(store.get('phone.axmap')); if (Array.isArray(m) && m.length === 3) return m; } catch (e) { /* none */ } return IOS ? MAP_IOS : MAP_SPEC; })();
+let axSource = store.get('phone.axmap') ? 'checked' : (IOS ? 'iOS default' : 'spec default');
+const cal = { pairs: [], rawSum: [0, 0, 0], rawN: 0, qPrev: null, tPrev: 0, done: !!store.get('phone.axmap') };
+function qmul(a, b) {
+  return [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+          a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+}
+function qlog(q) {
+  if (q[3] < 0) q = q.map((v) => -v);
+  const s_ = Math.hypot(q[0], q[1], q[2]); if (s_ < 1e-12) return [0, 0, 0];
+  const th = 2 * Math.atan2(s_, q[3]); return [q[0] / s_ * th, q[1] / s_ * th, q[2] / s_ * th];
+}
+function corr(a, b) {
+  const n = a.length, ma = a.reduce((x, y) => x + y, 0) / n, mb = b.reduce((x, y) => x + y, 0) / n;
+  let sab = 0, saa = 0, sbb = 0;
+  for (let i = 0; i < n; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2; }
+  return sab / Math.sqrt(saa * sbb + 1e-12);
+}
+function calibrateAxes(q, t) {                      // on each orientation event (the device frame, before toScreen)
+  if (cal.done) return;
+  if (cal.qPrev && t - cal.tPrev >= 0.04 && cal.rawN) {
+    const wq = qlog(qmul([-cal.qPrev[0], -cal.qPrev[1], -cal.qPrev[2], cal.qPrev[3]], q)).map((v) => v / (t - cal.tPrev));
+    const raw = cal.rawSum.map((v) => v / cal.rawN);
+    if (Math.hypot(...wq) > 0.3) cal.pairs.push([wq, raw]);                   // moving: informative
+    cal.rawSum = [0, 0, 0]; cal.rawN = 0; cal.qPrev = q; cal.tPrev = t;
+  } else if (!cal.qPrev || t - cal.tPrev >= 0.04) { cal.qPrev = q; cal.tPrev = t; cal.rawSum = [0, 0, 0]; cal.rawN = 0; }
+  if (cal.pairs.length < 60) return;                                         // ~2.5 s of moving the phone
+  const m = [0, 1, 2].map((k) => {
+    const c = [0, 1, 2].map((i) => corr(cal.pairs.map((p) => p[0][k]), cal.pairs.map((p) => p[1][i])));
+    const i = c.reduce((bi, v, j) => (Math.abs(v) > Math.abs(c[bi]) ? j : bi), 0);
+    return [i, Math.sign(c[i]), Math.abs(c[i])];
+  });
+  if (m.every((x) => x[2] > 0.8) && new Set(m.map((x) => x[0])).size === 3) {
+    AXMAP = m.map((x) => [x[0], x[1]]); store.set('phone.axmap', JSON.stringify(AXMAP));
+    axSource = 'checked'; cal.done = true;
+  } else cal.pairs = cal.pairs.slice(30);                                     // not conclusive yet: keep collecting
+}
+function onMotion(e) {
+  const rr = e.rotationRate; if (!rr || rr.alpha === null) return;
+  const d = Math.PI / 180, raw = [(rr.alpha || 0) * d, (rr.beta || 0) * d, (rr.gamma || 0) * d];
+  if (!cal.done) { for (let i = 0; i < 3; i++) cal.rawSum[i] += raw[i]; cal.rawN++; }
+  const w = toScreen(AXMAP.map(([i, sg]) => sg * raw[i]));                   // rad/s, device -> screen frame
+  const g = e.accelerationIncludingGravity;
+  const a = g && g.x !== null ? toScreen([g.x, g.y, g.z]) : null;
+  const smp = { t: Math.round(performance.now() * 10) / 10, w: w.map((v) => Math.round(v * 1e4) / 1e4) };
+  if (a) smp.a = a.map((v) => Math.round(v * 1e3) / 1e3);
+  if (P.orient) smp.q = P.orient;
+  P.buf.push(smp);
+}
+function onOrient(e) {
+  if (e.alpha === null) return;
+  P.orient = eulerQuat(e.alpha, e.beta, e.gamma).map((v) => Math.round(v * 1e5) / 1e5);
+  calibrateAxes(eulerQuat(e.alpha, e.beta, e.gamma), performance.now() / 1000);
+}
+setInterval(() => {                    // ~30 messages/s, each with the samples since the last one
+  if (!P.buf.length) return;
+  const m = JSON.stringify({ s: P.buf, scr: screenAngle(), ax: AXMAP, axs: axSource, dim: dimLevel() });
+  if (P.dc && P.dc.readyState === 'open') P.dc.send(m);              // direct: the play page uses these
+  if (P.ws && P.ws.readyState === 1) { P.ws.send(m); P.sent += P.buf.length; }   // relay: logged by the server, fallback
+  P.buf = [];
+}, 33);
+setInterval(() => { P.rate = P.sent; P.sent = 0; status(); }, 1000);
+
+function status() {
+  if (!P.phone) return;
+  const conn = (P.ws && P.ws.readyState === 1 ? '<span class="ok">streaming</span>' : '<span class="bad">offline</span>') +
+    (P.dc && P.dc.readyState === 'open' ? ' · <span class="ok">direct link</span>' : '');
+  const sens = !P.started ? 'press Start' : P.rate ? `${P.rate} Hz, axes ${axSource === 'checked' ? 'checked' : axSource + ' (move the phone to check)'}` : '<span class="bad">no sensor data</span>';
+  $('bar').innerHTML = `tag <b>${P.phone.tag_id}</b> (ARUCO_ORIGINAL, ${sizeMm()} mm, brightness ${dimLevel()} %${P.autoDim ? ' auto' : ''}) · IMU ${sens} · ${conn}` +
+    (location.protocol !== 'https:' && location.hostname !== 'localhost' ? ' · <span class="bad">motion sensors need https</span>' : '');
+}
+
+async function start() {
+  try {                                // iOS asks once, from a tap
+    if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission();
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission();
+  } catch (e) { /* denied: the tag still works without the IMU */ }
+  window.addEventListener('devicemotion', onMotion);
+  window.addEventListener('deviceorientation', onOrient);
+  try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) { /* ignore */ }
+  try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen(); } catch (e) { /* ignore */ }
+  try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('portrait'); } catch (e) { /* ignore */ }
+  P.started = true; $('start').style.display = 'none'; $('neutral').style.display = 'block'; status();
+}
+document.addEventListener('visibilitychange', async () => {   // the wake lock is dropped when the page is hidden
+  try { if (document.visibilityState === 'visible' && P.started && navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch (e) { /* ignore */ }
+});
+
+$('go').onclick = start;
+// "Set neutral" from the phone: the play page takes the current pose as the middle guard (relayed by the server), so the
+// reference is set in the grip actually used (the session 20261206113437 was played 90 deg from an Auto-detect neutral)
+$('neutral').onclick = () => {
+  if (!P.ws || P.ws.readyState !== 1) return;
+  P.ws.send(JSON.stringify({ cmd: 'neutral', t: Math.round(performance.now()) }));
+  const b = $('neutral'); b.classList.add('sent'); b.textContent = 'Neutral sent';
+  setTimeout(() => { b.classList.remove('sent'); b.textContent = 'Set neutral (hands back in guard, tap)'; }, 1200);
+};
+$('dim').oninput = () => { store.set('phone.dim', $('dim').value); $('dimVal').textContent = $('dim').value; applyDim(); };
+$('gear').onclick = () => { $('dim').value = dimLevel(); $('dimVal').textContent = dimLevel(); $('sizeMm').value = sizeMm(); $('name').value = store.get('phone.name') || ''; $('panel').style.display = 'block'; };
+$('close').onclick = () => { $('panel').style.display = 'none'; };
+$('save').onclick = async () => {
+  const mm = parseFloat($('sizeMm').value);
+  if (mm >= 5 && mm <= 300) store.set('phone.size_mm', String(mm));
+  store.set('phone.name', $('name').value.trim());
+  $('panel').style.display = 'none';
+  try { await register(); } catch (e) { $('bar').textContent = e.message; }
+  status();
+};
+window.addEventListener('resize', () => { if (P.phone) register().catch(() => {}); });
+
+applyDim();
+register().then(() => { connect(); status(); }).catch((e) => { $('bar').textContent = 'could not reach the server: ' + e.message; });
+</script>
+</body>
+</html>

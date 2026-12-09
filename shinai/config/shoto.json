@@ -1,0 +1,271 @@
+{
+ "format": "shinai-swords/1",
+ "dictionary": "DICT_ARUCO_ORIGINAL",
+ "units": "mm",
+ "sword_frame": "as shinai/config/swords.json: origin = base cube centre, +z toward the tip cube centre, +y = outward normal of the base tag with the smallest id",
+ "auto_detect": {
+  "source": "/mnt/shared/shinai-data/game/sessions/20261209054946_akjde7/feed.webm",
+  "dictionary": "DICT_ARUCO_ORIGINAL",
+  "ids": [
+   10,
+   11,
+   12,
+   14,
+   15,
+   16,
+   17,
+   20
+  ],
+  "static_ids_left_out": [],
+  "tag_mm": 18.5,
+  "tag_mm_measured": true,
+  "camera": "/home/onearm/code/arUco-Tag-Sword-Detection/calibration/webcam_usb2hd.json",
+  "camera_how": "tag squares: 399 views, rms 0.72 px",
+  "ba": {
+   "frames": 235,
+   "detections": 399,
+   "rms_px_before": 4.886519595021841,
+   "median_px": 1.0255281805933292,
+   "rms_px": 3.2392563161895764,
+   "status": 0,
+   "nfev": 200,
+   "tag_median_px": {
+    "10": 1.17,
+    "11": 1.14,
+    "12": 0.94,
+    "14": 1.06,
+    "15": 1.39,
+    "16": 0.76,
+    "17": 0.65,
+    "20": 0.83
+   }
+  }
+ },
+ "swords": [
+  {
+   "name": "shoto",
+   "side": "left",
+   "length_mm": 270.6,
+   "handle_mm": 75.8,
+   "point1": "base cube centre",
+   "point2": "tip cube centre",
+   "min_hilt_depth_mm": 100.0,
+   "base": {
+    "measured_from": "calibration/auto_sword.py on 20261209054946_akjde7/feed.webm: 235 frames, 3.24 px rms, tag 18.5 mm",
+    "face_offset_mm": 19.88,
+    "faces": [],
+    "tag_corners_mm": {
+     "10": [
+      [
+       12.853,
+       18.151,
+       6.614
+      ],
+      [
+       -5.647,
+       18.151,
+       6.613
+      ],
+      [
+       -5.646,
+       17.484,
+       -11.875
+      ],
+      [
+       12.854,
+       17.485,
+       -11.874
+      ]
+     ],
+     "11": [
+      [
+       -22.695,
+       10.47,
+       10.548
+      ],
+      [
+       -22.44,
+       -8.024,
+       10.959
+      ],
+      [
+       -22.626,
+       -8.437,
+       -7.536
+      ],
+      [
+       -22.881,
+       10.056,
+       -7.946
+      ]
+     ],
+     "12": [
+      [
+       -9.4,
+       -19.327,
+       10.057
+      ],
+      [
+       9.09,
+       -18.703,
+       10.053
+      ],
+      [
+       9.092,
+       -18.881,
+       -8.447
+      ],
+      [
+       -9.398,
+       -19.505,
+       -8.442
+      ]
+     ]
+    }
+   },
+   "tip": {
+    "measured_from": "calibration/auto_sword.py on 20261209054946_akjde7/feed.webm: 235 frames, 3.24 px rms, tag 18.5 mm",
+    "face_offset_mm": 14.91,
+    "faces": [],
+    "tag_corners_mm": {
+     "14": [
+      [
+       11.875,
+       6.841,
+       3.887
+      ],
+      [
+       -6.62,
+       6.408,
+       4.003
+      ],
+      [
+       -6.758,
+       7.337,
+       -14.473
+      ],
+      [
+       11.737,
+       7.769,
+       -14.589
+      ]
+     ],
+     "15": [
+      [
+       -14.377,
+       15.402,
+       9.653
+      ],
+      [
+       -14.224,
+       -3.085,
+       10.348
+      ],
+      [
+       -15.268,
+       -3.787,
+       -8.109
+      ],
+      [
+       -15.421,
+       14.699,
+       -8.804
+      ]
+     ],
+     "16": [
+      [
+       -8.179,
+       -18.578,
+       9.504
+      ],
+      [
+       10.189,
+       -17.402,
+       7.639
+      ],
+      [
+       8.275,
+       -16.681,
+       -10.748
+      ],
+      [
+       -10.093,
+       -17.856,
+       -8.882
+      ]
+     ],
+     "17": [
+      [
+       16.646,
+       -5.247,
+       7.011
+      ],
+      [
+       14.881,
+       13.152,
+       7.795
+      ],
+      [
+       12.378,
+       13.692,
+       -10.527
+      ],
+      [
+       14.143,
+       -4.707,
+       -11.311
+      ]
+     ],
+     "20": [
+      [
+       9.681,
+       -7.033,
+       19.205
+      ],
+      [
+       -8.614,
+       -9.254,
+       20.818
+      ],
+      [
+       -10.723,
+       9.078,
+       22.145
+      ],
+      [
+       7.572,
+       11.299,
+       20.531
+      ]
+     ]
+    }
+   },
+   "T_base_tip_mm": [
+    [
+     1,
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     1,
+     0,
+     0
+    ],
+    [
+     0,
+     0,
+     1,
+     270.558
+    ],
+    [
+     0,
+     0,
+     0,
+     1
+    ]
+   ]
+  }
+ ]
+}

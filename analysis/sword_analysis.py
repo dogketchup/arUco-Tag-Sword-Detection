@@ -47,14 +47,24 @@ CUT_COLOR = {c: SLOTS[i] for i, c in enumerate(CUT_TYPES)}
 GUARD_COLOR = {g: SLOTS[i] for i, g in enumerate(GUARD_TYPES)}
 HI, LO = 1.5, 0.6            # m/s: cut on / off thresholds
 GUARD_MAX_SPEED, GUARD_MIN_S = 0.6, 0.4
+# (prompt 257) another model file (e.g. shinai/config/shoto.json from calibration/auto_sword.py); the speed thresholds
+# above are for a full sword (tip cube ~0.85 m from the hilt): a shorter one turns its tip cube slower for the same
+# swing, so they scale with its length (set in main)
+MODEL_PATH = None
+REF_LENGTH = 0.85
+# 'pov': the camera is held at the fencer's chest looking forward (iPhone clips); 'facing': the camera faces the fencer
+# (a webcam on the desk): the fencer's forward is TOWARD the camera and their right is the camera's left, so the cut /
+# guard rules run on positions turned 180 deg about the vertical (the drawn overlay keeps the camera frame)
+VIEW = 'pov'
+CUT_MIN_PATH = 0.15           # m: the tip's path in a cut (scaled with the sword's length like the speeds)
 
 
 def track(video, calib, sword_name, q, kalman=True, contours=True, shaft_lines=False, rigid=False, blur=False,
-          exposure_ms=None, noise='adaptive', roi=False):
-    model = Model()
+          exposure_ms=None, noise='adaptive', roi=False, continuity=True):
+    model = Model(MODEL_PATH) if MODEL_PATH else Model()
     cal = Calibration(calib)
     tr = Tracker(model, cal, world='camera', q=q, use_kalman=kalman, contours=contours, shaft_lines=shaft_lines, rigid=rigid,
-                 blur=blur, exposure_ms=exposure_ms, noise=noise, roi=roi)
+                 blur=blur, exposure_ms=exposure_ms, noise=noise, roi=roi, continuity=continuity)
     rows, points, lines = [], [], []
 
     def cb(msgs):
@@ -66,6 +76,55 @@ def track(video, calib, sword_name, q, kalman=True, contours=True, shaft_lines=F
     return rows, cal, n, points, lines
 
 
+GAP_SOURCES = ('predicted', 'ghost', 'lost')
+
+
+def _slerp(a, b, s):
+    """Unit vectors a -> b, fraction s, along the great circle."""
+    w = math.acos(max(-1.0, min(1.0, float(a @ b))))
+    if w < 1e-6:
+        return a
+    return (math.sin((1 - s) * w) * a + math.sin(s * w) * b) / math.sin(w)
+
+
+def inbetween(rows, max_gap=0.5):
+    """(prompt 265) Fill tracking gaps of at most max_gap seconds between two measured frames: the hilt moves on a
+    straight line and the blade turns on the shortest arc (slerp) from the pose before to the pose after, instead
+    of the filter's prediction (which coasts on the last velocity and overshoots) or nothing. Speeds in and around
+    the gap are re-derived from the filled positions. Source 'slerp'. Returns the number of frames filled."""
+    meas = [k for k, r in enumerate(rows) if r['head']['valid'] and r['head']['source'] not in GAP_SOURCES]
+    filled = 0
+    for i, j in zip(meas, meas[1:]):
+        if j - i < 2:
+            continue
+        ti, tj = rows[i]['head']['t'], rows[j]['head']['t']
+        if tj - ti > max_gap:
+            continue
+        a1, a2 = np.array(rows[i]['p1'], float), np.array(rows[i]['p2'], float)
+        b1, b2 = np.array(rows[j]['p1'], float), np.array(rows[j]['p2'], float)
+        La, Lb = np.linalg.norm(a2 - a1), np.linalg.norm(b2 - b1)
+        if La < 1e-6 or Lb < 1e-6:
+            continue
+        ua, ub = (a2 - a1) / La, (b2 - b1) / Lb
+        for k in range(i + 1, j):
+            r = rows[k] = dict(rows[k], head=dict(rows[k]['head']))
+            sf = (r['head']['t'] - ti) / (tj - ti)
+            h1 = a1 + sf * (b1 - a1)
+            r['p1'] = h1.tolist()
+            r['p2'] = (h1 + _slerp(ua, ub, sf) * (La + sf * (Lb - La))).tolist()
+            r['head']['valid'] = True
+            r['head']['source'] = 'slerp'
+            filled += 1
+        for k in range(max(i, 1), min(j + 1, len(rows) - 1)):       # velocities from the filled path
+            if k == i or k == j:
+                continue
+            dt = rows[k + 1]['head']['t'] - rows[k - 1]['head']['t']
+            if dt > 0:
+                for key, pk in (('v1', 'p1'), ('v2', 'p2')):
+                    rows[k][key] = ((np.array(rows[k + 1][pk]) - np.array(rows[k - 1][pk])) / dt).tolist()
+    return filled
+
+
 def render_slowmo_mujoco(video, out_path, rows, points, A, events, cal, slow=0.25, height=960):
     """Side-by-side slow-motion video: camera footage (sword line + tip trail + label) | MuJoCo from the camera's
     own pose and field of view (should mirror the footage) | MuJoCo orbit view. Played back at `slow` x speed."""
@@ -75,7 +134,7 @@ def render_slowmo_mujoco(video, out_path, rows, points, A, events, cal, slow=0.2
     W, H = cal.size[0]
     view_w = int(round(height * W / H / 2) * 2)
     fovy = float(np.degrees(2 * np.arctan(H / (2 * cal.K[0][1, 1]))))
-    mj = _MjOffscreen(Model(), 2 * view_w, height, fovy_deg=fovy)
+    mj = _MjOffscreen(Model(MODEL_PATH) if MODEL_PATH else Model(), 2 * view_w, height, fovy_deg=fovy)
     label_at = {k: ev for ev in events for k in range(ev['start_frame'], ev['end_frame'] + 1)}
     Ti = np.linalg.inv(T_UPRIGHT_CAM)
     K, D = cal.K[0], cal.D[0]
@@ -150,7 +209,7 @@ def segments(mask, min_len):
 
 def classify_cut(d):
     n = np.linalg.norm(d)
-    if n < 0.15:
+    if n < CUT_MIN_PATH:
         return None                                      # too small to be a cut
     dx, dy, dz = d / n
     if dz < -0.6:
@@ -190,6 +249,9 @@ def analyse(rows, fps):
         w = speed[max(0, k - 2):k + 3]
         w = w[~np.isnan(w)]
         sm[k] = np.median(w) if len(w) else np.nan
+    if VIEW == 'facing':                                 # into the fencer's own frame (see VIEW)
+        F = np.array([-1.0, -1.0, 1.0])
+        p1, p2, v2 = p1 * F, p2 * F, v2 * F
     u, elev, head = blade_angles(p1, p2)
     elev[~valid] = np.nan
     head[~valid] = np.nan
@@ -234,6 +296,8 @@ def analyse(rows, fps):
                        'elevation_deg': round(e, 1), 'heading_deg': round(hd, 1),
                        'base_height_vs_camera_m': round(float(np.median(p1[a:b + 1, 2])), 3)})
     events.sort(key=lambda ev: ev['start_frame'])
+    if VIEW == 'facing':                                 # the drawn overlay / plots stay in the camera frame
+        p1, p2 = p1 * F, p2 * F
     return {'t': t, 'valid': valid, 'p1': p1, 'p2': p2, 'speed': sm, 'elev': elev, 'head': head}, events
 
 
@@ -376,6 +440,9 @@ def main():
     ap.add_argument('videos', nargs='+')
     ap.add_argument('--calib', required=True, help='single-camera calibration json (e.g. calibration/iphone15pro_portrait.json)')
     ap.add_argument('--sword', default='sword_2')
+    ap.add_argument('--view', choices=['pov', 'facing'], default='pov',
+                    help='pov: camera at the chest looking forward (default); facing: the camera faces the fencer (desk webcam)')
+    ap.add_argument('--model', help='model file (default shinai/config/swords.json), e.g. shinai/config/shoto.json')
     ap.add_argument('--q', type=float, default=200.0)
     ap.add_argument('--out', default=os.path.join(ROOT, 'analysis', 'out'))
     ap.add_argument('--no-video', action='store_true')
@@ -388,8 +455,23 @@ def main():
     ap.add_argument('--blur', action='store_true', help='motion blur -> velocity (needs --rigid)')
     ap.add_argument('--roi', action='store_true', help='ROI upscaled re-detection of undecoded cubes')
     ap.add_argument('--exposure-ms', type=float, help='exposure for --blur (default: learnt)')
+    ap.add_argument('--max-inbetween', type=float, default=0.5, metavar='S',
+                    help='fill tracking gaps up to S seconds by interpolating hilt + slerping the blade (0 = off)')
+    ap.add_argument('--no-continuity', action='store_true',
+                    help='toggle off the flip fix: one camera, a fit as good as the best -> keep the pose nearest the last')
     ap.add_argument('--fixed-noise', action='store_true', help='fixed per-mode noise instead of adaptive confidences')
     a = ap.parse_args()
+    global MODEL_PATH, HI, LO, GUARD_MAX_SPEED, VIEW, CUT_MIN_PATH
+    MODEL_PATH, VIEW = a.model, a.view
+    from shinai.model import Model as _M
+    sw = next(x for x in (_M(a.model) if a.model else _M()).swords if x.name == a.sword)
+    k = min(1.0, sw.length / REF_LENGTH)
+    if k < 1.0:
+        HI, LO, GUARD_MAX_SPEED = HI * k, LO * k, GUARD_MAX_SPEED * k
+        # a cut still moves the tip at least 10 cm (prompt 263: at 0.15 x 0.32 = 5 cm, slow 5-8 cm drifts of the
+        # shoto counted as withdraw / thrust cuts)
+        CUT_MIN_PATH = max(0.10, CUT_MIN_PATH * k)
+        print(f'{a.sword}: {sw.length:.3f} m -> speed thresholds x{k:.2f}: cut > {HI:.2f} m/s, guard < {GUARD_MAX_SPEED:.2f} m/s')
     os.makedirs(a.out, exist_ok=True)
     summary = []
     for video in a.videos:
@@ -397,8 +479,9 @@ def main():
         rows, cal, n, points, lines = track(video, a.calib, a.sword, a.q, kalman=not a.no_kalman,
                                             contours=not a.no_contours, shaft_lines=a.shaft_lines, rigid=a.rigid,
                                             blur=a.blur, exposure_ms=a.exposure_ms, noise='fixed' if a.fixed_noise else 'adaptive',
-                                            roi=a.roi)
+                                            roi=a.roi, continuity=not a.no_continuity)
         fps = Source(f'video:{video}')._caps[0].get(cv2.CAP_PROP_FPS) or 30
+        n_slerp = inbetween(rows, a.max_inbetween) if a.max_inbetween > 0 else 0
         A, events = analyse(rows, fps)
         base = os.path.join(a.out, name)
         with open(base + '_events.json', 'w') as fh:
@@ -424,7 +507,7 @@ def main():
         from collections import Counter
         src = Counter(r['head']['source'] for r in rows)
         print(f'{name}: {n} frames, tracked {100 * A["valid"].mean():.0f}%, {len(cuts)} cuts, {len(guards)} guards  '
-              f'(sources: {dict(src.most_common(6))})')
+              f'(sources: {dict(src.most_common(7))}; {n_slerp} gap frames slerped)')
         for e in events:
             if e['kind'] == 'cut':
                 print(f"   {e['start_s']:6.2f}-{e['end_s']:6.2f}s  CUT   {e['type']:20s} peak {e['peak_tip_speed_mps']:4.1f} m/s  "

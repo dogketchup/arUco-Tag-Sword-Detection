@@ -13,7 +13,7 @@
   POST /api/calib   {"action": "start"|"finish"|"cancel", "pairs", "min_tags", "max_time", "k3", "install"}
                     stereo calibration like `make calibrate` (shinai/web/calib.py)
   /play-sandbox, /api/play/...   play sandbox, the game prototype's player controller (shinai/web/play.py; /play
-                    redirects); deliberately not linked
+                    is a landing page for the modes); deliberately not linked
                     from the landing page
 """
 import json

@@ -1,6 +1,7 @@
 """Player-controller server side (shinai/web/play.py): tags, tag photos, sessions; /play not linked from /."""
 import base64
 import gzip
+import io
 import json
 import os
 
@@ -145,4 +146,73 @@ def test_exchange_upload_and_dataset(tmp_path, monkeypatch):
     assert abs(b[0]['sword_1_p1_x'] - 0.1) < 1e-9 and abs(b[0]['sword_1_p1_y'] - 0.3) < 1e-9      # B's hilt in B's frame
     assert 'reward' not in a[-1]                                         # flags only, no reward values
     assert (a[-1]['loss'], a[-1]['win'], b[-1]['win'], a[-1]['ev_hit_taken'], b[-1]['ev_hit_given']) == (1, 0, 1, 1, 1)
-    assert pe.rl_record(x, 'B')['events'] == [{'t': 1.0, 'flag': 'hit_given', 'part': 'head'}]
+    assert pe.rl_record(x, 'B')['events'] == [{'t': 1.0, 'flag': 'hit_given', 'part': 'head', 'kind': 'strike', 'name': '',
+                                                'rating': '', 'peak_mps': None}]           # unlabelled (older) hit
+
+
+def test_phone_registry_and_websocket_frames(tmp_path, monkeypatch):
+    """/play-phone: a tag id per phone, kept across registrations; RFC 6455 frames both ways."""
+    from shinai.web import phone
+    monkeypatch.setattr(phone, 'PHONES_DIR', str(tmp_path))
+    monkeypatch.setattr(phone, 'REGISTRY', str(tmp_path / 'phones.json'))
+    monkeypatch.setattr(phone, '_phones', {})
+    a = phone.register({'name': 'pixel', 'size_mm': 48})
+    b = phone.register({})
+    assert a['tag_id'] in phone.TAG_IDS and b['tag_id'] in phone.TAG_IDS and a['tag_id'] != b['tag_id']
+    again = phone.register({'phone_id': a['phone_id'], 'size_mm': 1000})       # out-of-range size: ignored
+    assert again['tag_id'] == a['tag_id'] and again['size_mm'] == 48 and again['name'] == 'pixel'
+    assert json.load(open(tmp_path / 'phones.json'))[a['phone_id']]['tag_id'] == a['tag_id']
+    assert phone.active() == []                                                  # nobody streaming yet
+
+    class H:                                                                     # a socket's two directions
+        def __init__(self, data):
+            self.rfile, self.wfile = io.BytesIO(data), io.BytesIO()
+    payload = json.dumps({'s': [{'t': 1, 'w': [0, 0, 1]}]}).encode()
+    mask = b'\x01\x02\x03\x04'
+    frame = bytes([0x81, 0x80 | len(payload)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+    ws = phone.WS(H(frame + bytes([0x88, 0x80]) + mask))                         # a masked text frame, then close
+    assert json.loads(ws.recv())['s'][0]['w'] == [0, 0, 1]
+    assert ws.recv() is None
+    out = phone.WS(H(b''))
+    out.send('x' * 300)                                                          # 16-bit length form
+    raw = out.h.wfile.getvalue()
+    assert raw[0] == 0x81 and raw[1] == 126 and int.from_bytes(raw[2:4], 'big') == 300
+
+
+def test_hit_table_and_exchange_hit_labels(tmp_path):
+    """analysis/play_hits.py collects sandbox + exchange hits with their labels; synthetic exchanges stay out."""
+    import subprocess, sys, csv
+    ses = tmp_path / 'sessions' / 's1'; ses.mkdir(parents=True)
+    hit = {'type': 'hit', 't': 1.0, 'target': 'post', 'part': 'post', 'kind': 'thrust', 'name': 'thrust', 'rating': 'sufficient',
+           'peak_mps': 0.9, 'speed_mps': 0.3, 'push_m': 0.05, 'at': [0, 1.5, -1.4]}
+    json.dump({'meta': {'session_id': 's1', 'controller': {'filter': 'kalman'}}, 'frames': [{'t': 1.0, 'events': [hit]}]}, open(ses / 'session.json', 'w'))
+    ex = tmp_path / 'exchanges'; ex.mkdir()
+    xh = {'type': 'hit', 't': 0.8, 'by': 'B', 'on': 'A', 'part': 'head', 'kind': 'strike', 'name': 'vertical cut', 'rating': 'strong',
+          'peak_mps': 6.0, 'final': True, 'at': [0, 1.6, 0]}
+    for name, synth in (('real', False), ('synth', True)):
+        json.dump({'format': 'shinai-exchange-v1', 'meta': {'exchange_id': name, 'synthetic': synth}, 'events': [xh]}, open(ex / f'{name}.json', 'w'))
+    out = tmp_path / 'hits.csv'
+    subprocess.run([sys.executable, os.path.join(ROOT, 'analysis', 'play_hits.py'), '--sessions', str(tmp_path / 'sessions'),
+                    '--exchanges', str(ex), '--out', str(out)], check=True, capture_output=True)
+    rows = list(csv.DictReader(open(out)))
+    assert [(r['source'], r['kind'], r['name'], r['rating']) for r in rows] == [('sandbox', 'thrust', 'thrust', 'sufficient'),
+                                                                               ('exchange', 'strike', 'vertical cut', 'strong')]
+
+
+def test_sword_profiles_guard():
+    """Prompt 258: /api/play/profiles serves every measured sword as a fixed tag layout whose plate frame makes the
+    sword held in the middle guard facing the camera read as the game's middle guard (Q_NEUTRAL)."""
+    import numpy as np
+    from shinai.web import play
+    profs = {p['name']: p for p in play.sword_profiles()}
+    assert 'sword_1' in profs and 'sword_2' in profs
+    for p in profs.values():
+        assert str(p['ref']) in p['rel'] and p['rel'][str(p['ref'])]['t'] == [0.0, 0.0, 0.0]
+        assert set(int(i) for i in p['rel']) == set(p['ids'])
+        for r in p['rel'].values():
+            assert abs(np.linalg.norm(r['q']) - 1) < 1e-4 and 0.005 < r['size_m'] < 0.1
+    # the guard: plate upright facing the camera -> the blade points up and toward the camera, = Q_NEUTRAL's blade
+    blade_cam = play.R_Q_UPRIGHT @ play.R_S_P.T @ np.array([0, 0, 1.0])
+    assert np.allclose(play.R_Q_M @ blade_cam, play.R_Q_NEUTRAL @ np.array([0, 1.0, 0]), atol=1e-9)
+    assert blade_cam[1] < 0 and blade_cam[2] < 0           # camera y down, z away: up and toward the camera
+    np.testing.assert_allclose(play.R_S_P @ play.R_S_P.T, np.eye(3), atol=1e-12)

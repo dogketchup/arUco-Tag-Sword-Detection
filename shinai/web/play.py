@@ -1,11 +1,18 @@
 """Play sandbox (game prototype, player controller): routes for /play-sandbox. Not linked from the landing page.
 
+  GET  /play                      the play landing page (static/play_home.html): links to the three modes below
   GET  /play-sandbox              the play-sandbox page (static/play.html): webcam -> ArUco tags -> avatar
-                                  (/play redirects here)
+  GET  /play-phone                the phone page: its own tag + IMU stream (shinai/web/phone.py)
   GET  /play-sandbox/opencv.js    a local copy of OpenCV.js if `make play-vendor` fetched one (else 404: the page
                                   falls back to the CDN)
+  GET  /play-calibrate            guided calibration (static/play_calib.js): distance scale, noise, Kalman tuning; recorded + uploaded
   GET  /play-record-data          the same page in exchange-recording mode (static/play_record.js): one player records
                                   both fencers tempo by tempo; exchanges -> POST /api/play/exchanges
+  GET  /play-record-mobile        the same recording on a phone, no camera / tag: the phone's orientation sensor turns
+                                  the sword, finger drags move the hands (static/play.js MOBILE)
+  GET  /play-sandbox-mobile       the sandbox the same way (the post / the still mirror opponent, hits + popups)
+  GET  /play-tutorial             a phone tutorial: turning / moving the sword, the post, the blade, the head, sensitivity,
+                                  then a demo and a guided two-tempo exchange (static/play_tutorial.js; nothing saved)
   GET  /play-back-gallery         the same page as a playback gallery: demos, the server's exchanges and the ones saved in
                                   this browser, loaded into the keyframe animation (no camera needed)
   GET  /api/play/exchanges/<id>   one uploaded exchange (shinai-exchange-v1)
@@ -44,6 +51,8 @@ import time
 
 import cv2
 import numpy as np
+
+from . import phone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SESSIONS = os.path.join(ROOT, 'data', 'game', 'sessions')
@@ -310,6 +319,85 @@ def video_done(sid, body, token_header=''):
 VIDEO_RE = re.compile(r'^/api/play/sessions/([A-Za-z0-9_-]{6,64})/video(/done)?$')
 
 
+# ---- SWORD PROFILES for the browser (prompt 258): every sword of every model file (shinai/config/*.json: swords.json,
+# and the ones calibration/auto_sword.py writes, e.g. shoto.json) as a FIXED 3-D tag layout the page loads instead of
+# learning a flat plate. The plate frame P is chosen so that the page's mapping (controllerPose: the sword = Q_M (plate
+# x Q_UPRIGHT^-1) Q_M^-1 Q_NEUTRAL, Q_M = 180 deg about the camera's z) shows the PHYSICAL sword's orientation: the
+# sword held in the middle guard facing the camera reads as the game's middle guard, its turns as the same turns.
+# P's origin = the reference tag's centre (a base-cube tag: the hands; stereo mode triangulates that tag's centre).
+def _rx(deg):
+    a = np.radians(deg)
+    return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+
+
+R_Q_UPRIGHT = np.diag([1.0, -1.0, -1.0])                 # play.js Q_UPRIGHT (180 deg about x): a tag upright facing the camera
+R_Q_M = np.diag([-1.0, -1.0, 1.0])                       # play.js Q_M: camera -> avatar
+R_Q_NEUTRAL = _rx(-np.degrees(np.arccos(0.6 / np.hypot(0.6, 1.0))))   # play.js Q_NEUTRAL: avatar up -> (0, 0.6, -1)
+R_S_G = np.array([[1.0, 0, 0], [0, 0, -1.0], [0, 1.0, 0]])  # the game sword (y = blade) in the sword frame (z = blade)
+R_S_P = R_S_G @ R_Q_NEUTRAL.T @ R_Q_M @ R_Q_UPRIGHT       # the plate frame in the sword frame
+
+
+def _tag_frame(c):
+    """A tag's pose from its 4 corners (TL, TR, BR, BL; the page's cornerLocal): R (columns x, y, z), centre."""
+    c = np.asarray(c, float)
+    x = (c[1] - c[0]) + (c[2] - c[3])
+    y = (c[0] - c[3]) + (c[1] - c[2])
+    x /= np.linalg.norm(x)
+    y -= x * (x @ y)
+    y /= np.linalg.norm(y)
+    return np.stack([x, y, np.cross(x, y)], 1), c.mean(0)
+
+
+def _quat(R):                                             # rotation matrix -> [x, y, z, w]
+    w = np.sqrt(max(0.0, 1 + np.trace(R))) / 2
+    if w > 1e-6:
+        return [(R[2, 1] - R[1, 2]) / (4 * w), (R[0, 2] - R[2, 0]) / (4 * w), (R[1, 0] - R[0, 1]) / (4 * w), w]
+    i = int(np.argmax(np.diag(R)))
+    j, k = (i + 1) % 3, (i + 2) % 3
+    r = np.sqrt(max(0.0, 1 + R[i, i] - R[j, j] - R[k, k]))
+    q = [0.0, 0.0, 0.0, (R[k, j] - R[j, k]) / (2 * r)]
+    q[i], q[j], q[k] = r / 2, (R[j, i] + R[i, j]) / (2 * r), (R[k, i] + R[i, k]) / (2 * r)
+    return q
+
+
+def sword_profiles():
+    from ..model import Model
+    out, seen = [], set()
+    files = sorted(glob.glob(os.path.join(ROOT, 'shinai', 'config', '*.json')))
+    for f in files:
+        try:
+            with open(f) as fh:
+                raw = json.load(fh)
+            if 'swords' not in raw:
+                continue
+            m = Model(f)
+        except Exception as e:                           # a model whose plate files are missing: skip it
+            print(f'[play] sword profile {os.path.basename(f)}: {e}')
+            continue
+        for s in m.swords:
+            if s.name in seen:
+                continue
+            seen.add(s.name)
+            corners = {i: c for i, c in s.base.corners.items()}
+            Tt = s.T_base_tip
+            corners.update({i: (Tt[:3, :3] @ c.T).T + Tt[:3, 3] for i, c in s.tip.corners.items()})
+            ref = min(s.base.ids)
+            _, origin = _tag_frame(corners[ref])
+            rel = {}
+            for i, c in sorted(corners.items()):
+                R, ctr = _tag_frame(c)
+                rel[str(i)] = {'q': [round(v, 6) for v in _quat(R_S_P.T @ R)],
+                               't': [round(float(v), 5) for v in R_S_P.T @ (ctr - origin)],
+                               'size_m': round(float(np.linalg.norm(c[1] - c[0])), 5)}
+            sizes = [float(np.linalg.norm(c[1] - c[0])) for c in corners.values()]
+            ad = raw.get('auto_detect') or {}
+            out.append({'name': s.name, 'file': os.path.relpath(f, ROOT), 'dictionary': m.dictionary,
+                        'tag_mm': round(1000 * float(np.median(sizes)), 2), 'length_m': round(s.length, 4),
+                        'ids': sorted(int(i) for i in corners), 'base_ids': sorted(s.base.ids), 'tip_ids': sorted(s.tip.ids),
+                        'ref': ref, 'rel': rel, 'auto_detected': bool(ad), 'tag_mm_measured': ad.get('tag_mm_measured', True)})
+    return out
+
+
 def handle_get(h, path, query):
     """h: the request handler (with _send / _static / _file). Returns True if the path was ours."""
     try:
@@ -320,13 +408,13 @@ def handle_get(h, path, query):
 
 
 def _handle_get(h, path, query):
-    if path in ('/play', '/play/'):                     # the old name
-        h.send_response(302)
-        h.send_header('Location', '/play-sandbox')
-        h.send_header('Content-Length', '0')
-        h.end_headers()
+    if phone.handle_get(h, path):                       # /play-phone, /api/play/phones (+ the IMU WebSockets)
         return True
-    if path in ('/play-record-data', '/play-record-data/', '/play-back-gallery', '/play-back-gallery/'):
+    if path in ('/play', '/play/'):                     # the play landing page: links to the modes
+        h._static('play_home.html')
+        return True
+    if path in ('/play-record-data', '/play-record-data/', '/play-record-mobile', '/play-record-mobile/',
+                '/play-back-gallery', '/play-back-gallery/'):
         h._static('play.html')
         return True
     if path == '/api/play/exchanges-synth':
@@ -344,7 +432,8 @@ def _handle_get(h, path, query):
     if path == '/api/play/exchanges':
         h._send(200, {'exchanges': list_exchanges()})
         return True
-    if path in ('/play-sandbox', '/play-sandbox/'):
+    if path in ('/play-sandbox', '/play-sandbox/', '/play-sandbox-mobile', '/play-sandbox-mobile/', '/play-tutorial', '/play-tutorial/',
+                '/play-calibrate', '/play-calibrate/'):
         h._static('play.html')
         return True
     if path in ('/play-sandbox/opencv.js', '/play/opencv.js'):
@@ -361,6 +450,9 @@ def _handle_get(h, path, query):
             h._send(400, {'error': str(e)})
             return True
         h._send(200, png, 'image/png')
+        return True
+    if path == '/api/play/profiles':                     # sword profiles: fixed tag layouts (see sword_profiles)
+        h._send(200, {'profiles': sword_profiles()})
         return True
     if path == '/api/play/calibration':
         try:
@@ -411,6 +503,8 @@ def handle_post(h, path, raw):
 
 
 def _handle_post(h, path, raw):
+    if phone.handle_post(h, path, raw):
+        return True
     if path == '/api/play/exchanges':
         try:
             row = save_exchange(raw, h.headers.get('Content-Encoding', ''), h.headers.get('X-Play-Token', ''))

@@ -29,7 +29,7 @@ const S = {
 window.__play = S;              // for tests / the console
 
 // ------------------------------------------------------------------------------------------------ settings
-const SETTINGS = ['modeSel', 'resSel', 'fov', 'procW', 'dictSel', 'tagId', 'tagMm', 'gain', 'smooth', 'player', 'calDist', 'feedSel', 'avOpacity', 'armSel', 'meyerSize'];
+const SETTINGS = ['modeSel', 'resSel', 'fov', 'procW', 'dictSel', 'tagId', 'tagMm', 'gain', 'rotGain', 'filterSel', 'plateModel', 'smooth', 'ease', 'oppDist', 'postDist', 'neutralMode', 'player', 'feedSel', 'avOpacity', 'armSel', 'meyerSize', 'mobScale', 'mobArm', 'mobRelease', 'mobRotGain'];
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem('play.settings') || '{}');
@@ -78,6 +78,7 @@ function makeDetector() {
   const dict = cv.getPredefinedDictionary(cv[S.dictName]);
   const params = new cv.aruco_DetectorParameters();
   if (cv.CORNER_REFINE_SUBPIX !== undefined) params.cornerRefinementMethod = cv.CORNER_REFINE_SUBPIX;
+  params.perspectiveRemoveIgnoredMarginPerCell = CELL_MARGIN;
   const refine = new cv.aruco_RefineParameters(10, 3, true);
   S.detector = new cv.aruco_ArucoDetector(dict, params, refine);
   const txt = String($('tagId').value || '0').trim();
@@ -106,12 +107,17 @@ function idsText(ids) {           // [100,101,102,105] -> '100-102,105'
   return out.join(',');
 }
 // Auto-detect: every dictionary on the current frame; the one with the most tags wins; its tags in view become the
-// tracked plate with the layout taken from THIS frame (then refined as the plate moves); this pose = neutral.
+// tracked plate with the layout taken from THIS frame (then refined as the plate moves); this position = neutral.
+// read each cell's bit from its middle 40 % (default 13 %): an over-exposed phone screen / a bright print glows into the
+// black cells' edges. Session 20261206111856 (phone tag, auto exposure): 24 % -> 89 % of frames detected; panels
+// unchanged (analysis in PROMPT_LOG, prompt 197)
+const CELL_MARGIN = 0.3;
 const dictCache = {};
 function detectorFor(name) {
   if (!dictCache[name]) {
     const cv = S.cv, params = new cv.aruco_DetectorParameters();
     if (cv.CORNER_REFINE_SUBPIX !== undefined) params.cornerRefinementMethod = cv.CORNER_REFINE_SUBPIX;
+    params.perspectiveRemoveIgnoredMarginPerCell = CELL_MARGIN;
     dictCache[name] = new cv.aruco_ArucoDetector(cv.getPredefinedDictionary(cv[name]), params, new cv.aruco_RefineParameters(10, 3, true));
   }
   return dictCache[name];
@@ -124,7 +130,7 @@ function autoDetect() {
   wctx.drawImage(v, 0, 0, S.eyeW, S.vh, 0, 0, pw, ph);
   const src = cv.matFromImageData(wctx.getImageData(0, 0, pw, ph)), gray = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-  let best = null;
+  let best = null; const allFound = {};
   try {
     for (const name of DICTS) {
       const corners = new cv.MatVector(), ids = new cv.Mat(), rej = new cv.MatVector();
@@ -138,31 +144,59 @@ function autoDetect() {
         }
         // families nest (4X4_50 inside 4X4_1000): the first, smallest dictionary with the most tags wins
         if (found.length && (!best || found.length > best.found.length)) best = { name, found };
+        if (found.length) allFound[name] = found;
       } finally { [corners, ids, rej].forEach((m) => m.delete()); }
     }
   } finally { src.delete(); gray.delete(); }
   if (!best) { msg('tagMsg', 'auto-detect: no tag of any dictionary in view', 'err'); return; }
+  // a phone showing its /play-phone tag wins over a panel: that tag alone, the phone's size, its IMU fused
+  const phoneHit = (S.phones || []).find((p) => (allFound[p.dict] || []).some((f) => f.id === p.tag_id));
+  if (phoneHit) {
+    best = { name: phoneHit.dict, found: allFound[phoneHit.dict].filter((f) => f.id === phoneHit.tag_id) };
+    $('tagMm').value = phoneHit.size_mm;
+    connectPhone(phoneHit);
+  } else disconnectPhone();
+  // (prompt 258) the tags in view belong to a measured sword: load its profile (fixed 3-D layout) instead of seeding a
+  // plate from this frame (a flat plate at the default size: the shoto's two cubes came out 0.75 m apart)
+  const gotIds = [...new Set(best.found.map((f) => f.id))];
+  const prof = !phoneHit && S.profiles.find((p) => p.dictionary === best.name && gotIds.filter((i) => p.ids.includes(i)).length >= Math.max(1, Math.ceil(gotIds.length / 2)));
+  if (prof) {
+    applyProfile(prof.name);
+    S.pendingNeutral = true;
+    S.autoInfo = { at: new Date().toISOString(), dict: best.name, ids: idsText(prof.ids), seen: idsText(gotIds), profile: prof.name };
+    msg('tagMsg', `auto-detect: the ${prof.name} (tags ${idsText(gotIds)} in view): its measured layout is loaded; ${neutralNote()}`, 'ok');
+    return;
+  }
   // a tag hidden at this moment (a finger, the frame edge) is still part of the plate: fill gaps of up to 2 ids
-  const got = [...new Set(best.found.map((f) => f.id))].sort((a, b) => a - b), want = fillGaps(got);
+  const got = [...new Set(best.found.map((f) => f.id))].sort((a, b) => a - b), want = phoneHit ? got : fillGaps(got);
   $('dictSel').value = best.name; $('tagId').value = idsText(want); saveSettings();
   makeDetector();                                    // new ids / dictionary: the layout starts empty
   const { K, D } = intrinsics(0);
   const ms = best.found.map((f) => ({ ...f, side: sideOf(f.pts), ...(ippe(f.pts, K, D) || {}) })).filter((m) => m.R);
-  seedLayout(ms);
+  seedLayout(ms, K, D);
   S.pendingNeutral = true;
   S.autoInfo = { at: new Date().toISOString(), dict: best.name, ids: idsText(want), seen: idsText(got), seeded: ms.length };
+  if (phoneHit) { msg('tagMsg', `auto-detect: PHONE ${phoneHit.name ? '"' + phoneHit.name + '" ' : ''}tag ${phoneHit.tag_id} (${phoneHit.size_mm} mm), its gyro is fused; ${neutralNote()}`, 'ok'); return; }
   msg('tagMsg', `auto-detect: ${best.name.replace('DICT_', '')} ${S.autoInfo.ids} (${ms.length} in view${want.length > got.length ? ', gaps filled' : ''}${ms.length > 1 ? ', one plate' : ''}); ` +
-      'layout from this frame, refined as you move; this pose = neutral', 'ok');
+      'layout from this frame, refined as you move; ' + neutralNote(), 'ok');
 }
 function fillGaps(ids) {                           // [100,102,103] -> [100,101,102,103]: gaps of up to 2 ids
   const got = [...new Set(ids)].sort((a, b) => a - b), want = [];
   got.forEach((id, i) => { want.push(id); if (i + 1 < got.length && got[i + 1] - id <= 3) for (let j = id + 1; j < got[i + 1]; j++) want.push(j); });
   return want;
 }
-function seedLayout(ms) {                           // layout straight from one frame (usable at once, refined later)
+function seedLayout(ms, K, D) {                     // layout straight from one frame (usable at once, refined later)
   if (!ms.length) return;
   const L = S.layout, r = ms.reduce((x, y) => (x.side > y.side ? x : y));
   L.ref = r.id; L.rel = { [r.id]: { q: new THREE.Quaternion(), t: [0, 0, 0], n: LOCK, locked: true, samples: [] } };
+  if (flatPlate() && K) {                            // flat: the other tags placed through the reference tag's homography
+    for (const m of ms) {
+      if (m.id === r.id) continue;
+      const smp = flatSample(m, [r], K, D);
+      if (smp) L.rel[m.id] = { q: smp.q, t: smp.t, n: LEARNED, seeded: true, samples: [smp] };
+    }
+    return;
+  }
   const qInv = matToQuat(r.R).invert();
   for (const m of ms) {
     if (m.id === r.id) continue;
@@ -170,7 +204,7 @@ function seedLayout(ms) {                           // layout straight from one 
     L.rel[m.id] = { q, t, n: LEARNED, seeded: true, samples: [{ q: q.clone(), t: t.slice() }] };
   }
 }
-function resetLayout() { for (const k in lastPlate) delete lastPlate[k]; S.layout = { ref: null, rel: {} }; S.neutral = null; S.filt = { p: null, q: null, tPrev: 0, dp: null }; }
+function resetLayout() { for (const k in lastPlate) delete lastPlate[k]; S.layout = { ref: null, rel: {} }; S.profile = null; S.tagSize = {}; if ($('swordProfile')) $('swordProfile').value = ''; S.neutral = null; S.filt = { p: null, q: null, tPrev: 0, dp: null }; }
 
 // ------------------------------------------------------------------------------------------------ math
 const M3 = {
@@ -215,9 +249,12 @@ function intrinsics(eye) {
   const pw = S.procW, ph = Math.round(S.vh * S.scale);
   if (S.mode === 'sbs' && S.calib) {
     const c = S.calib, [cw, ch] = c.size;
-    const sx = pw / cw, sy = ph / ch;
+    // (prompt 271) a mode with another aspect than the calibration is a CENTRED CROP of the sensor, not a squash:
+    // 3D USB Camera 2560x720 (1280x720 per eye) vs the 1600x1200 calibration, session 20261209212553_7qb9ba:
+    // multi-tag solves fit at 1.11 px rms as a crop vs 3.74 px squashed (the squash put the pose 13 cm off)
+    const s = Math.max(pw / cw, ph / ch), ox = (cw * s - pw) / 2, oy = (ch * s - ph) / 2;
     const K0 = (eye === 0 ? c.K1 : c.K2).flat();
-    return { K: [K0[0] * sx, 0, K0[2] * sx, 0, K0[4] * sy, K0[5] * sy, 0, 0, 1], D: (eye === 0 ? c.D1 : c.D2).flat() };
+    return { K: [K0[0] * s, 0, K0[2] * s - ox, 0, K0[4] * s, K0[5] * s - oy, 0, 0, 1], D: (eye === 0 ? c.D1 : c.D2).flat() };
   }
   const fov = parseFloat($('fov').value) * Math.PI / 180;
   const f = (pw / 2) / Math.tan(fov / 2);
@@ -228,8 +265,48 @@ function intrinsics(eye) {
 const work = document.createElement('canvas');
 const wctx = work.getContext('2d', { willReadFrequently: true });
 
-function ippe(pts, K, D) {            // one square tag -> {R (row-major), t} or null
-  const cv = S.cv, h = S.tagM / 2;
+// ---- SWORD PROFILES (prompt 258): a measured sword (shinai/config/*.json, served by /api/play/profiles: e.g. the
+// shoto from calibration/auto_sword.py, sword_1 / sword_2) gives a FIXED 3-D layout of all its tags (each with its
+// own size), in a plate frame chosen so that the sword held in the middle guard facing the camera is the game's middle
+// guard (neutral orientation 'upright'). Nothing is learned; Auto-detect loads it when the tags in view belong to it.
+S.profiles = []; S.profile = null; S.tagSize = {};
+const tagSizeOf = (id) => (id !== undefined && id !== null && S.tagSize[id]) || S.tagM;
+async function loadProfiles() {
+  try { const r = await fetch('/api/play/profiles'); S.profiles = (await r.json()).profiles || []; } catch (e) { S.profiles = []; }
+  const sel = $('swordProfile'); if (!sel) return;
+  for (const p of S.profiles) {
+    const o = document.createElement('option'); o.value = p.name;
+    o.textContent = `${p.name}: ${p.dictionary.replace('DICT_', '')} ${idsText(p.ids)}, ${p.tag_mm} mm tags, ${(p.length_m * 100).toFixed(0)} cm`;
+    sel.appendChild(o);
+  }
+  let saved = ''; try { saved = localStorage.getItem('play.profile') || ''; } catch (e) { /* no storage */ }
+  if (saved && S.profiles.some((p) => p.name === saved)) { sel.value = saved; if (S.cv && S.running) applyProfile(saved); else S.pendingProfile = saved; }
+}
+function applyProfile(name) {
+  const p = S.profiles.find((x) => x.name === name);
+  try { localStorage.setItem('play.profile', p ? name : ''); } catch (e) { /* no storage */ }
+  if (!p) { S.profile = null; S.tagSize = {}; if ($('profileNote')) $('profileNote').textContent = ''; return false; }
+  $('dictSel').value = p.dictionary; $('tagId').value = idsText(p.ids); $('tagMm').value = p.tag_mm;
+  $('plateModel').value = '3d'; $('neutralMode').value = 'upright';
+  // the true pose: turns 1:1 (the rotation gain helps a single flat tag that faces away in a wind-up; a measured sword
+  // has tags on every face). The slider stays free to raise again
+  $('rotGain').value = 1; $('rotGain').dispatchEvent(new Event('input'));
+  saveSettings();
+  if (!S.cv) { S.pendingProfile = name; return true; }
+  makeDetector(); resetLayout();
+  S.layout = { ref: p.ref, rel: {} };
+  for (const [id, r] of Object.entries(p.rel)) {
+    S.layout.rel[id] = { q: new THREE.Quaternion(...r.q), t: r.t.slice(), n: LOCK, locked: true, samples: [], profile: true };
+    S.tagSize[id] = r.size_m;
+  }
+  S.profile = p.name; S.pendingProfile = null;
+  $('swordProfile').value = name;
+  $('profileNote').textContent = `${p.name}: ${p.ids.length} tags on a fixed 3-D layout (${p.file}); hold it in the middle guard ` +
+    'facing the camera and press N for the hand position; rotation gain set to 1x (true turns)' + (p.tag_mm_measured === false ? '. Tag size not measured: set it in the profile' : '');
+  return true;
+}
+function ippe(pts, K, D, size) {      // one square tag -> {R (row-major), t} or null
+  const cv = S.cv, h = (size || S.tagM) / 2;
   const obj = cv.matFromArray(4, 3, cv.CV_64F, [-h, h, 0, h, h, 0, h, -h, 0, -h, -h, 0]);
   const imgp = cv.matFromArray(4, 2, cv.CV_64F, pts.flat());
   const Km = cv.matFromArray(3, 3, cv.CV_64F, K), Dm = cv.matFromArray(1, 5, cv.CV_64F, D.slice(0, 5).concat([0, 0, 0, 0, 0]).slice(0, 5));
@@ -243,7 +320,7 @@ function ippe(pts, K, D) {            // one square tag -> {R (row-major), t} or
   return out;
 }
 const sideOf = (pts) => pts.reduce((s, p, k) => s + Math.hypot(p[0] - pts[(k + 1) % 4][0], p[1] - pts[(k + 1) % 4][1]), 0) / 4;
-const cornerLocal = () => { const h = S.tagM / 2; return [[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]]; };
+const cornerLocal = (id) => { const h = tagSizeOf(id) / 2; return [[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]]; };
 
 // ---- a plate of several tags: the layout (each tag's pose in the reference tag's frame) is learned from frames that
 // show several tags at once, then all visible tags are solved together (more corners: steadier, no single-tag flips).
@@ -265,7 +342,51 @@ function robustRel(samples) {           // medoid by angle, then the mean of the
   const t = [0, 1, 2].map((k) => { const v = inl.map((s) => s.t[k]).sort((x, y) => x - y); return v[Math.floor(v.length / 2)]; });
   return { q, t, inliers: inl.length };
 }
-function learnLayout(ms) {
+// Flat plate (default): every tag lies in the reference tag's plane, so a tag's place is only an in-plane offset and a
+// turn about the plate normal. It is measured through the homography image -> plate plane fitted to the corners of
+// the tags already known: no single-tag 3D pose (whose tilt is noisy by 10-20 deg on a webcam) goes into the layout.
+// Session 20261206105041: the 3D-learned layout had the bottom row tilted 23-26 deg on a flat card; flat layouts cut
+// the angle jitter p90 from 9.8 to 4.2-4.7 deg and the jumps when a tag enters / leaves the solve 3x
+// (analysis/play_jitter.py).
+const flatPlate = () => !$('plateModel') || $('plateModel').value !== '3d';
+function homography(src, dst) {          // DLT, >= 4 point pairs [x, y] -> 3x3 row-major (h33 = 1), least squares
+  const n = src.length, A = [], b = [];
+  for (let i = 0; i < n; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  const M = Array.from({ length: 8 }, (_, i) => Array.from({ length: 9 }, (_, j) =>
+    j < 8 ? A.reduce((s_, row) => s_ + row[i] * row[j], 0) : A.reduce((s_, row, k) => s_ + row[i] * b[k], 0)));
+  for (let c = 0; c < 8; c++) {                       // Gauss-Jordan with partial pivoting on the normal equations
+    let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-14) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < 8; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let j = c; j < 9; j++) M[r][j] -= f * M[c][j]; }
+  }
+  return [...Array.from({ length: 8 }, (_, i) => M[i][8] / M[i][i]), 1];
+}
+const applyH = (H, [x, y]) => { const w = H[6] * x + H[7] * y + H[8]; return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w]; };
+function flatSample(m, known, K, D) {     // tag m's in-plane pose from the known tags' homography, or null
+  const L = S.layout, src = [], dst = [];
+  for (const k of known) {
+    const r = L.rel[k.id]; if (!r) continue;
+    cornerLocal(k.id).forEach((c, i) => {
+      const pp = new THREE.Vector3(...c).applyQuaternion(r.q).add(new THREE.Vector3(...r.t));
+      src.push(undistortPt(k.pts[i][0], k.pts[i][1], K, D)); dst.push([pp.x, pp.y]);
+    });
+  }
+  if (src.length < 4) return null;
+  const H = homography(src, dst); if (!H) return null;
+  const c = m.pts.map(([u, v]) => applyH(H, undistortPt(u, v, K, D)));
+  const cx = (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4, cy = (c[0][1] + c[1][1] + c[2][1] + c[3][1]) / 4;
+  // the tag's +x: its top edge (corner 0 -> 1) and bottom edge (3 -> 2) averaged
+  const yaw = Math.atan2(c[1][1] - c[0][1] + c[2][1] - c[3][1], c[1][0] - c[0][0] + c[2][0] - c[3][0]);
+  const side = (Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) + Math.hypot(c[2][0] - c[3][0], c[2][1] - c[3][1])) / 2;
+  if (!(Math.abs(side / tagSizeOf(m.id) - 1) < 0.25)) return null;   // a bad fit (or a tag not in this plane): skip
+  return { q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw), t: [cx, cy, 0] };
+}
+function learnLayout(ms, K, D) {
   const L = S.layout;
   if (!ms.length) return;
   if (L.ref === null) {                 // the largest tag in the first frame becomes the plate's origin
@@ -274,6 +395,21 @@ function learnLayout(ms) {
   }
   const known = ms.filter((m) => L.rel[m.id] && L.rel[m.id].n >= LEARNED);
   if (!known.length) return;
+  if (flatPlate() && K) {
+    const anchor = known.filter((m) => L.rel[m.id].locked).length ? known.filter((m) => L.rel[m.id].locked) : known;
+    for (const m of ms) {
+      const e = L.rel[m.id] || (L.rel[m.id] = { samples: [], n: 0 });
+      if (e.locked) continue;
+      const smp = flatSample(m, anchor.filter((k) => k.id !== m.id), K, D);
+      if (!smp) continue;
+      e.samples.push(smp);
+      if (e.samples.length > 40) e.samples.shift();
+      const r = robustRel(e.samples);
+      e.q = r.q; e.t = r.t; e.n = Math.max(r.inliers, e.seeded ? LEARNED : 0);
+      if (e.n >= LOCK) e.locked = true;
+    }
+    return;
+  }
   const Tp = plateFrom(known.reduce((x, y) => (x.side > y.side ? x : y)));
   const qpInv = Tp.q.clone().invert();
   for (const m of ms) {
@@ -298,16 +434,19 @@ function reprojRms(objFlat, imgFlat, R, t, K, D) {   // RMS pixel error of a pos
   }
   return Math.sqrt(se / n);
 }
+const rvecOf = (q) => { const w = Math.min(1, Math.abs(q.w)), s = q.w < 0 ? -1 : 1, a = 2 * Math.acos(w), k = Math.sin(a / 2) > 1e-9 ? a / Math.sin(a / 2) : 2;
+  return [s * q.x * k, s * q.y * k, s * q.z * k]; };   // quaternion -> Rodrigues vector (a warm start for solvePnP)
 const lastPlate = {};                                // per eye: the previous plate pose (rvec, tvec) for a warm start
 function solvePlate(ms, K, D, eye) {   // all tags with a known layout together, else the best single tag
   const cv = S.cv, L = S.layout;
   const use = ms.filter((m) => L.rel[m.id] && L.rel[m.id].n >= LEARNED);
   if (!use.length) return null;
-  if (use.length === 1) { const p = plateFrom(use[0]); return { q: p.q, t: p.t, n: 1 }; }
+  const last = lastPlate[eye] && performance.now() - lastPlate[eye].at < 300 ? lastPlate[eye] : null;
+  if (use.length === 1 && !last) { const p = plateFrom(use[0]); return { q: p.q, t: p.t, n: 1 }; }
   const obj = [], img = [];
   for (const m of use) {
     const r = L.rel[m.id];
-    cornerLocal().forEach((c, k) => { obj.push(...new THREE.Vector3(...c).applyQuaternion(r.q).add(new THREE.Vector3(...r.t)).toArray()); img.push(...m.pts[k]); });
+    cornerLocal(m.id).forEach((c, k) => { obj.push(...new THREE.Vector3(...c).applyQuaternion(r.q).add(new THREE.Vector3(...r.t)).toArray()); img.push(...m.pts[k]); });
   }
   const om = cv.matFromArray(obj.length / 3, 3, cv.CV_64F, obj), im = cv.matFromArray(img.length / 2, 2, cv.CV_64F, img);
   const Km = cv.matFromArray(3, 3, cv.CV_64F, K), Dm = cv.matFromArray(1, 5, cv.CV_64F, D.slice(0, 5).concat([0, 0, 0, 0, 0]).slice(0, 5));
@@ -328,19 +467,51 @@ function solvePlate(ms, K, D, eye) {   // all tags with a known layout together,
   // The global SQPnP solution and a refinement from the previous frame's pose: a planar plate seen at an angle has a
   // second, mirrored minimum (one-frame 80 deg flips on real footage); keep whichever fits the corners better.
   tryPnP(cv.SOLVEPNP_SQPNP);
-  if (lastPlate[eye]) tryPnP(cv.SOLVEPNP_ITERATIVE, lastPlate[eye]);
+  if (last) tryPnP(cv.SOLVEPNP_ITERATIVE, last);
   [om, im, Km, Dm].forEach((m) => m.delete());
+  if (use.length === 1) {                            // the single tag's IPPE pose is a candidate too
+    const p = plateFrom(use[0]), m4 = new THREE.Matrix4().makeRotationFromQuaternion(p.q).elements;
+    const R = [m4[0], m4[4], m4[8], m4[1], m4[5], m4[9], m4[2], m4[6], m4[10]];
+    cands.push({ R, t: p.t, r: null, err: reprojRms(obj, img, R, p.t, K, D), q: p.q });
+  }
   if (!cands.length) { const p = plateFrom(use.reduce((x, y) => (x.side > y.side ? x : y))); return { q: p.q, t: p.t, n: 1 }; }
-  const best = cands.reduce((a, b) => (a.err <= b.err ? a : b));
-  lastPlate[eye] = { r: best.r, t: best.t };
-  return { q: matToQuat(best.R), t: best.t, n: use.length, err: best.err };
+  let best = cands.reduce((a, b) => (a.err <= b.err ? a : b));
+  // (prompt 259) CONTINUITY: one small tag (a cube's single face) has a MIRROR pose that fits its corners almost as
+  // well; of the candidates that fit about as well as the best, keep the one nearest the last pose (the shoto in the
+  // browser: 18 of 20 blade jumps > 30 deg were one-tag frames taking the mirror)
+  if (last && last.q && !S.noContinuity) {           // (S.noContinuity: an A/B switch for tests)
+    const near = (c) => { const q = c.q || matToQuat(c.R); return 2 * Math.acos(Math.min(1, Math.abs(q.dot(last.q)))); };
+    const ok = cands.filter((c) => c.err <= best.err * 1.5 + 0.5);
+    best = ok.reduce((a, b) => (near(a) <= near(b) ? a : b));
+  }
+  const qb = best.q || matToQuat(best.R);
+  lastPlate[eye] = { r: best.r || rvecOf(qb), t: best.t, q: qb, at: performance.now() };
+  return { q: qb, t: best.t, n: use.length, err: best.err };
 }
 
+// REGION OF INTEREST: once the tag is found, the next frames search only a box around it (the tags' bounding box + a
+// motion margin, in full-resolution pixels, processed at the processing scale): a fraction of the frame's pixels.
+// (At full resolution the box had as many pixels as the frame at 640 px: no faster; headless 16.7 vs 18.9 ms.) A full-frame scan every ROI_FULL_EVERY frames and whenever the box comes up empty
+// finds new / re-entering tags. Corners are mapped back to processing-image coordinates, so the rest is unchanged.
+const ROI_FULL_EVERY = 10, ROI_MAX = 640;
+S.roi = [null, null]; S.frameNo = 0; S.roiUsed = 0;
 function detectEye(video, eye) {
   const cv = S.cv;
-  const pw = S.procW, ph = Math.round(S.vh * S.scale);
-  work.width = pw; work.height = ph;
-  wctx.drawImage(video, eye * S.eyeW, 0, S.eyeW, S.vh, 0, 0, pw, ph);
+  const roiOn = !$('roiOn') || $('roiOn').checked;
+  const R = roiOn && S.roi[eye] && S.frameNo % ROI_FULL_EVERY !== 0 ? S.roi[eye] : null;
+  let pw, ph, rs = 1;
+  if (R) {
+    rs = Math.min(S.scale, ROI_MAX / Math.max(R.w, R.h));   // the processing scale: same detail, a fraction of the pixels
+    pw = Math.max(16, Math.round(R.w * rs)); ph = Math.max(16, Math.round(R.h * rs));
+    work.width = pw; work.height = ph;
+    wctx.drawImage(video, eye * S.eyeW + R.x, R.y, R.w, R.h, 0, 0, pw, ph);
+  } else {
+    pw = S.procW; ph = Math.round(S.vh * S.scale);
+    work.width = pw; work.height = ph;
+    wctx.drawImage(video, eye * S.eyeW, 0, S.eyeW, S.vh, 0, 0, pw, ph);
+  }
+  // detected pixel -> processing-image pixel (the coordinates K belongs to)
+  const toProc = R ? ([x, y]) => [(x / rs + R.x) * S.scale, (y / rs + R.y) * S.scale] : (p) => p;
   const img = wctx.getImageData(0, 0, pw, ph);
   const src = cv.matFromImageData(img), gray = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
@@ -354,11 +525,26 @@ function detectEye(video, eye) {
       out.visible.push(id);
       if (S.tagIds && !S.tagIds.has(id)) continue;
       const c = corners.get(i), d = c.data32F;
-      const pts = [[d[0], d[1]], [d[2], d[3]], [d[4], d[5]], [d[6], d[7]]];
+      const raw = [[d[0], d[1]], [d[2], d[3]], [d[4], d[5]], [d[6], d[7]]];
       c.delete();
-      const pose = ippe(pts, K, D);
-      if (pose) out.markers.push({ id, pts, side: sideOf(pts), ...pose });
+      const pts = raw.map(toProc);
+      const pose = ippe(pts, K, D, tagSizeOf(id));
+      if (pose) out.markers.push({ id, pts, raw, side: sideOf(pts), ...pose });
     }
+    if (eye === 0 && out.markers.length) {             // exposure feedback from the largest tag (in this image)
+      const big = out.markers.reduce((a, b) => (a.side > b.side ? a : b));
+      S.tagLight = tagLight(gray, big.raw, performance.now() / 1000) || S.tagLight;
+    }
+    out.roi = !!R;
+    // the next frame's box: all the tags found + a margin of one box size (fast cuts), full-resolution pixels
+    if (out.markers.length) {
+      const xs = out.markers.flatMap((m) => m.pts.map((p) => p[0] / S.scale)), ys = out.markers.flatMap((m) => m.pts.map((p) => p[1] / S.scale));
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      const mg = Math.max(80, Math.max(x1 - x0, y1 - y0));
+      const bx = Math.max(0, Math.floor(x0 - mg)), by = Math.max(0, Math.floor(y0 - mg));
+      S.roi[eye] = { x: bx, y: by, w: Math.min(S.eyeW, Math.ceil(x1 + mg)) - bx, h: Math.min(S.vh, Math.ceil(y1 + mg)) - by };
+    } else S.roi[eye] = null;                           // lost: the next frame scans the whole image
+    if (R) S.roiUsed++;
   } finally {
     [src, gray, corners, ids, rej].forEach((m) => m.delete());
   }
@@ -369,12 +555,12 @@ function detectEye(video, eye) {
   for (const m of out.markers) if (!byId.has(m.id) || byId.get(m.id).side < m.side) byId.set(m.id, m);
   out.duplicates = out.markers.length - byId.size;
   out.markers = [...byId.values()];
-  if (eye === 0) learnLayout(out.markers);           // the layout is learned in the left / mono eye
+  if (eye === 0) learnLayout(out.markers, K, D);           // the layout is learned in the left / mono eye
   const pl = solvePlate(out.markers, K, D, eye);
   if (!pl) return out;
   const m4 = new THREE.Matrix4().makeRotationFromQuaternion(pl.q).elements;
   out.seen = true; out.R = [m4[0], m4[4], m4[8], m4[1], m4[5], m4[9], m4[2], m4[6], m4[10]]; out.t = pl.t;
-  out.nUsed = pl.n; out.side = Math.max(...out.markers.map((m) => m.side));
+  out.nUsed = pl.n; out.err = pl.err; out.ids = out.markers.map((m) => m.id).sort((a, b) => a - b).join(','); out.side = Math.max(...out.markers.map((m) => m.side));
   const ref = out.markers.find((m) => m.id === S.layout.ref);
   out.pts = ref ? ref.pts : out.markers[0].pts;
   return out;
@@ -408,12 +594,12 @@ function fuse(eyes) {
       const b = undistortPt(mR.pts.reduce((s, v) => s + v[0], 0) / 4, mR.pts.reduce((s, v) => s + v[1], 0) / 4, Rr.K, Rr.D);
       pTri = midpoint([0, 0, 0], [a[0], a[1], 1], c2, M3.mulv(Rt, [b[0], b[1], 1]));
     }
-    return { p, R: Rm, src, pTri, eyeAngleDeg: ang * 180 / Math.PI };
+    return { p, R: Rm, src, pTri, eyeAngleDeg: ang * 180 / Math.PI, err: L.err, ids: L.ids };
   }
-  if (L && L.seen) return { p: L.t, R: L.R, src: 'L' };
+  if (L && L.seen) return { p: L.t, R: L.R, src: 'L', err: L.err, ids: L.ids };
   if (Rr && Rr.seen && S.calib) {          // right eye only: into the left camera frame
     const R = S.calib.R.flat(), T = S.calib.T.flat(), Rt = M3.T(R);
-    return { p: M3.mulv(Rt, sub(Rr.t, T)), R: M3.mul(Rt, Rr.R), src: 'R' };
+    return { p: M3.mulv(Rt, sub(Rr.t, T)), R: M3.mul(Rt, Rr.R), src: 'R', err: Rr.err, ids: Rr.ids };
   }
   return null;
 }
@@ -428,7 +614,288 @@ function oneEuro(prev, x, dxPrev, dt, minCut, beta) {
   const a = alpha(minCut + beta * norm(dxf));
   return { x: add(scl(x, a), scl(prev, 1 - a)), dx: dxf };
 }
+// ---- phone as a tag (/play-phone, shinai/web/phone.py): the server's list of streaming phones, and the IMU of the one
+// in use relayed over a WebSocket. The gyro (rad/s, in the shown tag's frame = the plate frame) is a measurement of
+// the Kalman filter's angular velocity, and it carries the orientation through up to IMU_COAST s without the tag.
+const IMU_FRESH = 0.25, IMU_COAST = 2.0, IMU_R_W = 0.05;   // s, s, rad/s 1-sigma (gyro noise + relay latency)
+async function pollPhones() {
+  try {
+    const r = await fetch('/api/play/phones'); if (!r.ok) return;
+    S.phones = ((await r.json()).phones || []).filter((p) => p.streaming);
+    // a phone's tag typed in by hand (not via Auto-detect): subscribe to its IMU all the same
+    const mine = !S.phone && S.tagIds && S.tagIds.size === 1 && S.phones.find((p) => S.tagIds.has(p.tag_id) && p.dict === S.dictName);
+    if (mine) connectPhone(mine);
+    const box = $('phoneList');
+    if (box) box.innerHTML = S.phones.length
+      ? 'Phones streaming: ' + S.phones.map((p) => `<b>${p.name || 'phone'}</b> tag ${p.tag_id} (${p.rate_hz} Hz)` +
+          (S.phone && S.phone.phone_id === p.phone_id ? ' <b>in use</b>' : '')).join(', ') + ' - Auto-detect picks one up'
+      : 'Phones: open <b>/play-phone</b> on a phone to use it as a tag with its gyro; Auto-detect recognises it.';
+  } catch (e) { /* offline: keep the last list */ }
+}
+function connectPhone(ph) {
+  if (S.phone && S.phone.phone_id === ph.phone_id && S.phone.ws && S.phone.ws.readyState <= 1) { Object.assign(S.phone, ph); return; }
+  disconnectPhone();
+  S.phone = { ...ph }; S.imu = null;
+  S.link = { rtts: [], gaps: [], ok: true, id: 0, state: 'testing' };
+  const open = () => {
+    if (!S.phone || S.phone.phone_id !== ph.phone_id) return;
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + `/api/play/phones/${ph.phone_id}/sub`);
+    S.phone.ws = ws;
+    ws.onmessage = (ev) => { let d; try { d = JSON.parse(ev.data); } catch (e) { return; } handlePhoneMsg(d, 'ws'); };
+    ws.onopen = () => setTimeout(startRtc, 300);         // try the direct link once the relay is up
+    ws.onclose = () => { if (S.phone && S.phone.phone_id === ph.phone_id) setTimeout(open, 1000); };
+  };
+  open();
+}
+// A message from the phone, relayed by the server ('ws') or straight over the WebRTC data channel ('rtc'). Once the
+// direct link is open, the relayed copies of the IMU stream are ignored (the direct ones are ~the network hop older).
+function handlePhoneMsg(d, via) {
+  if (d.rtc) { rtcFromPhone(d); return; }
+  if (d.cmd === 'neutral') { setNeutral(); S.neutralFromPhone = performance.now() / 1000; return; }   // tapped on the phone
+  if (typeof d.dim === 'number') S.phoneDim = d.dim;      // the phone's current tag brightness (%)
+  if (d.pong !== undefined && typeof d.t === 'number') { linkPong(performance.now() - d.t, d.phone_rtt_ms); return; }
+  if (!d.s || !d.s.length) return;
+  if (via === 'ws' && rtcOpen()) return;
+  const w = [0, 0, 0]; for (const s_ of d.s) for (let i = 0; i < 3; i++) w[i] += s_.w[i] / d.s.length;   // mean of the batch
+  const last = d.s[d.s.length - 1], now = performance.now() / 1000, im = S.imu || { n: 0, t0: now };
+  if (S.imu) linkGap(now - S.imu.tRecv);
+  S.imu = { w, q: last.q || null, a: last.a || null, tRecv: now, n: im.n + d.s.length, t0: im.t0,
+            rate: (im.n + d.s.length) / Math.max(1e-3, now - im.t0), via };
+}
+// commands to the phone: over the direct channel when open, else the relay
+function sendPhone(obj) {
+  const m = JSON.stringify(obj);
+  if (rtcOpen()) { S.rtc.dc.send(m); return true; }
+  if (S.phone && S.phone.ws && S.phone.ws.readyState === 1) { S.phone.ws.send(m); return true; }
+  return false;
+}
+// ---- WebRTC DIRECT LINK (prompt 211): this page offers a data channel (unordered, no retransmits: UDP-like) to the
+// phone, signalled through the relay ({cmd: 'rtc'} -> the phone answers {rtc: 'answer' | 'ice'}). Host candidates
+// only, no STUN / TURN: it connects when both are on the same network. Through the tunnel the relay delivered the
+// gyro ~220 ms late (session 20261206123230), too late to fuse; direct on a LAN it should be a few ms. Not open after
+// RTC_TIMEOUT s: stays on the relay, tried again every RTC_RETRY s.
+const RTC_TIMEOUT = 8, RTC_RETRY = 30;
+// a candidate's kind for diagnosis, no address: 'host/mdns' (an obfuscated *.local name: needs multicast DNS on the
+// network), 'host/ipv4', 'host/ipv6', 'srflx/...', 'prflx/...'
+function candKind(c) {
+  const p = String(c || '').split(' '), i = p.indexOf('typ'), typ = i >= 0 ? p[i + 1] : '?', a = p[4] || '';
+  return `${typ}/${a.endsWith('.local') ? 'mdns' : a.includes(':') ? 'ipv6' : 'ipv4'}`;
+}
+const rtcOpen = () => !!(S.rtc && S.rtc.dc && S.rtc.dc.readyState === 'open');
+function closeRtc() { if (S.rtc) { try { S.rtc.pc.close(); } catch (e) { /* ignore */ } } S.rtc = null; }
+async function startRtc() {
+  if (!window.RTCPeerConnection || !S.phone || !S.phone.ws || S.phone.ws.readyState !== 1 || rtcOpen()) return;
+  closeRtc();
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  const dc = pc.createDataChannel('imu', { ordered: false, maxRetransmits: 0 });
+  const R = S.rtc = { pc, dc, state: 'connecting', t0: performance.now() / 1000, iceQ: [], local: {}, remote: {}, ice: [] };
+  pc.oniceconnectionstatechange = () => { R.ice.push(pc.iceConnectionState); if (R.ice.length > 12) R.ice.shift(); };
+  dc.onopen = () => { R.state = 'direct'; R.tOpen = performance.now() / 1000; S.link = { rtts: [], gaps: [], ok: true, id: S.link.id, state: 'testing' }; };
+  dc.onclose = () => { if (S.rtc === R && R.state === 'direct') { R.state = 'closed'; S.link = { rtts: [], gaps: [], ok: true, id: S.link.id, state: 'testing' }; } };
+  dc.onmessage = (ev) => { let d; try { d = JSON.parse(ev.data); } catch (e) { return; } handlePhoneMsg(d, 'rtc'); };
+  pc.onicecandidate = (e) => {
+    if (!e.candidate) return;
+    const k = candKind(e.candidate.candidate); R.local[k] = (R.local[k] || 0) + 1;
+    if (S.phone && S.phone.ws && S.phone.ws.readyState === 1) S.phone.ws.send(JSON.stringify({ cmd: 'rtc', type: 'ice', cand: e.candidate.toJSON() }));
+  };
+  try {
+    const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+    S.phone.ws.send(JSON.stringify({ cmd: 'rtc', type: 'offer', sdp: pc.localDescription.sdp }));
+  } catch (e) { R.state = 'failed'; return; }
+  setTimeout(() => { if (S.rtc === R && R.state !== 'direct') { R.state = 'failed'; try { pc.close(); } catch (x) { /* ignore */ } } }, RTC_TIMEOUT * 1000);
+}
+async function rtcFromPhone(d) {
+  const R = S.rtc; if (!R) return;
+  try {
+    if (d.rtc === 'answer' && d.sdp) { await R.pc.setRemoteDescription({ type: 'answer', sdp: d.sdp }); for (const c of R.iceQ) await R.pc.addIceCandidate(c); R.iceQ = []; }
+    else if (d.rtc === 'ice' && d.cand) { const k = candKind(d.cand.candidate || ''); R.remote[k] = (R.remote[k] || 0) + 1;
+      if (R.pc.remoteDescription) await R.pc.addIceCandidate(d.cand); else R.iceQ.push(d.cand); }
+  } catch (e) { /* a bad candidate: the others may still connect */ }
+}
+// the direct link's own network numbers (browser stats): the selected candidate pair's types (host = straight on a
+// local network, prflx / srflx = through an address mapping such as a VPN or NAT) and its network round trip. Types
+// only, no addresses. Session 20261206124102: the link opened over the user's VPN but stayed ~200 ms one way.
+setInterval(async () => {
+  if (!rtcOpen()) return;
+  try {
+    const st = await S.rtc.pc.getStats(); let pair = null; const c = {};
+    st.forEach((r) => { if (r.type === 'local-candidate' || r.type === 'remote-candidate') c[r.id] = r; });
+    st.forEach((r) => { if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected) && (!pair || (r.bytesReceived || 0) > (pair.bytesReceived || 0))) pair = r; });
+    if (pair) S.rtc.stats = { local: (c[pair.localCandidateId] || {}).candidateType, remote: (c[pair.remoteCandidateId] || {}).candidateType,
+                              proto: (c[pair.localCandidateId] || {}).protocol,
+                              rtt_ms: typeof pair.currentRoundTripTime === 'number' ? Math.round(pair.currentRoundTripTime * 1000) : null };
+  } catch (e) { /* stats unavailable */ }
+}, 2000);
+setInterval(() => {                                      // retry a failed / closed direct link
+  if (S.phone && S.phone.ws && S.phone.ws.readyState === 1 && !rtcOpen() && (!S.rtc || (S.rtc.state !== 'connecting' && performance.now() / 1000 - S.rtc.t0 > RTC_RETRY))) startRtc();
+}, 5000);
+function disconnectPhone() {
+  closeRtc();
+  const p = S.phone; S.phone = null; S.imu = null;
+  if (p && p.ws) try { p.ws.close(); } catch (e) { /* ignore */ }
+}
+// Tag brightness, closed loop: the camera's view of the phone tag (S.tagLight: its darkest / brightest 5 %) steers the
+// phone page's tag brightness. Session 20261206120545: the white clipped at 255 in every frame, the black was lifted to
+// 53 (64 just before a loss) as the screen's glow bled in under auto exposure. Web pages cannot read or set the phone's
+// screen brightness; the page's own tag brightness is what is steered. Target: white 200-245 (not clipped).
+setInterval(() => {
+  if (!S.phone || !S.phone.ws || S.phone.ws.readyState !== 1 || !$('phoneAutoDim') || !$('phoneAutoDim').checked) return;
+  if (!S.tagLight || performance.now() / 1000 - S.tagLight.t > 0.4 || typeof S.phoneDim !== 'number') return;
+  const { p5, p95 } = S.tagLight;
+  let lvl = S.phoneDim;
+  if (p95 >= 250 || p5 > 70) lvl -= 8;                   // clipped / glowing: dimmer
+  else if (p95 < 200) lvl += 6;                         // dull: brighter
+  else return;
+  lvl = Math.max(25, Math.min(100, Math.round(lvl)));
+  if (lvl !== S.phoneDim && sendPhone({ cmd: 'dim', level: lvl })) S.phoneDim = lvl;
+}, 700);
+// ---- LINK TEST: can the gyro be fused, or should the pose come from the tag only? Every second the play page pings the
+// phone through the server ({cmd: 'ping'} -> the phone echoes {pong} on its IMU socket -> relayed back): the round
+// trip covers the phone, the network (tunnel), the server relay and this page's own message handling, which is what
+// a gyro sample goes through. Plus the gaps between IMU messages as they arrive here. The gyro is FUSED while the
+// one-way delay (RTT / 2) p90 over the last 10 pings < LINK_OK ms and no gap > LINK_GAP ms in the last 3 s; it is
+// switched OFF at > LINK_BAD ms or a gap, back ON only after it is good again (hysteresis). A late gyro sample
+// describes motion that already happened: fused, it drags the sword behind the tag. (Stream timing in session
+// 20261206122152: server 35 ms between messages, never > 61 ms; the 1 s gaps seen here were this page freezing.)
+const LINK_OK = 60, LINK_BAD = 120, LINK_GAP = 300;
+S.link = { rtts: [], gaps: [], ok: true, id: 0, state: 'testing' };
+function linkPong(rtt, phoneRtt) {
+  const L = S.link; L.rtts.push(rtt); if (L.rtts.length > 10) L.rtts.shift();
+  if (typeof phoneRtt === 'number') { L.phone = (L.phone || []).concat([phoneRtt]).slice(-10); }
+  linkDecide();
+}
+function linkGap(g) { const L = S.link, now = performance.now() / 1000; L.gaps.push([now, g * 1000]); while (L.gaps.length && now - L.gaps[0][0] > 3) L.gaps.shift(); }
+function linkDecide() {
+  const L = S.link; if (L.rtts.length < 4) { L.state = 'testing'; return; }
+  const one = L.rtts.map((r) => r / 2).sort((a, b) => a - b), p90 = one[Math.min(one.length - 1, Math.floor(one.length * 0.9))];
+  const gap = Math.max(0, ...L.gaps.map((g) => g[1]));
+  L.p90 = p90; L.median = one[Math.floor(one.length / 2)]; L.maxGap = gap;
+  if (L.phone && L.phone.length) { const ph = L.phone.slice().sort((a, b) => a - b); L.phoneMedian = ph[Math.floor(ph.length / 2)]; }
+  if (L.ok && (p90 > LINK_BAD || gap > LINK_GAP)) L.ok = false;
+  else if (!L.ok && p90 < LINK_OK && gap < LINK_GAP / 2) L.ok = true;
+  L.state = L.ok ? 'fused' : 'tag only';
+}
+setInterval(() => {
+  if (!S.phone || !S.phone.ws || S.phone.ws.readyState !== 1) return;
+  sendPhone({ cmd: 'ping', id: ++S.link.id, t: performance.now() });
+  if (S.imu && performance.now() / 1000 - S.imu.tRecv > LINK_GAP / 1000) linkGap(performance.now() / 1000 - S.imu.tRecv);
+  linkDecide();
+}, 1000);
+const imuFresh = (t) => !!(S.phone && S.imu && S.link.ok && performance.now() / 1000 - S.imu.tRecv < IMU_FRESH);
+function kfAxisV(st, z, r2) {                         // update with a measurement of the RATE (H = [0 1])
+  const S_ = st.P[2] + r2, y = z - st.v;
+  const k0 = st.P[1] / S_, k1 = st.P[2] / S_;
+  st.x += k0 * y; st.v += k1 * y;
+  const [a, b, c] = st.P;
+  st.P = [a - k0 * b, b - k0 * c, (1 - k1) * c];
+}
+function imuCoast(t) {                                // the tag is not seen: carry the orientation on the gyro
+  const f = S.filt;
+  if ($('filterSel').value === 'euro' || !f.kp || !imuFresh(t) || t - f.tPrev > IMU_COAST) { f.coasting = false; return false; }
+  const dt = Math.max(1e-3, t - f.tKf); f.tKf = t;
+  for (const st of f.kp) { st.v *= 0.8; kfPredict(st, dt, 0); }        // position: hold, with the motion dying out
+  // orientation: integrate the gyro (the camera has nothing to add); the rate state follows it for the re-lock
+  f.qBase.multiply(quatExp(S.imu.w.map((w) => w * dt))).normalize();
+  f.kr.forEach((st, i) => { st.x = 0; st.v = S.imu.w[i]; st.P = [st.P[0] + IMU_R_W ** 2 * dt * dt, 0, IMU_R_W ** 2]; });
+  f.p = f.kp.map((st) => st.x); f.q = f.qBase.clone(); f.coasting = true;
+  return true;
+}
+
+// Kalman (default): constant velocity per axis, like shinai/kalman.py PointKF. Position in the camera frame with depth
+// (z) trusted less than x / y in mono; orientation as an error-state filter (rotation-vector residual + angular
+// velocity, per local axis). Smoothing sets the baseline process noise; it is ADAPTIVE: when the innovations grow
+// (a real cut, not jitter) the process noise is raised for those frames, so a still hand is smoothed hard and a cut
+// is followed without lag (the Kalman counterpart of One-Euro's speed-dependent cutoff). A measurement whose
+// innovation fails the chi-square gate (a lighting glitch, an IPPE flip) is held back one frame: if the next one is
+// back on track it was a glitch and is dropped; if the next one fails too, the hand really moved (a fast cut) and the
+// filter re-locks on it at once, with the velocity of those two frames.
+const KF_GATE = 16, KF_VMAX = 8, KF_ERR0 = 1.0, KF_SET_CHANGE = 2, KF_QUAL_CAP = 4;   // ERR0: typical plate reprojection RMS (processing px)                  // gate: chi-square per dof; max hand speed (m/s)
+function kfAxis(st, z, r2) {                          // one axis [x, v], P = [a, b; b, c]: update with z (variance r2)
+  const S_ = st.P[0] + r2, y = z - st.x;
+  const k0 = st.P[0] / S_, k1 = st.P[1] / S_;
+  st.x += k0 * y; st.v += k1 * y;
+  const [a, b, c] = st.P;
+  st.P = [(1 - k0) * a, (1 - k0) * b, c - k1 * b];
+}
+function kfPredict(st, dt, q) {
+  const [a, b, c] = st.P;
+  st.x += st.v * dt;
+  st.P = [a + 2 * dt * b + dt * dt * c + q * dt ** 3 / 3, b + dt * c + q * dt * dt / 2, c + q * dt];
+}
+function kfInit(z, r2, v2) { return z.map((zi, i) => ({ x: zi, v: 0, P: [r2[i], 0, v2] })); }
+function quatExp(w) {                                   // rotation vector -> quaternion
+  const th = Math.hypot(w[0], w[1], w[2]);
+  if (th < 1e-9) return new THREE.Quaternion();
+  const s_ = Math.sin(th / 2) / th;
+  return new THREE.Quaternion(w[0] * s_, w[1] * s_, w[2] * s_, Math.cos(th / 2));
+}
+function quatLog(q) {                                   // quaternion -> rotation vector (shortest)
+  let { x, y, z, w } = q; if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const sn = Math.hypot(x, y, z); if (sn < 1e-9) return [2 * x, 2 * y, 2 * z];
+  const th = 2 * Math.atan2(sn, w); return [x / sn * th, y / sn * th, z / sn * th];
+}
+function kalmanPose(meas, t) {
+  const f = S.filt, sm = parseFloat($('smooth').value);
+  const stereo = S.mode === 'sbs' && meas.src !== 'L' && meas.src !== 'R';
+  const rP = stereo ? [0.002, 0.002, 0.004] : [0.003, 0.003, 0.012];      // m, 1-sigma (camera x, y, depth)
+  // frame quality (session 20261206105041: dark / blurred tags and frames where the tag set changed jitter 1.5-2.5x
+  // more): the plate's reprojection error and a change of the tags in the solve widen the measurement noise
+  let qual = 1;
+  if ((S.kfTune || {}).noQual) meas = { ...meas, err: undefined, ids: undefined };
+  const tq = S.kfTune || {};
+  if (Number.isFinite(meas.err)) qual *= Math.max(1, meas.err / KF_ERR0) ** 2;
+  if (meas.ids !== undefined && f.lastIds !== undefined && meas.ids !== f.lastIds) qual *= tq.setChange || KF_SET_CHANGE;
+  qual = Math.min(qual, tq.qualCap || KF_QUAL_CAP);
+  f.lastIds = meas.ids; f.qual = qual;
+  const r2P = rP.map((r) => r * r * qual), r2R = (stereo ? 0.02 : 0.035) ** 2 * qual;   // m^2, rad^2
+  const tune = S.kfTune || {};                          // offline tuning hook (analysis replays): scale factors
+  // smoothing 0.5: 0.05 m^2/s^3, 1.6 rad^2/s^3 (rotation tuned on the real session 20261206105041, analysis/play_jitter.py)
+  const qP0 = 10 ** (0.7 - 4 * sm) * (tune.qP || 1), qR0 = 10 ** (2.2 - 4 * sm) * (tune.qR || 1);
+  const q = matToQuat(meas.R);
+  const init = (h) => {                                 // h: the held frame before a real fast move (gives the velocity)
+    f.kp = kfInit(meas.p, r2P, h ? 1 : 4); f.kr = kfInit([0, 0, 0], [r2R, r2R, r2R], h ? 25 : 100);
+    f.qBase = q.clone(); f.nisP = f.nisR = h ? 10 : 1;
+    if (h) {
+      const dt = Math.max(1e-3, t - h.t), v = sub(meas.p, h.p).map((d) => d / dt), vn = norm(v);
+      f.kp.forEach((st, i) => { st.v = v[i] * Math.min(1, KF_VMAX / Math.max(vn, 1e-9)); });
+      const w = quatLog(h.q.clone().invert().multiply(q)), wn = Math.hypot(...w) / dt;
+      f.kr.forEach((st, i) => { st.v = w[i] / dt * Math.min(1, 40 / Math.max(wn, 1e-9)); });
+    }
+    f.held = null; f.reject = 0; f.p = meas.p.slice(); f.q = q.clone(); f.tKf = f.tPrev = t;
+  };
+  if (!f.kp || t - f.tPrev > 0.5) return init(null);
+  const dt = Math.max(1e-3, t - f.tKf); f.tKf = t;
+  // maneuver: the normalised innovation (1 = noise only) of the last frames scales the process noise, up to 1e4 x
+  const qP = qP0 * Math.min(1e4, Math.max(1, f.nisP) ** 3), qR = qR0 * Math.min(1e4, Math.max(1, f.nisR) ** 3);
+  for (const st of f.kp) kfPredict(st, dt, qP);
+  for (const st of f.kr) kfPredict(st, dt, qR);
+  const wn = Math.hypot(...f.kr.map((st) => st.v));
+  if (wn > 40) for (const st of f.kr) st.v *= 40 / wn;                    // no runaway spin (40 rad/s is a fast cut)
+  if (imuFresh(t)) f.kr.forEach((st, i) => kfAxisV(st, S.imu.w[i], IMU_R_W ** 2));   // the phone's gyro
+  f.coasting = false;
+  // fold the predicted rotation into the base quaternion: the error state starts at 0 again
+  f.qBase.multiply(quatExp(f.kr.map((st) => st.x))); for (const st of f.kr) st.x = 0;
+  const rv = quatLog(f.qBase.clone().invert().multiply(q));               // residual in the body frame
+  const d2P = f.kp.reduce((s_, st, i) => s_ + (meas.p[i] - st.x) ** 2 / (st.P[0] + r2P[i]), 0);
+  const d2R = f.kr.reduce((s_, st, i) => s_ + rv[i] ** 2 / (st.P[0] + r2R), 0);
+  if (d2P + d2R > KF_GATE * 2) {                        // 6 dof gate failed
+    S.kfRejects = (S.kfRejects || 0) + 1;
+    if (f.held && t - f.held.t < 0.2) { S.kfRelocks = (S.kfRelocks || 0) + 1; return init(f.held); }   // twice: real
+    f.held = { p: meas.p.slice(), q: q.clone(), t };    // once: hold back (a glitch snaps back next frame)
+  } else {
+    f.held = null;
+    f.nisP = 0.6 * f.nisP + 0.4 * d2P / 3; f.nisR = 0.6 * f.nisR + 0.4 * d2R / 3;
+    f.kp.forEach((st, i) => kfAxis(st, meas.p[i], r2P[i]));
+    f.kr.forEach((st, i) => kfAxis(st, rv[i], r2R));
+    f.qBase.multiply(quatExp(f.kr.map((st) => st.x))).normalize(); for (const st of f.kr) st.x = 0;
+    f.tPrev = t;                                        // the last accepted measurement
+  }
+  const vn = norm(f.kp.map((st) => st.v));
+  if (vn > KF_VMAX) for (const st of f.kp) st.v *= KF_VMAX / vn;
+  f.p = f.kp.map((st) => st.x); f.q = f.qBase.clone();
+}
 function filterPose(meas, t) {
+  if ($('filterSel').value !== 'euro') return kalmanPose(meas, t);
   const f = S.filt, sm = parseFloat($('smooth').value);
   const q = matToQuat(meas.R);
   if (!f.p || t - f.tPrev > 0.5) { f.p = meas.p; f.q = q; f.dp = null; f.flip = 0; f.tPrev = t; return; }
@@ -446,7 +913,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x1b1e22);
 scene.fog = new THREE.Fog(0x1b1e22, 8, 18);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio));   // 2x on a HiDPI laptop = 4x the pixels to shade
 $('scene').appendChild(renderer.domElement);
 const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 50);
 const VIEW0 = { pos: new THREE.Vector3(1.15, 1.85, 1.75), target: new THREE.Vector3(0, 1.25, -0.7) };
@@ -456,6 +923,30 @@ orbit.target.copy(VIEW0.target); orbit.enableDamping = true; orbit.dampingFactor
 orbit.minDistance = 0.6; orbit.maxDistance = 12; orbit.maxPolarAngle = Math.PI * 0.495;
 orbit.update();
 function resetView() { camera.position.copy(VIEW0.pos); orbit.target.copy(VIEW0.target); orbit.update(); }
+// first-person view: the camera just in front of the fencer's face (outside the head sphere), looking at the
+// opponent's chest; the record modes point fpv.owner at the fencer in focus and fpv.exit at their orbit view
+const FPV = { on: true, fov: 78, eye: new THREE.Vector3(0, 1.64, 0.02), look: new THREE.Vector3(0, 1.0, -1.8),
+              owner: () => ({ group: avatar, body }), exit: () => resetView(), hidden: [] };
+function fpvHide(meshes) {                             // the viewer's own head + eyes (the camera sits inside them)
+  if (meshes.length === FPV.hidden.length && meshes.every((m, i) => m === FPV.hidden[i])) return;
+  for (const m of FPV.hidden) m.visible = true;
+  for (const m of meshes) m.visible = false;
+  FPV.hidden = meshes;
+}
+function applyFpv() {
+  const o = FPV.owner();                               // fixed eye height: the body's bob does not move the camera
+  fpvHide(o.body ? o.body.children.filter((m) => m.isMesh && m.position.y > 1.5) : []);
+  o.group.updateMatrixWorld(true);
+  camera.position.copy(o.group.localToWorld(FPV.eye.clone()));
+  camera.lookAt(o.group.localToWorld(FPV.look.clone()));
+}
+function setFpv(on) {
+  FPV.on = on; orbit.enabled = !on && !MOBILE;
+  camera.fov = on ? FPV.fov : 50; camera.updateProjectionMatrix();
+  $('fpvBtn').textContent = on ? 'FPV: ON' : 'FPV: OFF'; $('fpvBtn').classList.toggle('on', on);
+  if (!on) { fpvHide([]); FPV.exit(); }
+  try { localStorage.setItem('play.fpv', on ? '1' : '0'); } catch (e) { /* ignore */ }
+}
 scene.add(new THREE.HemisphereLight(0xffffff, 0x404850, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(2, 5, 3); scene.add(sun);
 
@@ -481,7 +972,7 @@ for (const sx of [-0.06, 0.06]) {
   eye.position.set(sx, 1.65, -0.155); body.add(eye);
 }
 const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.32, 8, 16), shirt); torso.position.set(0, 1.18, 0); body.add(torso);
-const BOB_HZ = 1.4, BOB_M = 0.025;                     // a light idle bounce (fencer's footwork rhythm)
+const BOB_HZ = 0.7, BOB_M = 0.025;                     // a slow, light idle bounce (head + torso only)
 let bobAmp = 0;
 function bob(t, active) {                             // amplitude eases in / out over ~0.4 s
   bobAmp += ((active ? 1 : 0) - bobAmp) * 0.08;
@@ -542,6 +1033,44 @@ const Q_NEUTRAL = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,
 const Q_M = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);  // camera -> avatar: 180 deg about z
 const M_CAM_TO_AV = (v) => new THREE.Vector3(-v[0], -v[1], v[2]);
 
+// The shown sword eases toward each new controller pose: lerp of the hand, slerp of the orientation, with time constant
+// `ease` (s). The step is capped (EASE_V m/s, EASE_W rad/s), so a jump of the tracked pose (a re-lock, a wrong
+// solve) becomes a quick glide instead of a teleport. 0 = off.
+const EASE_V = 6, EASE_W = 25;
+function easePose(pose, t) {
+  if (!pose) { S.ease = null; return null; }
+  const tau = parseFloat($('ease').value), e = S.ease;
+  if (!e || t - e.t > 0.5 || !(tau > 0)) { S.ease = { hand: pose.hand.clone(), q: pose.q.clone(), t }; return pose; }
+  const dt = Math.max(1e-3, t - e.t), a = 1 - Math.exp(-dt / tau); e.t = t;
+  const d = pose.hand.clone().sub(e.hand).multiplyScalar(a);
+  if (d.length() > EASE_V * dt) { d.setLength(EASE_V * dt); S.easeCapped = (S.easeCapped || 0) + 1; }
+  e.hand.add(d);
+  const ang = e.q.angleTo(pose.q);
+  let f = a;
+  if (ang * a > EASE_W * dt) { f = EASE_W * dt / ang; S.easeCapped = (S.easeCapped || 0) + 1; }
+  e.q.slerp(pose.q, Math.min(1, f));
+  return { ...pose, hand: e.hand.clone(), q: e.q.clone() };
+}
+// The neutral ORIENTATION (= the avatar's middle guard): by default fixed at "tag upright, facing the camera squarely"
+// (OpenCV camera frame: tag x = camera x, tag y up = -camera y, tag z toward the camera = -camera z: 180 deg about x),
+// so the start pose does not depend on how the tag / phone happened to be held when Auto-detect or N was pressed
+// (session 20261206113437 was played 90 deg from such a neutral). N / Set neutral then set only the hand position.
+// "As held" keeps the old behaviour. The IMU adds no offset (fused vs camera: 0.1 deg mean, gyro bias 0.4 deg/s).
+const Q_UPRIGHT = new THREE.Quaternion(1, 0, 0, 0);
+function scaleTurn(qRel, rg) {                          // the same axis, the angle x rg (capped at 175 deg); in place
+  if (rg === 1) return qRel;
+  if (qRel.w < 0) qRel.set(-qRel.x, -qRel.y, -qRel.z, -qRel.w);
+  const half = Math.acos(Math.min(1, qRel.w)), sn = Math.sin(half);
+  if (sn > 1e-6) {
+    const ang = Math.min(2 * half * rg, 175 * Math.PI / 180), k = Math.sin(ang / 2) / sn;
+    qRel.set(qRel.x * k, qRel.y * k, qRel.z * k, Math.cos(ang / 2));
+  }
+  return qRel;
+}
+const neutralNote = () => ($('neutralMode') && $('neutralMode').value === 'held' ? 'this pose = neutral'
+  : S.profile ? `this position = neutral (N to set it again), the guard = the ${S.profile} held in the middle guard, pointing at the camera`
+  : 'this position = neutral, the guard = tag upright facing the camera');
+const neutralQ = () => (!$('neutralMode') || $('neutralMode').value !== 'held' || !S.neutral ? Q_UPRIGHT : S.neutral.q);
 function controllerPose() {
   // camera-frame filtered pose -> avatar hand position + sword orientation, relative to the neutral pose
   const f = S.filt;
@@ -550,14 +1079,21 @@ function controllerPose() {
   const gain = parseFloat($('gain').value);
   const dp = M_CAM_TO_AV(sub(f.p, S.neutral.p)).multiplyScalar(gain);
   const hand = HAND_REST.clone().add(dp);
-  const qRel = f.q.clone().multiply(S.neutral.q.clone().invert());       // rotation since neutral, camera frame
+  const qRel = f.q.clone().multiply(neutralQ().clone().invert());         // rotation since neutral, camera frame
+  // ROTATION GAIN: the turn since neutral, scaled (same axis, angle x gain, capped at 175 deg). A cut's wind-up (the
+  // blade up and back over the shoulder) needs the hilt turned 60-100 deg from the middle guard; turned that far, a
+  // tag faces away from the camera and is lost (session 20261206115930: cuts from the right never got the blade behind
+  // the shoulder, the gyro carried 45 % of those strokes and the sword snapped up to 32 deg on re-acquisition).
+  scaleTurn(qRel, parseFloat($('rotGain') ? $('rotGain').value : 1) || 1);
   const qAv = Q_M.clone().multiply(qRel).multiply(Q_M.clone().invert()); // the same rotation in avatar axes
   const qSword = qAv.multiply(Q_NEUTRAL);
   return { hand, q: qSword };
 }
 
 // ---- colliders, the opponent and the event system
-const HIT_SPEED = 1.0, DEBOUNCE = 0.4, BLADE_R = 0.019, CONTACT_TOL = 0.012;
+// (prompt 276) 0.6 m/s (was 1.0): a desk thrust's contact with the post is slow (session 8qa18o: 1 of 3 contacts
+// missed the 1 m/s line on the page's smoothed tip speed); the record pages keep their own 1 m/s (play_record.js)
+const HIT_SPEED = 0.6, DEBOUNCE = 0.4, BLADE_R = 0.019, CONTACT_TOL = 0.012;
 function segSegDist(p1, p2, q1, q2) {           // closest distance between two 3-D segments (THREE.Vector3)
   const d1 = p2.clone().sub(p1), d2 = q2.clone().sub(q1), r = p1.clone().sub(q1);
   const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r);
@@ -583,7 +1119,26 @@ function bladeOf(hand, q) {                     // the striking blade: tsuba -> 
 }
 
 // The opponent: a red, translucent mirror of the avatar facing it OPP_D m away, standing still in the same middle guard.
-const OPP_D = 1.8;
+// OPP_D (and the post) follow Controller > "Opponent / target distance": 1.55 m by default = EXTENSION distance (from
+// the middle guard a thrust reaches the head with ~0.3 m of avatar hand travel = ~0.2 m of the real hand at gain 1.5,
+// and the guard tip stays ~0.3 m short at rest); 1.8 m = the old LUNGE distance (the scripted demo / synthetic
+// exchanges were made there and set it themselves).
+let OPP_D = 1.55;
+function setOppDistance(d) {
+  if (!(d > 0.5 && d < 5)) return;
+  OPP_D = d; opp.position.z = -d;
+  if ($('oppDistVal')) $('oppDistVal').textContent = d.toFixed(2);
+}
+// (prompt 274) the training post has its OWN distance: from the guard (hands 0.24 m forward) a level blade reaches
+// 1.29 m, so a post at the 1.55 m fencing distance (front face 1.42 m) needed a step a desk player cannot make
+// (sessions 5nj7zp / xbwrby: the tip got 1.26 / 1.34 m, with the hands only 4-5 cm out of the guard). 1.35 m puts the
+// front face at 1.22 m. The opponent (mirror, the record pages, the exchanges) stays at the opponent distance.
+const POST_D_DEFAULT = 1.35;
+function setPostDistance(d) {
+  if (!(d > 0.5 && d < 5)) return;
+  POST.z = -d; post.position.z = -d;
+  if ($('postDistVal')) $('postDistVal').textContent = d.toFixed(2);
+}
 const opp = new THREE.Group(); opp.position.set(0, 0, -OPP_D); opp.rotation.y = Math.PI; opp.visible = false; scene.add(opp);
 const oppMat = new THREE.MeshStandardMaterial({ color: 0xd83a3a, roughness: 0.7, transparent: true, opacity: 0.45, depthWrite: false,
                                                emissive: 0x20ff50, emissiveIntensity: 0 });
@@ -607,8 +1162,97 @@ function oppColliders() {
   return [
     { name: 'opponent_blade', kind: 'blade', a: W(guard), b: W(tip), r: BLADE_R },
     { name: 'opponent_head', kind: 'target', owner: 'opponent', part: 'head', a: W(new THREE.Vector3(0, 1.62 + hy, 0)), b: W(new THREE.Vector3(0, 1.62 + hy, 0)), r: 0.17 },
-    { name: 'opponent_torso', kind: 'target', owner: 'opponent', part: 'torso', a: W(new THREE.Vector3(0, 1.02, 0)), b: W(new THREE.Vector3(0, 1.34, 0)), r: 0.17 },
+    { name: 'opponent_torso', kind: 'body', owner: 'opponent', part: 'torso', a: W(new THREE.Vector3(0, 1.02, 0)), b: W(new THREE.Vector3(0, 1.34, 0)), r: 0.17 },
   ];
+}
+// ---- blade momentum (prompt 238): both swords weigh SWORD_KG. At a blade-on-blade contact the impulse comes from the
+// closing speed of the two contact points along the contact normal and each blade's EFFECTIVE mass there (a sword
+// turning about the hands: I / r^2, light near the tip, heavy near the hilt; capped at 4 x m for the hands' hold),
+// restitution KNOCK_E. Each blade is knocked by its velocity change: displacement dv * KNOCK_T, rising over
+// KNOCK_TAU and coming back over its holder's recovery time (KNOCK_REC; a beaten blade is held aside instead).
+// The grip soaks up V_GRIP of each blade's velocity change (light touches move nothing). A BLOCK stops an attack only
+// if the attack's momentum toward it (m_eff x speed) is at most the block's: m_eff x (V_BRACE + its own speed into the
+// attack): a fast cut breaks a still blade's weak (tip) part, the same block near the hilt or a parry moving into the
+// cut stops it (prompt 240: a faster blade needs more momentum to be stopped).
+const SWORD_KG = 1.4, SWORD_L = HANDLE - 0.05 + BLADE, KNOCK_E = 0.3, KNOCK_T = 0.12, KNOCK_TAU = 0.05, KNOCK_REC = 0.35, KNOCK_MAX = 0.3;
+const V_GRIP = 0.5, V_BRACE = 1.5;
+function effMass(r) { return Math.min(4 * SWORD_KG, SWORD_KG * SWORD_L * SWORD_L / 3 / Math.max(0.15, r) ** 2); }
+function bladePoint(hand, q, s) {                      // the point at fraction s (0 = tsuba, 1 = tip) of the blade
+  const bl = bladeOf(hand, q); return bl.guard.clone().lerp(bl.tip, s);
+}
+// v1 / v2: the contact points' velocities (m/s), r1 / r2: their distance from the hands (m), n: unit normal from 1 to 2
+function bladeImpulse(v1, r1, v2, r2, n) {
+  const vrel = v1.clone().sub(v2).dot(n);
+  if (!(vrel > 0)) return null;                         // not closing: no impulse
+  const m1 = effMass(r1), m2 = effMass(r2), J = (1 + KNOCK_E) * vrel / (1 / m1 + 1 / m2);
+  const cap = (v) => (v.length() * KNOCK_T > KNOCK_MAX ? v.setLength(KNOCK_MAX / KNOCK_T) : v);
+  return { J, vrel, m1, m2, dv1: cap(n.clone().multiplyScalar(-Math.max(0, J / m1 - V_GRIP))),
+           dv2: cap(n.clone().multiplyScalar(Math.max(0, J / m2 - V_GRIP))) };
+}
+// does a block hold? vAtt / vDef: the attack's and the block's speeds toward each other along the normal (m/s)
+function blockHolds(vAtt, rAtt, vDef, rDef) {
+  const mA = effMass(rAtt), mD = effMass(rDef), pAtt = mA * Math.max(0, vAtt), cap = mD * (V_BRACE + Math.max(0, vDef));
+  return { holds: pAtt <= cap, pAtt, cap, mA, mD };
+}
+function knockOf(dv, t0, rec = KNOCK_REC, hold = false) { return { d: dv.clone().multiplyScalar(KNOCK_T), t0, rec, hold }; }
+function knockAt(k, t) {                               // the knock's displacement at time t (null when over)
+  if (!k) return null;
+  const dt = t - k.t0;
+  if (dt < 0 || (!k.hold && dt > 6 * k.rec)) return null;
+  return k.d.clone().multiplyScalar((1 - Math.exp(-dt / KNOCK_TAU)) * (k.hold ? 1 : Math.exp(-dt / k.rec)));
+}
+// ---- the shown sword (prompts 243-245): (1) the SPEED LIMITER: the wanted pose (tag / phone) is followed with the tip
+// moving at most SWING_MAX (a faster swing lags behind it: `limited`); (2) that pose is collided (blades: a wall,
+// bodies: swept) - so a cut meets a head at its full (capped) speed and scores; (3) after a block, the shown sword
+// is pulled back toward where it may go by a critically damped SPRING (SPRING_W rad/s, tip <= SWING_MAX):
+// `releasing` (the exchange engine scores nothing then: a snapped blade read as a 42 m/s hit). A ghost shows the
+// real pose while limited / held / releasing. (Prompt 245: the spring had slowed a cut before the head, so it
+// touched at < 1 m/s and scored nothing.)
+const SPRING_W = 28, SWING_MAX = 12;
+const rotVecOf = (q) => { const w = Math.min(1, Math.abs(q.w)), s = Math.sqrt(1 - w * w), a = 2 * Math.acos(w), sg = q.w < 0 ? -1 : 1;
+  return s < 1e-6 ? new THREE.Vector3() : new THREE.Vector3(q.x, q.y, q.z).multiplyScalar(sg * a / s); };
+const quatOfVec = (v) => { const a = v.length(); return a < 1e-9 ? new THREE.Quaternion() : new THREE.Quaternion().setFromAxisAngle(v.clone().divideScalar(a), a); };
+const tipOf = (p) => TIP_LOCAL.clone().applyQuaternion(p.q).add(p.hand);
+const lerpP = (a, b, m) => ({ hand: a.hand.clone().lerp(b.hand, m), q: a.q.clone().slerp(b.q, m) });
+// st: per-sword state; want: the wanted pose; collideFn(pose) -> the collided pose {hand, q, stuck}
+function swordFollow(st, want, t, collideFn, penFn) {
+  // (1) speed limiter
+  const ll = st.limLast, dtl = ll ? t - ll.t : 0;
+  let lim = { hand: want.hand.clone(), q: want.q.clone() }, limited = false;
+  if (ll && dtl > 0 && dtl < 0.5) {
+    const d = tipOf(ll).distanceTo(tipOf(want)), cap = SWING_MAX * dtl;
+    if (d > cap) { lim = lerpP(ll, want, cap / d); limited = true; }
+  }
+  st.limLast = { hand: lim.hand.clone(), q: lim.q.clone(), t };
+  // (2) collision
+  let raw = collideFn(lim);
+  // (3) the spring after a block
+  const last = st.lastOut, dt = last ? Math.min(0.05, t - last.t) : 0;
+  // (prompt 254) a HELD blade moves at most SWING_MAX too: when the hold lets part of the wanted motion through (the
+  // other blade slid away, a contact ended) the held pose jumped in one frame (session 20261209024934_r9lyaw, 17.62 s:
+  // the tip 45 cm = 32 m/s). It catches up at the limit, along a path that does not pass through anything (else it waits)
+  if (raw.stuck && last && dt > 0) {
+    const step = Math.max(tipOf(raw).distanceTo(tipOf(last)), raw.hand.distanceTo(last.hand)), cap = SWING_MAX * dt;
+    if (step > cap) {
+      const p = lerpP(last, raw, cap / step), still = { hand: last.hand.clone(), q: last.q.clone() };
+      if (!penFn || !penFn(p)) { raw = { ...raw, ...p }; limited = true; }
+      else if (!penFn(still)) { raw = { ...raw, ...still }; limited = true; }
+    }
+  }
+  const fresh = () => { st.lastOut = { hand: raw.hand.clone(), q: raw.q.clone(), t, v: new THREE.Vector3(), w: new THREE.Vector3(), stuck: !!raw.stuck }; };
+  const out = (p, extra) => ({ ...p, stuck: !!raw.stuck, limited, ...extra });
+  if (raw.stuck || !last || dt <= 0) { st.springOn = !!raw.stuck; fresh(); return out(raw, {}); }
+  if (last.stuck) st.springOn = true;                  // just let go of a block: spring toward the free pose
+  if (!st.springOn) { fresh(); return out(raw, {}); }
+  const W = SPRING_W, v = last.v.clone(), w = last.w.clone();
+  v.add(raw.hand.clone().sub(last.hand).multiplyScalar(W * W).sub(v.clone().multiplyScalar(2 * W)).multiplyScalar(dt));
+  w.add(rotVecOf(raw.q.clone().multiply(last.q.clone().invert())).multiplyScalar(W * W).sub(w.clone().multiplyScalar(2 * W)).multiplyScalar(dt));
+  let hand = last.hand.clone().addScaledVector(v, dt), q = quatOfVec(w.clone().multiplyScalar(dt)).multiply(last.q).normalize();
+  const step = tipOf({ hand, q }).distanceTo(tipOf(last)), cap = SWING_MAX * dt;
+  if (step > cap) { const k = cap / step; hand = last.hand.clone().lerp(hand, k); q = last.q.clone().slerp(q, k); v.multiplyScalar(k); w.multiplyScalar(k); }
+  if (tipOf({ hand, q }).distanceTo(tipOf(raw)) < 0.01 && hand.distanceTo(raw.hand) < 0.01) { st.springOn = false; fresh(); return out(raw, {}); }
+  st.lastOut = { hand, q, t, v, w, stuck: false };
+  return { hand: hand.clone(), q: q.clone(), stuck: false, releasing: true, limited };
 }
 function colliders() {
   if (opp.visible) return oppColliders();
@@ -636,18 +1280,100 @@ function tipSpeed() {
   const n = S.tipTrail.length;
   return n > 2 ? S.tipTrail[n - 1].p.distanceTo(S.tipTrail[n - 3].p) / Math.max(1e-3, S.tipTrail[n - 1].t - S.tipTrail[n - 3].t) : 0;
 }
-function detectEvents(shown, t) {
+// A THRUST lands when the blade touches tip-first (the contact within THRUST_TIP of the tip) and the tracked tip
+// pushes on through the target along the blade by THRUST_PUSH: the player drives the point in. A thrust is slow at
+// the tip (it moves only as fast as the hands, a cut swings it on the blade's lever), so the speed rule missed it:
+// session 20261206114108 had 18 contacts with the post and 4 hits; the thrust rule makes it 13 (the other 5 grazes).
+// It can land a few frames after the first touch, once per contact.
+const THRUST_TIP = 0.12, THRUST_PUSH = 0.04;
+function thrustLands(shown, tracked, ct) {
+  if (!tracked) return null;
+  const bl = bladeOf(shown.hand, shown.q), dir = bl.tip.clone().sub(bl.guard).normalize();
+  if (ct.at.distanceTo(bl.tip) > THRUST_TIP) return null;
+  const push = TIP_LOCAL.clone().applyQuaternion(tracked.q).add(tracked.hand).sub(bl.tip).dot(dir);
+  return push >= THRUST_PUSH ? push : null;
+}
+const scored = {};
+// What kind of hit, and how hard: a thrust (the thrust rule), else a cut named by the tip's direction in the
+// frontal plane (avatar frame: x right, y up) over the last 0.15 s. The rating uses the PEAK tip speed of the last
+// 0.3 s (the approach; a blade at the surface has already slowed), on separate scales: a thrust's tip moves as fast
+// as the hands, a cut's on the blade's lever.
+const RATE = { thrust: [0.6, 1.4], cut: [2.0, 4.5] };              // m/s: below [0] weak, from [1] strong
+function recentTip(win) {
+  const tr = S.tipTrail, n = tr.length; if (n < 2) return { peak: 0, dir: null };
+  const tEnd = tr[n - 1].t; let peak = 0, i0 = n - 1;
+  for (let i = n - 1; i > 0 && tEnd - tr[i].t < win; i--) {
+    peak = Math.max(peak, tr[i].p.distanceTo(tr[i - 1].p) / Math.max(1e-3, tr[i].t - tr[i - 1].t)); i0 = i - 1;
+  }
+  let j = n - 1; while (j > 0 && tEnd - tr[j - 1].t < 0.15) j--;
+  const k = Math.min(j, n - 2), turn = tr[k].q && tr[n - 1].q ? 2 * Math.acos(Math.min(1, Math.abs(tr[n - 1].q.dot(tr[k].q)))) * 180 / Math.PI : 180;
+  return { peak: Math.min(SWING_MAX, peak), dir: tr[n - 1].p.clone().sub(tr[k].p), turn };   // capped (prompt 244)
+}
+function hitKind(isThrust, shown) {
+  if (isThrust) return 'thrust';
+  const { dir: d, turn } = recentTip(0.3);
+  if (!d || d.length() < 1e-4) return 'cut';
+  if (shown && turn < 20) {                             // the blade barely turning, the tip going along it: a (fast) thrust
+    const bl = bladeOf(shown.hand, shown.q);
+    if (Math.abs(d.clone().normalize().dot(bl.tip.clone().sub(bl.guard).normalize())) > 0.6) return 'thrust';
+  }
+  const down = -d.y, side = Math.abs(d.x), th = Math.atan2(down, side) * 180 / Math.PI;
+  if (th > 60) return 'vertical cut';
+  if (th > 20) return 'diagonal cut';
+  if (th > -20) return 'horizontal cut';
+  return 'rising cut';
+}
+function hitRating(kind, speed) {
+  const [lo, hi] = RATE[kind === 'thrust' ? 'thrust' : 'cut'];
+  return speed >= hi ? 'strong' : speed >= lo ? 'sufficient' : 'weak';
+}
+function detectEvents(shown, t, tracked) {
   // judged on the SHOWN sword: a strike stopped by the opponent's shinai cannot reach the body behind it
-  const cols = colliders(), speed = tipSpeed(), now = {};
+  const cols = colliders(), speed = Math.min(SWING_MAX, tipSpeed()), now = {};   // the speed limiter caps it (prompt 244)
   for (const c of cols) {
     const ct = contactOf(shown.hand, shown.q, [c], CONTACT_TOL);
     if (!ct) continue;
     now[c.name] = true;
-    if (touching[c.name] || t - (lastEvent[c.name] || -1e9) < DEBOUNCE) continue;
-    lastEvent[c.name] = t;
+    const fresh = !touching[c.name];
+    if (fresh) scored[c.name] = false;
     const at = ct.at.toArray().map((v) => Math.round(v * 1000) / 1000);
-    if (c.kind === 'blade') bus.emit({ type: 'parry', t, with: c.name, speed_mps: Math.round(speed * 100) / 100, at });
-    else if (speed > HIT_SPEED) bus.emit({ type: 'hit', t, target: c.owner, part: c.part, speed_mps: Math.round(speed * 100) / 100, at });
+    if (c.kind === 'blade') {
+      if (fresh && t - (lastEvent[c.name] || -1e9) >= DEBOUNCE) {
+        // the still mirror opponent never attacks: a fast SIDEWAYS knock on its blade is a BEAT, any other touch a BUMP
+        // (the same rule as the exchange recorder, play_record.js)
+        const tr = S.tipTrail, n = tr.length;
+        const dv = n > 2 ? tr[n - 1].p.clone().sub(tr[n - 3].p) : null;
+        const lateral = dv && dv.length() > 1e-6 ? Math.abs(dv.x) / dv.length() : 0;
+        const kind = speed >= 1.0 && lateral >= 0.6 ? 'beat' : 'bump';
+        // momentum: the player's contact point (its velocity from the tip's, scaled along the blade) against the still
+        // opponent blade
+        const bl = bladeOf(shown.hand, shown.q), len = bl.tip.distanceTo(bl.guard);
+        const s1 = Math.min(1, Math.max(0, ct.at.distanceTo(bl.guard) / len)), r1 = shown.hand.distanceTo(ct.at);
+        const vTip = n > 2 ? tr[n - 1].p.clone().sub(tr[n - 3].p).divideScalar(Math.max(1e-3, tr[n - 1].t - tr[n - 3].t)) : new THREE.Vector3();
+        const rTip = shown.hand.distanceTo(bl.tip), v1 = vTip.multiplyScalar(Math.min(1, r1 / Math.max(0.1, rTip)));
+        const nrm = ct.on.clone().sub(ct.at); if (nrm.lengthSq() < 1e-10) nrm.copy(v1); nrm.normalize();
+        const r2 = Math.min(SWORD_L, ct.on.distanceTo(c.a) + HANDLE - 0.05);   // the opponent blade: from its hands to the contact
+        const imp = bladeImpulse(v1, r1, new THREE.Vector3(), r2, nrm);
+        let knock = null;
+        if (imp) {
+          S.knock = knockOf(imp.dv1, t);                                   // the player's shown sword bounces
+          S.oppKnock = knockOf(imp.dv2, t, kind === 'beat' ? 0.6 : KNOCK_REC);   // the opponent's blade is knocked
+          knock = { impulse_Ns: Math.round(imp.J * 100) / 100, own_cm: Math.round(imp.dv1.length() * KNOCK_T * 1000) / 10, other_cm: Math.round(imp.dv2.length() * KNOCK_T * 1000) / 10 };
+        }
+        lastEvent[c.name] = t; bus.emit({ type: 'parry', kind, t, with: c.name, speed_mps: Math.round(speed * 100) / 100, lateral: Math.round(lateral * 100) / 100, at, ...(knock ? { knock } : {}) });
+      }
+      continue;
+    }
+    if (c.kind !== 'target') continue;                   // the opponent's torso stops the blade but does not score: only the head (and the post)
+    if (scored[c.name] || t - (lastEvent[c.name] || -1e9) < DEBOUNCE) continue;
+    const push = fresh && speed > HIT_SPEED ? null : thrustLands(shown, tracked, ct);
+    if ((fresh && speed > HIT_SPEED) || push !== null) {
+      scored[c.name] = true; lastEvent[c.name] = t;
+      const peak = recentTip(0.3).peak, name = hitKind(push !== null, shown);
+      bus.emit({ type: 'hit', t, target: c.owner, part: c.part, kind: push !== null ? 'thrust' : 'strike', name,
+                 rating: hitRating(name, peak), peak_mps: Math.round(peak * 100) / 100,
+                 speed_mps: Math.round(speed * 100) / 100, ...(push !== null ? { push_m: Math.round(push * 1000) / 1000 } : {}), at });
+    }
   }
   for (const k of Object.keys(touching)) touching[k] = !!now[k];
   for (const k of Object.keys(now)) touching[k] = true;
@@ -657,9 +1383,40 @@ function detectEvents(shown, t) {
 let glowUntil = 0, sparkUntil = 0;
 const spark = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0, depthTest: false }));
 scene.add(spark);
-function vignette(cls) { const fl = $('flash'); fl.className = ''; void fl.offsetWidth; fl.className = cls; }
-bus.on('hit', (ev) => { S.hits++; glowUntil = ev.t + 0.25; vignette('on hit'); });
-bus.on('parry', (ev) => { S.parries++; sparkUntil = ev.t + 0.3; spark.position.fromArray(ev.at); vignette('on parry'); });
+function vignette(cls) {                              // 'on hit' / 'on parry': fade that layer's opacity (compositor only)
+  const el = $(/hit/.test(cls) ? 'flashHit' : 'flashParry');
+  if (el && el.animate) el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 250, easing: 'ease-out' });
+}
+bus.on('hit', (ev) => { S.hits++; glowUntil = ev.t + 0.25; vignette('on hit'); hitPopup(ev); });
+const popups = [];
+function hitPopup(ev) {
+  if (S.modeHook) return;                                // the sandbox only (the exchange modes have their own events)
+  const el = document.createElement('div');
+  el.className = 'hitPop ' + (ev.rating || 'sufficient');
+  const what = ev.name ? ev.name[0].toUpperCase() + ev.name.slice(1) : 'Hit';
+  el.innerHTML = `${what} &middot; ${ev.part}<small>${ev.rating || ''} &middot; ${(ev.peak_mps ?? ev.speed_mps).toFixed(1)} m/s</small>`;
+  $('main').appendChild(el);
+  popups.push({ el, at: new THREE.Vector3(...ev.at), t0: performance.now() / 1000 });
+  while (popups.length > 4) popups.shift().el.remove();
+}
+function updatePopups(now) {
+  const W = $('scene').clientWidth, H = $('scene').clientHeight;
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i], age = now - p.t0;
+    if (age > 2.2) { p.el.remove(); popups.splice(i, 1); continue; }
+    const v = p.at.clone().project(camera);
+    if (v.z > 1) { p.el.style.display = 'none'; continue; }              // behind the camera
+    p.el.style.display = '';                          // transform only: no layout per frame
+    p.el.style.transform = `translate(${((v.x + 1) / 2 * W).toFixed(1)}px, ${((1 - v.y) / 2 * H - 8 - age * 30).toFixed(1)}px) translate(-50%, -100%)`;
+    p.el.style.opacity = String(Math.min(1, 2.5 * (2.2 - age)));
+  }
+}
+bus.on('parry', (ev) => {                              // blade on blade: a beat flashes + names itself, a bump only sparks
+  sparkUntil = ev.t + 0.3; spark.position.fromArray(ev.at);
+  if (ev.kind === 'beat') { S.beats = (S.beats || 0) + 1; vignette('on parry'); hitPopup({ ...ev, name: 'beat', part: 'blade', rating: ev.speed_mps >= 3 ? 'strong' : 'sufficient', peak_mps: ev.speed_mps }); }
+  else S.bumps = (S.bumps || 0) + 1;
+  S.parries++;
+});
 S.bus = bus;
 function updateFlash(now) {
   const g = Math.max(0, (glowUntil - now) / 0.25) * 0.9;
@@ -685,14 +1442,49 @@ function firstBlocked(from, to) {                 // the first sample along from
   }
   return null;
 }
+const wall = { crossed: false, sep: null, inside: false, last: null };
+function sandboxWall(pose) {                          // which side of the opponent's blade the TRACKED blade is on
+  const c = opp.visible ? oppColliders().find((x) => x.kind === 'blade') : null;
+  if (!c) { wall.crossed = false; wall.sep = null; return; }
+  const bl = bladeOf(pose.hand, pose.q), d = segSegDist(bl.guard, bl.tip, c.a, c.b), sep = d.at.clone().sub(d.on);
+  if (d.d - c.r - BLADE_R >= 0) {
+    if (wall.sep && sep.dot(wall.sep) < 0) {
+      let through = wall.inside;
+      if (!through && wall.last) for (let k = 1; k < SWEEP_N && !through; k++) {
+        const u = k / SWEEP_N; through = !!contactOf(wall.last.hand.clone().lerp(pose.hand, u), wall.last.q.clone().slerp(pose.q, u), [c]);
+      }
+      if (through) wall.crossed = !wall.crossed;
+    }
+    wall.sep = sep; wall.inside = false;
+  } else wall.inside = true;
+  wall.last = { hand: pose.hand.clone(), q: pose.q.clone() };
+}
+const sandboxSpring = {};
+function pushOutPose(p0) {                                // the smallest move of the hands that clears the colliders
+  const hand = p0.hand.clone(), q = p0.q.clone();
+  for (let k = 0; k < 8; k++) {
+    const ct = contactOf(hand, q, colliders()); if (!ct) return { hand, q };
+    const n = ct.at.clone().sub(ct.on);
+    if (n.lengthSq() < 1e-10) n.set(0, 0, 1);
+    hand.addScaledVector(n.normalize(), Math.max(0.005, -ct.gap + 0.003));   // the post's hands rule: gap may be > 0
+  }
+  const out = new THREE.Vector3(0, 0, 1);                  // last resort: the hands back toward the player
+  for (let k = 0; k < 60 && penetrates(hand, q); k++) hand.addScaledVector(out, 0.02);
+  return { hand, q };
+}
 function collide(pose, t = performance.now() / 1000) {
   // Fast swings cross a thin shinai between two frames: the MOTION from the last shown pose is checked too, so a
   // blade that ends up beyond the opponent's shinai (touching nothing) is still stopped at it. Once the tracked blade
   // has been clear of everything for RELEASE_S, the held sword snaps back to it (the player has gone round).
+  // (prompt 242) the opponent's blade is a WALL: no timed release; the shown sword stays on its side while the tracked
+  // one went THROUGH the blade (wall.crossed), it goes on only around it (past its tip / hilt)
+  sandboxWall(pose);
+  // (prompt 249) the opponent's blade moved INTO the held pose (a knock): it pushes it aside by the overlap
+  if (freePose && penetrates(freePose.hand, freePose.q)) freePose = pushOutPose(freePose);
   if (!penetrates(pose.hand, pose.q)) {
     if (clearSince === null) clearSince = t;
-    const m = freePose && t - clearSince < RELEASE_S ? firstBlocked(freePose, pose) : null;
-    if (m === null) { freePose = { hand: pose.hand.clone(), q: pose.q.clone() }; return { ...pose, stuck: false }; }
+    const m = freePose && (t - clearSince < RELEASE_S || wall.crossed) ? firstBlocked(freePose, pose) : null;   // the sweep (bodies / post: timed release; the blade: the wall)
+    if (m === null) { wall.crossed = false; freePose = { hand: pose.hand.clone(), q: pose.q.clone() }; return { ...pose, stuck: false }; }
     let lo = m - 1 / SWEEP_N, hi = m;
     for (let k = 0; k < 10; k++) {
       const mid = (lo + hi) / 2;
@@ -704,16 +1496,7 @@ function collide(pose, t = performance.now() / 1000) {
     return shown;
   }
   clearSince = null;
-  if (!freePose || penetrates(freePose.hand, freePose.q)) {        // no free pose to come from: pull the hands back
-    const ct = contactOf(pose.hand, pose.q, colliders());
-    const out = pose.hand.clone().sub(ct ? ct.on : new THREE.Vector3(0, pose.hand.y, -1)); out.y = 0;
-    if (out.lengthSq() < 1e-6) out.set(0, 0, 1);
-    out.normalize();
-    const hand = pose.hand.clone();
-    for (let k = 0; k < 60 && penetrates(hand, pose.q); k++) hand.addScaledVector(out, 0.02);
-    freePose = { hand, q: pose.q.clone() };
-    return { hand, q: pose.q.clone(), stuck: true };
-  }
+  if (!freePose) { freePose = pushOutPose(pose); return { hand: freePose.hand.clone(), q: freePose.q.clone(), stuck: true }; }
   let lo = 0, hi = 1;                                               // lo = free, hi = penetrating
   for (let k = 0; k < 12; k++) {
     const m = (lo + hi) / 2;
@@ -730,10 +1513,15 @@ function collide(pose, t = performance.now() / 1000) {
 }
 function updateAvatar(tracked, t) {
   if (!tracked) return;
-  const pose = collide(tracked, t);
+  const pose = swordFollow(sandboxSpring, tracked, t, (p) => collide(p, t), (p) => penetrates(p.hand, p.q));
+  const kn = knockAt(S.knock, t);                     // momentum: a knock from the last blade contact (prompt 238)
+  if (kn) pose.hand = pose.hand.clone().add(kn);
   S.stuck = pose.stuck;
-  ghost.visible = pose.stuck;
-  if (pose.stuck) { ghost.position.copy(tracked.hand); ghost.quaternion.copy(tracked.q); }
+  // the ghost: the real (tracked) sword while the shown one is held by a blade / body, springs after it, or is
+  // speed-limited (prompts 243, 244)
+  const away = tipOf(tracked).distanceTo(tipOf(pose)) > 0.02;
+  ghost.visible = away && !!(pose.stuck || pose.releasing || pose.limited);
+  if (ghost.visible) { ghost.position.copy(tracked.hand); ghost.quaternion.copy(tracked.q); }
   sword.position.copy(pose.hand);
   sword.quaternion.copy(pose.q);
   // both hands on the handle (it runs from -0.05 to HANDLE - 0.05 along the sword): the right (lead) hand just below
@@ -745,7 +1533,7 @@ function updateAvatar(tracked, t) {
   for (const m of ARM_MESHES) m.visible = withArms;
   for (const [side, target, s] of [['R', handR, 1], ['L', handL, -1]]) {
     if (!withArms) { hands[side].position.copy(target); continue; }     // hands only: on the hilt, no IK
-    const sh = SHOULDER[side].clone(); sh.y += body.position.y;          // the shoulders bob with the body
+    const sh = SHOULDER[side].clone();                                 // fixed shoulders: the arms do not bob
     const r = ik(sh, target, s);
     placeLimb(arms[side][0], sh, r.elbow);
     placeLimb(arms[side][1], r.elbow, r.hand);
@@ -753,8 +1541,8 @@ function updateAvatar(tracked, t) {
   }
   const tip = TIP_LOCAL.clone().applyQuaternion(tracked.q).add(tracked.hand);   // the real (tracked) tip
   S.tipShown = TIP_LOCAL.clone().applyQuaternion(pose.q).add(pose.hand);
-  S.tipTrail.push({ t, p: tip });
-  detectEvents(pose, t);
+  S.tipTrail.push({ t, p: tip, q: tracked.q.clone() });
+  detectEvents(pose, t, tracked);
   while (S.tipTrail.length > TRAIL_N) S.tipTrail.shift();
   const arr = trailGeo.attributes.position.array;
   for (let i = 0; i < TRAIL_N; i++) {
@@ -772,19 +1560,162 @@ function resize() {
 window.addEventListener('resize', resize); resize();
 
 // ------------------------------------------------------------------------------------------------ camera
-async function listCameras() {
-  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+// (prompt 262) the camera list: a Rescan button (asks for camera access once so the browser gives every device's
+// name: Firefox lists one nameless placeholder before that), a name search ("3D", "stereo", "HD"...), re-listing when
+// a camera is plugged in or out, and picking stereo side-by-side mode + a full-frame resolution for the stereo camera
+const STEREO_RE = /3D USB|stereo|sbs|side.?by.?side|ELP|dual/i;
+const isStereoLabel = (lab) => STEREO_RE.test(lab || '');
+async function listCameras(probe = false) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    msg('camMsg', 'this browser has no camera API (use https or localhost)', 'err'); return [];
+  }
+  let devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  // no names / ids yet = no permission: open any camera for a moment to unlock the full list
+  if (probe && !S.stream && devs.every((d) => !d.label || !d.deviceId)) {
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      st.getTracks().forEach((t) => t.stop());
+      devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    } catch (e) { msg('camMsg', `camera access: ${e.name}: ${e.message}`, 'err'); }
+  }
+  S.camDevs = devs;
   const sel = $('camSel'), prev = sel.value || localStorage.getItem('play.cam') || '';
+  const q = ($('camFind') && $('camFind').value.trim()) || '';
+  const shown = q ? devs.filter((d) => (d.label || '').toLowerCase().includes(q.toLowerCase())) : devs;
   sel.innerHTML = '';
-  devs.forEach((d, i) => {
-    const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `camera ${i + 1}`;
+  (shown.length ? shown : devs).forEach((d) => {
+    const o = document.createElement('option'); o.value = d.deviceId;
+    o.textContent = (d.label || `camera ${devs.indexOf(d) + 1}`) + (isStereoLabel(d.label) ? '  [stereo]' : '');
     sel.appendChild(o);
   });
-  if (devs.some((d) => d.deviceId === prev)) sel.value = prev;
-  // the stereo camera reports one device with both eyes side by side; guess stereo from its name
-  const lab = (sel.selectedOptions[0] || {}).textContent || '';
-  if (/3D USB|stereo/i.test(lab) && !localStorage.getItem('play.settings')) $('modeSel').value = 'sbs';
+  if (!devs.length) {
+    const o = document.createElement('option'); o.value = ''; o.textContent = '(no camera found: plug it in, then Rescan)'; sel.appendChild(o);
+  }
+  if (q && shown.length) sel.value = shown[0].deviceId;
+  else if (devs.some((d) => d.deviceId === prev)) sel.value = prev;
+  const named = devs.filter((d) => d.label).length;
+  if ($('camCount')) $('camCount').textContent = !devs.length ? 'no cameras' : named ? `${devs.length} camera${devs.length > 1 ? 's' : ''}`
+    + (devs.some((d) => isStereoLabel(d.label)) ? ' (stereo found)' : '') + (q && !shown.length ? `, none named "${q}"` : '')
+    : `${devs.length} (names hidden until camera access: press Rescan)`;
+  camPicked(false);
   return devs;
+}
+// a camera was chosen: stereo by its name -> side-by-side mode and a full-frame size (a 16:9 request on the 8:3
+// stereo frame is cropped by the browser, cutting off half of each eye); remembers the mode per device
+function camPicked(user) {
+  const sel = $('camSel'), id = sel.value, lab = (sel.selectedOptions[0] || {}).textContent || '';
+  let mode = null;
+  try { mode = localStorage.getItem('play.camMode.' + id); } catch (e) { /* ignore */ }
+  if (!mode && isStereoLabel(lab)) mode = 'sbs';
+  if (!mode && user) mode = 'mono';
+  if (!mode) return;
+  const was = $('modeSel').value;
+  $('modeSel').value = mode;
+  const sbsRes = ['1280x480', '1600x600', '2560x720', '3200x1200'];
+  if (mode === 'sbs' && !sbsRes.includes($('resSel').value)) $('resSel').value = '2560x720';
+  if (mode === 'mono' && sbsRes.includes($('resSel').value)) $('resSel').value = '1280x720';
+  if (was !== mode) $('modeSel').dispatchEvent(new Event('change'));
+  saveSettings();
+}
+if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) {
+  navigator.mediaDevices.addEventListener('devicechange', () => listCameras().catch(() => {}));
+}
+
+// ---- camera exposure: the MediaStream track's exposure controls where the browser exposes them (Chrome / Edge / Android:
+// exposureMode, exposureTime or exposureCompensation; Firefox has none). "Expose for the tag" steers the exposure
+// from the tag's own brightness (S.tagLight: its darkest and brightest 5 %): an emissive phone screen or a lamp-lit
+// print in a dark room is otherwise over-exposed by the camera's auto exposure, which meters the whole dark frame.
+function setupExposure() {
+  const tr = S.stream && S.stream.getVideoTracks()[0];
+  const caps = tr && tr.getCapabilities ? tr.getCapabilities() : {};
+  const modes = caps.exposureMode || [], kind = caps.exposureTime && modes.includes('manual') ? 'exposureTime'
+    : caps.exposureCompensation ? 'exposureCompensation' : null;
+  S.exp = kind ? { tr, kind, range: caps[kind], manual: modes.includes('manual') } : null;
+  $('expBox').style.display = kind ? '' : 'none';
+  $('expNote').innerHTML = kind ? '' : 'This browser does not expose the camera\'s exposure (Firefox); Chrome / Edge show the controls ' +
+    'here. On Linux: <code>v4l2-ctl -d /dev/video0 -c auto_exposure=1 -c exposure_time_absolute=80</code>. With a phone tag: ' +
+    'dim the phone page (its gear menu).';
+  if (!kind) return;
+  const r = S.exp.range, el = $('expVal'), cur = tr.getSettings()[kind];
+  el.min = r.min; el.max = r.max; el.step = r.step || (r.max - r.min) / 100; el.value = cur !== undefined ? cur : (r.min + r.max) / 2;
+  $('expValTxt').textContent = el.value;
+  try { $('expMode').value = localStorage.getItem('play.expMode') || 'auto'; } catch (e) { /* ignore */ }
+  applyExposure();
+}
+async function applyExposure() {
+  if (!S.exp) return;
+  const mode = $('expMode').value, c = {};
+  // LOCK: take the value the camera's auto exposure is using right now and hold it (no more hunting as the tag,
+  // the screen glow or the room changes the metering)
+  if (mode === 'lock' && !S.exp.locked) {
+    const cur = S.exp.tr.getSettings()[S.exp.kind];
+    if (typeof cur === 'number') $('expVal').value = cur;
+    S.exp.locked = true;
+  }
+  if (mode !== 'lock') S.exp.locked = false;
+  const v = parseFloat($('expVal').value);
+  try { localStorage.setItem('play.expMode', mode); } catch (e) { /* ignore */ }
+  if (S.exp.kind === 'exposureTime') {
+    c.exposureMode = mode === 'auto' ? 'continuous' : 'manual';
+    if (mode !== 'auto') c.exposureTime = v;
+  } else c.exposureCompensation = mode === 'auto' ? 0 : v;
+  try { await S.exp.tr.applyConstraints({ advanced: [c] }); $('expValTxt').textContent = mode === 'auto' ? 'auto' : v; }
+  catch (e) { $('expNote').textContent = 'exposure: ' + e.message; }
+}
+setInterval(() => {                                    // "Expose for the tag": black cells < 60, whites not clipped
+  if (!S.exp || $('expMode').value !== 'tag' || !S.tagLight || performance.now() / 1000 - S.tagLight.t > 0.5) return;
+  const { p5, p95 } = S.tagLight, el = $('expVal'), r = S.exp.range;
+  let v = parseFloat(el.value);
+  const span = r.max - r.min, mult = S.exp.kind === 'exposureTime';
+  if (p95 >= 250 || p5 > 70) v = mult ? v * 0.8 : v - span * 0.05;          // washed out: darker
+  else if (p95 < 170) v = mult ? v * 1.2 : v + span * 0.05;                 // dim: brighter
+  else return;
+  el.value = Math.min(r.max, Math.max(r.min, v)); applyExposure();
+}, 400);
+function tagLight(gray, pts, t) {                      // the tag's darkest / brightest 5 % (processing image)
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs))), x1 = Math.min(gray.cols - 1, Math.ceil(Math.max(...xs)));
+  const y0 = Math.max(0, Math.floor(Math.min(...ys))), y1 = Math.min(gray.rows - 1, Math.ceil(Math.max(...ys)));
+  const hist = new Uint32Array(256), d = gray.data, W = gray.cols, step = Math.max(1, Math.floor((x1 - x0) / 60));
+  let n = 0;
+  for (let y = y0; y <= y1; y += step) for (let x = x0; x <= x1; x += step) { hist[d[y * W + x]]++; n++; }
+  if (n < 20) return null;
+  const pct = (q) => { let c = 0; for (let i = 0; i < 256; i++) { c += hist[i]; if (c >= q * n) return i; } return 255; };
+  return { p5: pct(0.05), p95: pct(0.95), t };
+}
+
+// the stereo camera's side-by-side modes (MJPG), asked for one at a time with exact sizes until one comes back as
+// two eyes (wider than 2.4:1); every try is listed in the camera report
+const SBS_SIZES = [[2560, 720], [3200, 1200], [1600, 600], [1280, 480]];
+async function openStereo(id, w, h) {
+  const sizes = [[w, h], ...SBS_SIZES.filter(([a, b]) => a !== w || b !== h)].filter(([a, b]) => a / b > 2.4);
+  for (const [W, H] of sizes) {
+    const c = { video: { width: { exact: W }, height: { exact: H }, resizeMode: 'none' }, audio: false };
+    if (id) c.video.deviceId = { exact: id };
+    try {
+      const st = await navigator.mediaDevices.getUserMedia(c);
+      const g = st.getVideoTracks()[0].getSettings();
+      S.camTried.push(`${W}x${H} -> ${g.width}x${g.height}`);
+      if (g.width / g.height > 2.4) { $('resSel').value = `${g.width}x${g.height}`; return st; }
+      st.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      S.camTried.push(`${W}x${H}: ${e.name}`);
+      if (/NotAllowed|NotReadable|Security/.test(e.name)) throw e;     // no access at all: no point trying more sizes
+    }
+  }
+  return null;
+}
+// what the browser reports for the camera: its name, the size it delivers, the sizes it offers, and what was tried
+function camReport() {
+  const tr = S.stream && S.stream.getVideoTracks()[0];
+  const g = tr ? tr.getSettings() : {}, c = tr && tr.getCapabilities ? tr.getCapabilities() : {};
+  const rng = (r) => (r && r.max ? `${r.min || 0}-${r.max}` : '?');
+  const devs = (S.camDevs || []).map((d) => d.label || '(no name)').join(', ') || 'none';
+  S.camInfo = { label: tr ? tr.label : '', width: g.width, height: g.height, fps: g.frameRate, offers_w: rng(c.width),
+                offers_h: rng(c.height), tried: S.camTried || [], devices: devs };
+  if ($('camDiag')) $('camDiag').textContent = (tr ? `${tr.label}: ${g.width}x${g.height}` + (g.frameRate ? ` @ ${Math.round(g.frameRate)} fps` : '')
+    + ` | offers ${rng(c.width)} x ${rng(c.height)}` : 'no camera open')
+    + (S.camTried && S.camTried.length ? ` | tried ${S.camTried.join(', ')}` : '') + ` | cameras seen: ${devs}`;
 }
 
 async function startCamera() {
@@ -794,32 +1725,62 @@ async function startCamera() {
   const id = $('camSel').value;
   const cons = { video: { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 60 } }, audio: false };
   if (id) cons.video.deviceId = { exact: id };
+  S.camTried = [];
+  const lab = ($('camSel').selectedOptions[0] || {}).textContent || '';
   try {
-    S.stream = await navigator.mediaDevices.getUserMedia(cons);
+    // stereo (prompt 264): ask for the camera's own side-by-side sizes exactly, without the browser's crop / rescale
+    // ("ideal" sizes let Firefox / Chrome hand back a 16:9 crop of the 8:3 frame, cutting each eye in half)
+    if ($('modeSel').value === 'sbs' || isStereoLabel(lab)) S.stream = await openStereo(id, w, h);
+    if (!S.stream) {
+      try { S.stream = await navigator.mediaDevices.getUserMedia(cons); }
+      catch (e) {                   // the chosen camera is gone (unplugged / renumbered): re-list and take the default
+        if (!id || !/NotFound|Overconstrained|NotReadable/.test(e.name)) throw e;
+        delete cons.video.deviceId; S.stream = await navigator.mediaDevices.getUserMedia(cons);
+        msg('camMsg', 'the chosen camera was not found: using the default one', '');
+      }
+    }
   } catch (e) {
     msg('camMsg', `camera: ${e.name}: ${e.message}` + (location.protocol === 'http:' && location.hostname !== 'localhost'
-      ? ' (browsers allow cameras only on https or localhost)' : ''), 'err');
+      ? ' (browsers allow cameras only on https or localhost)' : '')
+      + (/NotReadable/.test(e.name) ? ' (another program is using this camera: close it, e.g. a tracker or a video call)' : ''), 'err');
+    camReport();
     return;
   }
   await listCameras();
-  if (id) $('camSel').value = id;
+  const got = (S.stream.getVideoTracks()[0].getSettings() || {}).deviceId || id;
+  if (got && [...$('camSel').options].some((o) => o.value === got)) $('camSel').value = got;
   try { localStorage.setItem('play.cam', $('camSel').value); } catch (e) { /* ignore */ }
   const v = $('video'); v.srcObject = S.stream; await v.play();
+  // a side-by-side stereo frame is about 8:3 (2 x 4:3); a mono 16:9 / 4:3 frame is not
+  const ar = v.videoWidth / v.videoHeight;
+  if ($('modeSel').value === 'mono' && ar > 2.4) {
+    $('modeSel').value = 'sbs'; $('modeSel').dispatchEvent(new Event('change'));
+    S.sbsAuto = ' | the frame is ' + v.videoWidth + 'x' + v.videoHeight + ': two eyes side by side, switched to stereo';
+  } else S.sbsAuto = '';
+  if ($('modeSel').value === 'sbs' && ar < 2.4) S.sbsAuto = ` | stereo mode but the frame is ${v.videoWidth}x${v.videoHeight} (not two eyes side by side): pick the stereo camera or mono`;
+  try { localStorage.setItem('play.camMode.' + $('camSel').value, $('modeSel').value); } catch (e) { /* ignore */ }
+  camReport();
+  setupExposure();
   S.mode = $('modeSel').value;
   S.vh = v.videoHeight; S.eyeW = S.mode === 'sbs' ? v.videoWidth / 2 : v.videoWidth;
-  S.procW = Math.min(parseInt($('procW').value, 10), S.eyeW);
+  S.procAuto = $('procW').value === 'auto';
+  S.procW = Math.min(S.procAuto ? 960 : parseInt($('procW').value, 10), S.eyeW);
   S.scale = S.procW / S.eyeW;
+  applyDepthCal();
+  applyKfTune();
   let note = '';
   if (S.mode === 'sbs') {
     try { S.calib = await (await fetch('/api/play/calibration')).json(); if (S.calib.error) throw new Error(S.calib.error); }
     catch (e) { S.calib = null; note = ' | no stereo calibration on the server: using the left eye only'; }
     if (S.calib) {
       const [cw, ch] = S.calib.size, ax = S.eyeW / cw, ay = S.vh / ch;
-      if (Math.abs(ax - ay) / ax > 0.02) note = ` | ${S.eyeW}x${S.vh} per eye has another aspect than the calibration (${cw}x${ch}): a cropped mode, depth will be off`;
+      if (Math.abs(ax - ay) / ax > 0.02) note = ` | ${S.eyeW}x${S.vh} per eye has another aspect than the calibration (${cw}x${ch}): treated as a centred crop of it (fine for the 3D USB Camera; recalibrate at this size if poses look off)`;
     }
   } else S.calib = null;
   makeDetector();
-  const ov = $('overlay'); ov.width = v.videoWidth; ov.height = v.videoHeight;
+  if (S.pendingProfile || S.profile) applyProfile(S.pendingProfile || S.profile);   // a sword profile chosen earlier
+  sizeOverlay();
+  note += S.sbsAuto || '';
   msg('camMsg', `${v.videoWidth}x${v.videoHeight} ${S.mode === 'sbs' ? '(2 eyes)' : ''}${note}`, note ? '' : 'ok');
   $('stopCam').disabled = false; $('recBtn').disabled = false;
   S.running = true;
@@ -841,8 +1802,33 @@ function scheduleFrame() {
 }
 
 // ------------------------------------------------------------------------------------------------ per frame
+// Processing width "auto": detection time grows with the pixels (OpenCV.js, headless: 960 px 29 ms, 640 px 18 ms,
+// 480 px 13 ms per frame; the camera gives 33 ms per frame at 30 fps, and the sessions processed only 21-23 fps at 960).
+// A big tag (a phone close by: 150-260 px) does not need 960 px; small printed tags do. The width follows the largest
+// tag's FULL-resolution size with hysteresis: >= 220 px -> 480, >= 110 -> 640, else 960 (lost: back to 960).
+function autoProcWidth(e) {
+  if (!S.procAuto || S.mode !== 'mono') return;
+  const side = e && e.seen ? e.side / S.scale : 0, now = performance.now() / 1000;
+  let want = side >= 220 ? 480 : side >= 110 ? 640 : 960;
+  if (want > S.procW && side > 0 && side >= (S.procW === 480 ? 198 : 99)) want = S.procW;    // hysteresis (10 %)
+  if (!e || !e.seen) want = now - (S.lastSeenT || 0) > 0.5 ? 960 : S.procW;
+  else S.lastSeenT = now;
+  want = Math.min(want, S.eyeW);
+  if (want !== S.procW) { S.procW = want; S.scale = S.procW / S.eyeW; }
+}
+// ONE step from a controller pose to the scene, shared by every input (the camera / tag pipeline in onFrame, the
+// phone's gyro + fingers in mobFrame) and every page (sandbox, record, their /-mobile versions): easing, then the
+// exchange engine (S.modeHook, play_record.js) or the sandbox (updateAvatar: collisions, hits, popups). A fix here or
+// below reaches all of them; an input only has to produce {hand, q} in the avatar frame.
+function stepSword(raw, t, meas) {
+  S.frameEvents = [];
+  const pose = easePose(raw, t);
+  const tip = S.modeHook ? S.modeHook(pose, t, meas) : updateAvatar(pose, t);
+  return { pose, tip };
+}
 function onFrame(mediaTime) {
   if (!S.running) return;
+  S.frameNo++;
   const t = performance.now() / 1000;
   const v = $('video');
   const t0 = performance.now();
@@ -850,19 +1836,20 @@ function onFrame(mediaTime) {
   if (S.mode === 'sbs') eyes.push(detectEye(v, 1));
   const det = (performance.now() - t0);
   S.detMs = S.detMs ? 0.9 * S.detMs + 0.1 * det : det;
+  autoProcWidth(eyes[0]);
   S.visibleIds = [...new Set(eyes.flatMap((e) => e.visible || []))];
   const meas = fuse(eyes);
   if (meas) filterPose(meas, t);
+  else if (imuCoast(t)) { /* the phone's gyro carries the orientation */ }
   else if (S.filt.p && t - S.filt.tPrev > 0.5) S.filt.p = null;
   S.last = { t, mediaTime, eyes, meas, detMs: det };
   S.frameTimes.push(t); while (S.frameTimes.length > 30) S.frameTimes.shift();
   if (S.frameTimes.length > 1) S.fps = (S.frameTimes.length - 1) / (S.frameTimes[S.frameTimes.length - 1] - S.frameTimes[0]);
-  drawOverlay(v, eyes);
-  if (S.pendingNeutral && S.filt.p && meas) { S.neutral = { p: S.filt.p.slice(), q: S.filt.q.clone(), auto: false }; S.pendingNeutral = false; }
-  S.frameEvents = [];
-  const pose = (S.filt.p && t - S.filt.tPrev < 0.5) ? controllerPose() : null;
-  const tip = S.modeHook ? S.modeHook(pose, t, meas) : updateAvatar(pose, t);
-  if (S.recording && tip) record(t, mediaTime, eyes, meas, pose, tip, det);
+  const o0 = performance.now(); drawOverlay(v, eyes);
+  S.overlayMs = S.overlayMs ? 0.9 * S.overlayMs + 0.1 * (performance.now() - o0) : performance.now() - o0;
+  if (S.pendingNeutral && S.filt.p && meas) { S.neutral = { p: S.filt.p.slice(), q: S.filt.q.clone(), auto: false }; S.pendingNeutral = false; S.backAvg = undefined; }
+  const { pose, tip } = stepSword((S.filt.p && t - S.filt.tPrev < (S.filt.coasting ? IMU_COAST : 0.5)) ? controllerPose() : null, t, meas);
+  if (S.recording) record(t, mediaTime, eyes, meas, tip ? pose : null, tip, det);   // EVERY processed frame (no pose: no hand / tip)
   hud(meas, pose);
   notice(t, meas);
   scheduleFrame();
@@ -889,12 +1876,13 @@ function drawMeyer(g, eye0) {
   g.save();
   g.fillStyle = 'rgba(242, 165, 22, 0.10)';
   g.beginPath(); g.moveTo(...tl); g.lineTo(...tr); g.lineTo(...br); g.lineTo(...bl); g.closePath(); g.fill();
-  g.lineWidth = Math.max(2, g.canvas.width / 450); g.strokeStyle = 'rgba(242, 165, 22, 0.6)';
+  const VW = $('video').videoWidth || g.canvas.width;
+  g.lineWidth = VW / 450; g.strokeStyle = 'rgba(242, 165, 22, 0.6)';
   for (const [a, b] of [[tl, tr], [tr, br], [br, bl], [bl, tl], [tl, br], [tr, bl], [top, bot], [lft, rgt]]) {
     g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
   }
   const pxcm = Math.hypot(tr[0] - tl[0], tr[1] - tl[1]) / side / 100;
-  g.fillStyle = 'rgba(242, 165, 22, 0.9)'; g.font = `${Math.round(g.canvas.width / 60)}px monospace`;
+  g.fillStyle = 'rgba(242, 165, 22, 0.9)'; g.font = `${Math.max(10, Math.round(g.canvas.width / 60))}px monospace`;
   g.save(); g.setTransform(1, 0, 0, 1, 0, 0);       // the label in screen space, top-left (the square is centred)
   g.fillText(`Meyer square: ${(side * 100).toFixed(0)} cm of hand motion at ${(C[2] * 100).toFixed(0)} cm ` +
              `= ${meyerSize().toFixed(2)} m on the avatar  (${pxcm.toFixed(1)} px/cm)`, 10, Math.round(g.canvas.width / 60) + 8);
@@ -912,7 +1900,7 @@ const meyer3d = new THREE.Group(); avatar.add(meyer3d);
   meyer3d.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xf2a516, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false })));
 }
 function updateMeyer3d() {
-  meyer3d.visible = $('meyerOn').checked;
+  meyer3d.visible = $('meyerOn').checked && !(FPV.on && FPV.owner().group === avatar);   // not around your own eyes
   meyer3d.scale.setScalar(meyerSize());
   meyer3d.position.set(HAND_REST.x, HAND_REST.y + MEYER_UP, HAND_REST.z);   // hands' depth, facing the view camera
 }
@@ -923,15 +1911,27 @@ function label(g, txt, x, y) {
   if (!mirrored()) { g.fillText(txt, x, y); return; }
   const m = g.getTransform();
   const X = m.a * x + m.c * y + m.e, Y = m.b * x + m.d * y + m.f;      // where (x, y) lands on the canvas
-  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.fillText(txt, X, Y); g.restore();
+  const K = Math.abs(m.d) || 1;                                           // keep the scale, drop the mirror
+  g.save(); g.setTransform(K, 0, 0, K, X, Y); g.fillText(txt, 0, 0); g.restore();
 }
+// The camera view is drawn at its DISPLAYED size (x devicePixelRatio), not the video's: a 1280x720 canvas redrawn
+// every frame and shown 480 px wide cost ~7x the pixels for nothing. Everything is still drawn in video-pixel
+// coordinates, through a scale k = canvas width / video width.
+function sizeOverlay() {
+  const ov = $('overlay'), v = $('video'); if (!v.videoWidth) return;
+  const css = ov.clientWidth || 480, dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(160, Math.min(v.videoWidth, Math.round(css * dpr)));
+  if (ov.width !== w) { ov.width = w; ov.height = Math.round(w * v.videoHeight / v.videoWidth); }
+}
+window.addEventListener('resize', sizeOverlay);
 function drawOverlay(v, eyes) {
-  const ov = $('overlay'), g = ov.getContext('2d');
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  if (mirrored()) g.setTransform(-1, 0, 0, 1, ov.width, 0);
-  g.drawImage(v, 0, 0, ov.width, ov.height);
+  const ov = $('overlay'), g = ov.getContext('2d'), VW = v.videoWidth || ov.width, k = ov.width / VW;
+  if (S.frameNo % 30 === 0) sizeOverlay();
+  g.setTransform(k, 0, 0, k, 0, 0);
+  if (mirrored()) g.setTransform(-k, 0, 0, k, ov.width, 0);
+  g.drawImage(v, 0, 0, VW, v.videoHeight);
   drawMeyer(g, eyes[0]);
-  const lw = Math.max(2, ov.width / 400);
+  const lw = Math.max(1.5 / k, VW / 400);
   for (const e of eyes) {
     const ox = e.eye * S.eyeW, s = 1 / S.scale;
     for (const m of e.markers || []) {
@@ -969,12 +1969,34 @@ function notice(t, meas) {
     `${S.tagIdsText || 'any'}. Press "Use visible tags" to track ${n > 1 ? 'them as one plate' : 'it'}.`;
   el.classList.add('show');
 }
-function eventText(ev) { return ev.type === 'hit' ? `HIT ${ev.target} ${ev.part} ${ev.speed_mps} m/s` : `PARRY ${ev.speed_mps} m/s`; }
+function eventText(ev) { return ev.type === 'hit' ? `HIT ${ev.target} ${ev.part} ${ev.speed_mps} m/s` : `${(ev.kind || 'parry').toUpperCase()} ${ev.speed_mps} m/s`; }
 function layoutLine() {
   const L = S.layout, ids = Object.keys(L.rel);
   if (ids.length < 2) return '';
   const locked = ids.filter((i) => L.rel[i].locked).length, learning = ids.filter((i) => !L.rel[i].locked);
   return `plate: ${locked}/${ids.length} tags locked (origin ${L.ref})` + (learning.length ? `, learning ${learning.join(',')}` : '');
+}
+// hints for the feel of the control (session 20261206113437: played 90 deg from the neutral, 22-43 cm from the camera)
+function gripHint() {
+  const f = S.filt, now = performance.now() / 1000;
+  if (!f.p || !f.q || !S.neutral || now - f.tPrev > 0.3) { S.farSince = null; return ''; }
+  const off = 2 * Math.acos(Math.min(1, Math.abs(f.q.dot(neutralQ())))) * 180 / Math.PI;
+  S.farSince = off > 60 ? (S.farSince || now) : null;
+  S.depthAvg = S.depthAvg ? 0.97 * S.depthAvg + 0.03 * f.p[2] : f.p[2];
+  const tips = [];
+  if (S.farSince && now - S.farSince > 3) tips.push($('neutralMode').value === 'held'
+    ? `${off.toFixed(0)} deg from neutral for a while: hold your guard and press N` + (S.phone ? ' (or tap Set neutral on the phone)' : '')
+    : S.profile ? `the ${S.profile} is ${off.toFixed(0)} deg from the middle guard for a while (fine in a guard; the hands' place: N)`
+    : `the tag is ${off.toFixed(0)} deg from upright-facing-the-camera: hold it upright and flush, or set Neutral orientation to "as held"`);
+  // hands mostly BEHIND the neutral (further from the camera than at N): it was set with the hands pushed forward,
+  // so the avatar can hardly reach (session 20261206115046: neutral at 30 cm, played at 34 cm; 20261206115930: neutral
+  // at 36 cm, played 33 cm: 10 hits)
+  const back = f.p[2] - S.neutral.p[2];
+  S.backAvg = S.backAvg === undefined ? back : 0.98 * S.backAvg + 0.02 * back;
+  if (S.backAvg > 0.06 && !S.neutral.auto) tips.push(`you play ${(S.backAvg * 100).toFixed(0)} cm behind your neutral: set it again with the hands drawn back (N)`);
+  if (S.depthAvg < 0.4) tips.push(`tag ${(S.depthAvg * 100).toFixed(0)} cm from the camera: hold it 50-70 cm away for room to move`);
+  if (S.neutralFromPhone && now - S.neutralFromPhone < 2) tips.push('neutral set from the phone');
+  return tips.join('\n');
 }
 function hud(meas, pose) {
   const f = S.filt;
@@ -983,13 +2005,24 @@ function hud(meas, pose) {
   if (n > 2) { const a = S.tipTrail[n - 3], b = S.tipTrail[n - 1]; speed = a.p.distanceTo(b.p) / Math.max(1e-3, b.t - a.t); }
   const lines = [
     `fps ${S.fps.toFixed(0)}   detect ${S.detMs.toFixed(1)} ms   OpenCV.js ${S.cvSource === CV_URLS[0] ? 'local' : 'CDN'}`,
+    document.body.classList.contains('simple') ? '' : `cost per frame: detect ${S.detMs.toFixed(1)} ms (${S.procW} px${S.last && S.last.eyes[0].roi ? ', box' : ''})  camera view ${(S.overlayMs || 0).toFixed(1)} ms  3D render ${(S.renderMs || 0).toFixed(1)} ms`,
     `tags ${S.dictName.replace('DICT_', '')}:${S.tagIdsText || 'any'}  ${meas ? 'SEEN (' + meas.src + (S.last.eyes[0].nUsed > 1 ? `, ${S.last.eyes[0].nUsed} tags` : '') + ')' : 'not seen'}`,
     S.visibleIds.length ? `in view: ${idsText(S.visibleIds)}` + (meas ? '' : '   -> "Use visible tags"') +
       (S.last && S.last.eyes[0].duplicates ? `   (${S.last.eyes[0].duplicates} repeated-id cop${S.last.eyes[0].duplicates > 1 ? 'ies' : 'y'} ignored)` : '') : '',
     layoutLine(),
-    f.p ? `hilt ${f.p.map((x) => (x * 100).toFixed(0)).join(' ')} cm (camera)` : '',
+    f.p ? `hilt ${f.p.map((x) => (x * 100).toFixed(0)).join(' ')} cm (camera)   ` +
+          ($('filterSel').value === 'euro' ? 'One-Euro' : `Kalman, ${S.kfRejects || 0} glitches skipped`) : '',
+    S.tagLight && performance.now() / 1000 - S.tagLight.t < 0.5 ? `tag light: black ${S.tagLight.p5} / white ${S.tagLight.p95}` +
+      (S.tagLight.p95 >= 250 && S.tagLight.p5 > 70 ? '  OVER-EXPOSED (dim the phone / lower the exposure)' : S.tagLight.p95 < 150 ? '  DARK (more light)' : '') : '',
+    gripHint(),
+    S.phone && S.rtc && S.rtc.state === 'failed' && Object.keys(S.rtc.remote).every((k) => k.endsWith('mdns'))
+      ? 'direct link failed: the phone offers only hidden .local addresses and this Wi-Fi seems to block device-to-device traffic: try the phone\'s hotspot (laptop on it)' : '',
+    S.phone ? `phone link: ${S.link.state} via ${rtcOpen() ? 'DIRECT (WebRTC' + (S.rtc.stats ? `: ${S.rtc.stats.local}->${S.rtc.stats.remote}, network round trip ${S.rtc.stats.rtt_ms ?? '?'} ms` : '') + ')' : 'server relay' + (S.rtc ? ' (direct: ' + S.rtc.state + ')' : '')}` + (S.link.median !== undefined ? ` (delay ${S.link.median.toFixed(0)} ms, p90 ${S.link.p90.toFixed(0)}` +
+      (S.link.phoneMedian !== undefined ? `; phone<->server round trip ${S.link.phoneMedian.toFixed(0)} ms` : '') + `, longest gap ${S.link.maxGap.toFixed(0)} ms)` : '') : '',
+    S.phone ? `phone tag ${S.phone.tag_id}: ` + (S.imu ? `IMU ${S.imu.rate.toFixed(0)} Hz, ` +
+      (imuFresh() ? (S.filt.coasting ? 'tag lost: GYRO ONLY' : 'gyro fused') : 'stale') : 'waiting for IMU') : '',
     pose ? `tip speed ${speed.toFixed(1)} m/s${S.neutral && S.neutral.auto ? '   press N to set neutral' : ''}` : '',
-    (S.hits || S.parries) ? `hits: ${S.hits}   parries: ${S.parries}` + (S.events.length ? `   last: ${eventText(S.events[S.events.length - 1])}` : '') : '',
+    (S.hits || S.parries) ? `hits: ${S.hits}   beats: ${S.beats || 0}   bumps: ${S.bumps || 0}` + (S.events.length ? `   last: ${eventText(S.events[S.events.length - 1])}` : '') : '',
     S.recording ? `REC ${S.recording.frames.length} frames  ${(S.last.t - S.recording.t0).toFixed(1)} s` : '',
   ];
   $('hud').textContent = lines.filter(Boolean).join('\n');
@@ -1010,11 +2043,14 @@ function startRecording() {
                 fov_deg: S.mode === 'mono' ? parseFloat($('fov').value) : null,
                 calibration: S.calib ? S.calib.file : null, intrinsics_eye0: intrinsics(0).K,
                 intrinsics_eye1: S.mode === 'sbs' ? intrinsics(1).K : null,
-                track_settings: S.stream ? S.stream.getVideoTracks()[0].getSettings() : null },
-      tag: { dict: S.dictName, ids: S.tagIdsText, auto_detect: S.autoInfo || null, id: S.tagIds && S.tagIds.size === 1 ? [...S.tagIds][0] : null, size_m: S.tagM,
+                track_settings: S.stream ? S.stream.getVideoTracks()[0].getSettings() : null, open: S.camInfo || null },
+      phone: S.phone ? { phone_id: S.phone.phone_id, tag_id: S.phone.tag_id, name: S.phone.name, size_mm: S.phone.size_mm,
+                         doc: 'frames[].imu = the phone gyro (rad/s, tag frame) fused into the Kalman filter; imu_coast = 1: tag not seen, orientation from the gyro' } : null,
+      tag: { dict: S.dictName, ids: S.tagIdsText, profile: S.profile, auto_detect: S.autoInfo || null, id: S.tagIds && S.tagIds.size === 1 ? [...S.tagIds][0] : null, size_m: S.tagM,
              layout: null },
-      controller: { gain: parseFloat($('gain').value), smoothing: parseFloat($('smooth').value),
-                    neutral: S.neutral ? { p: S.neutral.p, q: S.neutral.q.toArray() } : null },
+      controller: { gain: parseFloat($('gain').value), smoothing: parseFloat($('smooth').value), filter: $('filterSel').value,
+                    neutral: S.neutral ? { p: S.neutral.p, q: S.neutral.q.toArray() } : null,
+                    neutral_orientation: $('neutralMode').value, neutral_q_used: neutralQ().toArray() },
       video: null,
       opponent_mirror: { distance_m: OPP_D, pose: 'still, middle guard (mirror of the avatar)', shown_at_start: opp.visible },
       events_doc: 'frames[].events: {type: parry | hit, t (s), with / target + part, speed_mps (tracked tip), at (avatar ' +
@@ -1025,7 +2061,7 @@ function startRecording() {
                      'the shown sword was held at the post surface (hand / q_sword / tip stay the TRACKED pose, tip_shown = shown tip)' },
       frames_doc: 't s since start; mt video media time; seen; src L|R|LR; px corners per eye (full-res pixels, eye-local); ' +
                   'p_cam m and q_cam xyzw = fused tag pose in the left camera frame (OpenCV axes; stereo: the two eyes\' IPPE poses averaged, src L*/R* = one eye kept because they disagreed); p_tri = stereo-triangulated tag centre (check); hand / q_sword / tip = ' +
-                  'avatar frame (three.js: x right, y up, -z forward, m); det_ms; n_tags = tags in the plate solve. px = per eye a list of {id, c: 4 corners}; ' +
+                  'avatar frame (three.js: x right, y up, -z forward, m; absent with no_pose = 1: every processed frame is recorded, fn = the page\'s frame counter); det_ms; n_tags = tags in the plate solve. px = per eye a list of {id, c: 4 corners}; ' +
                   'the pose is that of the plate (the reference tag meta.tag.layout.ref, with the other tags placed by meta.tag.layout). intrinsics_eye* are for the PROCESSING image ' +
                   '(proc_width wide); multiply by width_per_eye / proc_width for full-resolution pixels.',
     },
@@ -1080,12 +2116,29 @@ function stopFeed(rec) {
 }
 function record(t, mt, eyes, meas, pose, tip, det) {
   const f = { t: r6(t - S.recording.t0), mt: mt !== undefined ? r6(mt) : null, seen: !!meas, src: meas ? meas.src : '',
-              det_ms: r2(det) };
+              det_ms: r2(det), fn: S.frameNo };              // fn: the page's frame counter (a gap in fn = frames processed but not recorded)
   f.px = eyes.map((e) => (e.markers && e.markers.length
     ? e.markers.map((m) => ({ id: m.id, c: m.pts.map(([x, y]) => [r2(x / S.scale), r2(y / S.scale)]) })) : null));
   f.n_tags = eyes[0].nUsed || 0;
+  // (prompt 259) the tag setup changed during the recording (Auto-detect, a sword profile, new ids / size): marked on
+  // the frame where it happened; meta.tag holds the final setup and meta.tag.at_start the first one
+  const cfg = `${S.dictName}|${S.tagIdsText}|${S.tagM}|${S.profile || ''}`;
+  if (S.recording.cfg !== undefined && S.recording.cfg !== cfg) f.tag_cfg = { dict: S.dictName, ids: S.tagIdsText, size_m: S.tagM, profile: S.profile };
+  S.recording.cfg = cfg;
+  if (eyes[0].err !== undefined) f.plate_err_px = r2(eyes[0].err);      // processing-image px
+  if (meas && S.tagLight && performance.now() / 1000 - S.tagLight.t < 0.2) f.tag_light = [S.tagLight.p5, S.tagLight.p95];   // black / white level
+  f.proc_w = S.procW;
+  if (eyes[0] && eyes[0].roi) f.roi = 1;
+  if (S.phone && typeof S.phoneDim === 'number') f.phone_dim = S.phoneDim;
+  if (S.imu && S.phone) { f.imu = { w: S.imu.w.map(r6), age_ms: Math.round((performance.now() / 1000 - S.imu.tRecv) * 1000), fused: S.link.ok ? 1 : 0 }; if (S.filt.coasting) f.imu_coast = 1; }
+  if (S.phone) f.link_via = rtcOpen() ? 'direct' : 'relay';
+  if (rtcOpen() && S.rtc.stats) f.rtc = S.rtc.stats;
+  else if (S.rtc && S.frameNo % 30 === 0) f.rtc_try = { state: S.rtc.state, ice: S.rtc.ice.slice(), local: S.rtc.local, remote: S.rtc.remote };
+  if (S.phone && S.link.median !== undefined) f.link_ms = [Math.round(S.link.median), Math.round(S.link.p90), S.link.phoneMedian !== undefined ? Math.round(S.link.phoneMedian) : null];
+  if (S.filt.qual !== undefined && $('filterSel').value !== 'euro') f.kf_quality = r2(S.filt.qual);
   if (meas) { f.p_cam = meas.p.map(r6); f.q_cam = matToQuat(meas.R).toArray().map(r6); if (meas.pTri) f.p_tri = meas.pTri.map(r6); }
-  if (pose) { f.hand = pose.hand.toArray().map(r6); f.q_sword = pose.q.toArray().map(r6); f.tip = tip.toArray().map(r6); }
+  if (pose && tip) { f.hand = pose.hand.toArray().map(r6); f.q_sword = pose.q.toArray().map(r6); f.tip = tip.toArray().map(r6); }
+  else f.no_pose = 1;                                   // the tag lost longer than the filter / gyro can carry
   if (pose && S.stuck) { f.stuck = 1; f.tip_shown = S.tipShown.toArray().map(r6); }
   if (S.frameEvents.length) f.events = S.frameEvents.map((e) => ({ ...e, t: r6(e.t - S.recording.t0) }));
   if (opp.visible) f.opponent = 1;
@@ -1142,6 +2195,11 @@ function layoutJson() {
 async function saveSession(rec, partial) {
   if (!rec) return;
   rec.meta.tag.layout = layoutJson();
+  const tg = rec.meta.tag, now = { dict: S.dictName, ids: S.tagIdsText, profile: S.profile, size_m: S.tagM };
+  if (['dict', 'ids', 'profile', 'size_m'].some((k) => tg[k] !== now[k])) {   // changed while recording: the final setup
+    if (!tg.at_start) tg.at_start = { dict: tg.dict, ids: tg.ids, profile: tg.profile, size_m: tg.size_m };
+    Object.assign(tg, now);
+  }
   try { await tx('readwrite', (st) => st.put({ meta: rec.meta, frames: rec.frames, partial, uploaded: false })); }
   catch (e) { msg('recMsg', 'could not save locally: ' + e.message, 'err'); }
 }
@@ -1225,6 +2283,24 @@ async function upload(id) {
   } catch (e) { msg('recMsg', 'upload failed (press Upload again to resume): ' + e.message, 'err'); }
   renderSessions();
 }
+// Upload / flush (prompt 234): every session saved in this browser (not the one being recorded) goes to the server,
+// then the ones the server confirmed are removed here, with their feed pieces; a failed one stays for the next try
+async function flushSessions() {
+  const live = S.recording ? S.recording.meta.session_id : null;
+  const list = (await allSessions()).filter((x) => x.meta.session_id !== live);
+  if (!list.length) { msg('recMsg', 'nothing saved in this browser', 'ok'); if (MOBILE) mobNote('nothing to upload', 4); return; }
+  if (MOBILE) mobNote(`uploading ${list.length} session${list.length > 1 ? 's' : ''} ...`, 60);
+  for (const x of list) if (!x.uploaded) await upload(x.meta.session_id);
+  const after = (await allSessions()).filter((x) => x.meta.session_id !== live);
+  const done = after.filter((x) => x.uploaded), left = after.filter((x) => !x.uploaded);
+  for (const x of done) {
+    await tx('readwrite', (st) => st.delete(feedRange(x.meta.session_id)), 'chunks');
+    await tx('readwrite', (st) => st.delete(x.meta.session_id));
+  }
+  const txt = `uploaded + cleared ${done.length} session${done.length === 1 ? '' : 's'} from this browser` + (left.length ? `; ${left.length} failed, kept here (try again)` : '');
+  msg('recMsg', txt, left.length ? 'err' : 'ok'); if (MOBILE) mobNote(txt, 6);
+  renderSessions();
+}
 async function download(id) {
   const s = await getSession(id);
   const a = document.createElement('a');
@@ -1261,29 +2337,436 @@ async function uploadTagPhoto(file) {
         (others ? ` (also in the photo: ${others})` : ''), 'ok');
   } catch (e) { msg('tagMsg', 'tag detection failed: ' + e.message, 'err'); }
 }
+// ---- Calibrate depth (mono): a single camera gets distance from the tag's size in the image and the field of view,
+// which is only GUESSED (65 deg); a wrong guess scales every distance and every push toward the camera. Holding the
+// tag at a MEASURED distance fixes it: depth from solvePnP is proportional to the focal length, so
+// f_new = f_old * d_measured / z_solved (averaged over 1 s; this works with a slightly tilted tag, unlike the tag's
+// pixel size). Session 20261206115046 was calibrated with the box still at its 60 cm default while the phone was at
+// ~34 cm: every distance after it was 76 % too far. So the distance has no default, the result is sanity-checked, it
+// is remembered per camera, and logged as a session event.
+const FOV_DEFAULT = 65;
+function camKey() { const tr = S.stream && S.stream.getVideoTracks()[0]; return tr ? (tr.label || 'camera') + '|' + S.eyeW + 'x' + S.vh : null; }
+// (prompt 270) the Kalman filter's tuning from /play-calibrate, per camera: process-noise scales {qP, qR} (S.kfTune)
+function kfTunes() { try { return JSON.parse(localStorage.getItem('play.kfTune') || '{}'); } catch (e) { return {}; } }
+function applyKfTune() {
+  const c = kfTunes()[camKey()];
+  S.kfTune = c ? { qP: c.qP, qR: c.qR } : null;
+}
+function saveKfTune(t) {
+  const all = kfTunes(); if (t) all[camKey()] = { ...t, at: new Date().toISOString() }; else delete all[camKey()];
+  try { localStorage.setItem('play.kfTune', JSON.stringify(all)); } catch (e) { /* ignore */ }
+  applyKfTune();
+}
+function depthCals() { try { return JSON.parse(localStorage.getItem('play.depthCal') || '{}'); } catch (e) { return {}; } }
+function applyDepthCal() {                            // on camera start: this camera's own calibration, if any
+  const c = depthCals()[camKey()];
+  if (S.mode === 'mono' && c) { $('fov').value = c.fov; $('fovVal').textContent = (+c.fov).toFixed(1); }
+  depthStatus();
+}
+function depthStatus() {
+  const el = $('depthStatus'); if (!el) return;
+  const c = S.running ? depthCals()[camKey()] : null;
+  const calibrated = !!c || S.mode === 'sbs';
+  el.innerHTML = S.mode === 'sbs' ? 'Depth: from the stereo calibration.'
+    : c ? `Depth: calibrated for this camera (field of view ${(+c.fov).toFixed(1)}&deg;, at ${c.dist_cm} cm).`
+    : `Depth: <b>not calibrated</b> (field of view guessed ${$('fov').value}&deg;): distances and forward reach may be off.`;
+  $('fovCal').classList.toggle('adv', calibrated);      // Simple mode shows the button until this camera is calibrated
+}
 function calibrateDepth() {
-  // mono: the tag held at a known distance -> the field of view that makes solvePnP agree
-  const e = S.last && S.last.eyes[0];
-  if (!e || !e.seen) { msg('ctlMsg', 'hold the tag facing the camera, seen, then press Calibrate depth', 'err'); return; }
   if (S.mode !== 'mono') { msg('ctlMsg', 'stereo uses the calibration file; depth calibration is for mono', 'err'); return; }
-  const d = parseFloat($('calDist').value) / 100, f = e.side * d / S.tagM;
-  const fov = 2 * Math.atan((S.procW / 2) / f) * 180 / Math.PI;
-  $('fov').value = Math.round(fov); $('fovVal').textContent = $('fov').value; saveSettings();
-  msg('ctlMsg', `field of view set to ${fov.toFixed(1)} deg (tag ${(e.side / S.scale).toFixed(0)} px at ${d * 100} cm)`, 'ok');
+  $('calDist').value = ''; $('calMsg').textContent = ''; $('calDlg').style.display = 'block'; $('calDist').focus();
+}
+async function runDepthCal() {
+  const d = parseFloat($('calDist').value) / 100;
+  if (!(d >= 0.15 && d <= 3)) { msg('calMsg', 'type the distance you measured (15-300 cm)', 'err'); return; }
+  if (!S.running) { msg('calMsg', 'start the camera first', 'err'); return; }
+  msg('calMsg', 'hold still ...', '');
+  const zs = [], t0 = performance.now();
+  while (performance.now() - t0 < 1000) {               // the raw solved depth of the tag, 1 s
+    await new Promise((r) => setTimeout(r, 40));
+    const m = S.last && S.last.meas; if (m) zs.push(m.p[2]);
+  }
+  if (zs.length < 8) { msg('calMsg', 'the tag was not seen steadily: hold it in view, facing the camera', 'err'); return; }
+  zs.sort((a, b) => a - b);
+  const z = zs[Math.floor(zs.length / 2)], spread = zs[Math.floor(zs.length * 0.9)] - zs[Math.floor(zs.length * 0.1)];
+  if (spread > 0.1 * z) { msg('calMsg', `the tag moved (${(spread * 100).toFixed(0)} cm over the second): hold it still and retry`, 'err'); return; }
+  const fovOld = parseFloat($('fov').value) * Math.PI / 180, fOld = (S.procW / 2) / Math.tan(fovOld / 2);
+  const f = fOld * d / z, fov = 2 * Math.atan((S.procW / 2) / f) * 180 / Math.PI;
+  if (!(fov >= 35 && fov <= 100)) {
+    msg('calMsg', `that gives a field of view of ${fov.toFixed(0)} deg, which no webcam has: check the distance (the tag was solved at ${(z * 100).toFixed(0)} cm with the current setting) and the tag size`, 'err');
+    return;
+  }
+  $('fov').value = fov.toFixed(1); $('fovVal').textContent = fov.toFixed(1); saveSettings();
+  const all = depthCals(); all[camKey()] = { fov: +fov.toFixed(2), dist_cm: Math.round(d * 100), tag_m: S.tagM, at: new Date().toISOString() };
+  try { localStorage.setItem('play.depthCal', JSON.stringify(all)); } catch (e) { /* ignore */ }
+  const ev = { type: 'calibrate_depth', t: performance.now() / 1000, fov_before: +(fovOld * 180 / Math.PI).toFixed(2), fov: +fov.toFixed(2),
+               dist_m: d, solved_before_m: +z.toFixed(3), tag_m: S.tagM };
+  S.events.push(ev); S.frameEvents.push(ev);
+  if (S.recording) S.recording.meta.depth_calibration = ev;
+  msg('calMsg', `done: field of view ${fov.toFixed(1)} deg (was ${(fovOld * 180 / Math.PI).toFixed(1)}); the tag was at ${(z * 100).toFixed(0)} cm before, now ${(d * 100).toFixed(0)} cm`, 'ok');
+  depthStatus();
+}
+function resetDepthCal() {
+  $('fov').value = FOV_DEFAULT; $('fovVal').textContent = FOV_DEFAULT; saveSettings();
+  const all = depthCals(); delete all[camKey()];
+  try { localStorage.setItem('play.depthCal', JSON.stringify(all)); } catch (e) { /* ignore */ }
+  msg('calMsg', `reset to the ${FOV_DEFAULT} deg guess`, 'ok'); depthStatus();
 }
 
 // ------------------------------------------------------------------------------------------------ wiring
+// ------------------------------------------------------------------------------------------------ mobile controller
+// /play-record-mobile and /play-sandbox-mobile: no camera, no tag. The phone itself is the hilt:
+//   orientation  the phone's orientation sensor (gyro-fused: RelativeOrientationSensor where the browser has it, else
+//                deviceorientation), relative to the pose at Neutral (= the middle guard), x rotation gain
+//   pan / depth  ONE finger dragged on the 3D view: left / right = the hands sideways, up = forward (extend), down = back
+//   height       the see-through slider on the left edge (left thumb; it stays where you leave it), or TWO fingers
+//                dragged up / down; and an arm model: the hands rise as the blade goes up and back over
+//                the shoulder (a wind-up), as real hands do (the phone has no way to know where the hands are)
+// Moving the phone itself through space does nothing: its accelerometer cannot give a position (double integration
+// drifts metres within seconds), so translation comes from the fingers only.
+const MOBILE_M = location.pathname.match(/^\/play-(record|sandbox)-mobile\/?$/) || (/^\/play-tutorial\/?$/.test(location.pathname) ? [0, 'tutorial'] : null);
+const MOBILE = !!MOBILE_M, MOBILE_MODE = MOBILE_M ? MOBILE_M[1] : null;   // 'record' | 'sandbox' | 'tutorial' (play_tutorial.js)
+const MOB = { on: false, q: null, qN: null, qM: null, src: '', n: 0, tN: 0, rate: 0, tLast: 0,
+              base: new THREE.Vector3(), elev: 0, elevPtr: null, ptr: new Map(), lastTap: 0, tPose: 0, tipPrev: null, speed: 0 };
+const MOB_PAN = 0.40, MOB_DEPTH = 0.50, MOB_H = 0.35;      // m per drag of half the screen's short side (x scale)
+const MOB_LIM = { x: [-0.45, 0.45], y: [-0.25, 0.45], z: [-0.55, 0.20] };   // hand offsets (avatar: -z = forward)
+const D2R = Math.PI / 180;
+const mobVal = (id, d) => { const v = parseFloat(($(id) || {}).value); return Number.isFinite(v) ? v : d; };
+function clampOff(v) {
+  v.x = Math.min(MOB_LIM.x[1], Math.max(MOB_LIM.x[0], v.x));
+  v.y = Math.min(MOB_LIM.y[1], Math.max(MOB_LIM.y[0], v.y));
+  v.z = Math.min(MOB_LIM.z[1], Math.max(MOB_LIM.z[0], v.z));
+  return v;
+}
+function mobSample(q) {                                    // device -> earth (x east, y north, z up)
+  MOB.q = q; MOB.n++; MOB.tLast = performance.now() / 1000;
+  if (MOB.tLast - MOB.tN >= 1) { MOB.rate = MOB.n / (MOB.tLast - MOB.tN); MOB.n = 0; MOB.tN = MOB.tLast; }
+  if (!MOB.qN) mobNeutral();
+}
+function mobNeutral() {                                    // this orientation = the middle guard; hands back to rest
+  if (!MOB.q) { msg('mobMsg', 'no orientation yet: tap Motion first', 'err'); return false; }
+  MOB.qN = MOB.q.clone();
+  // forward = where the back of the phone points (screen toward you), levelled; held flat: where its top points
+  const back = new THREE.Vector3(0, 0, -1).applyQuaternion(MOB.q), top = new THREE.Vector3(0, 1, 0).applyQuaternion(MOB.q);
+  let f = new THREE.Vector3(back.x, back.y, 0);
+  if (f.length() < 0.5) f = new THREE.Vector3(top.x, top.y, 0);
+  f.normalize();
+  const up = new THREE.Vector3(0, 0, 1), right = f.clone().cross(up);
+  MOB.qM = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, f.clone().negate())).invert();   // earth -> avatar
+  mobGuard(); MOB.glide = 'pending';
+  dispatchEvent(new CustomEvent('shinai-neutral', { detail: { turn: true } }));   // the record page drops its snap offset
+  S.ease = null;
+  msg('mobMsg', 'neutral set: the phone as held now = the middle guard', 'ok');
+  return true;
+}
+// the hands back to the guard: also re-anchors fingers still down (a side switch mid-drag: lifting that thumb used
+// to add the whole drag back on, 55 cm forward at the next start pose - prompt 250)
+function mobGuard() { MOB.base.set(0, 0, 0); mobElevSet(0); for (const p of MOB.ptr.values()) { p.x0 = p.x; p.y0 = p.y; } }
+// (prompt 270) move the hands by d (avatar frame of the fencer, m) as if the fingers had dragged them: the base offset
+// (x, z) and the height slider (y), within the reach limits. -> the part actually applied. The record page's snap
+// uses it, so a start pose far from the guard (the end of a lunge) is reached through the finger offset and a swipe
+// brings the hands back on the same scale, instead of a fixed snap offset the limits could not undo (wvm8zt tempos 3-5:
+// snaps of 53-77 cm, and pulling back stopped 20 cm behind the snapped pose)
+function mobShift(d) {
+  const b0 = MOB.base.clone(), e0 = MOB.elev;
+  MOB.base.x += d.x; MOB.base.z += d.z; clampOff(MOB.base);
+  mobElevSet(MOB.elev + d.y);
+  // the total offset (base + elevation) is clamped as a whole too: keep the elevation inside what is left
+  return new THREE.Vector3(MOB.base.x - b0.x, MOB.elev - e0, MOB.base.z - b0.z);
+}
+function dragOff() {                                       // the offset of the fingers down now, since they landed
+  const P = [...MOB.ptr.values()], o = new THREE.Vector3();
+  if (!P.length) return o;
+  const u = 0.5 * Math.min(innerWidth, innerHeight) / mobVal('mobScale', 1);
+  const dx = P.reduce((s, p) => s + p.x - p.x0, 0) / P.length, dy = P.reduce((s, p) => s + p.y - p.y0, 0) / P.length;
+  o.x = dx / u * MOB_PAN;
+  if (P.length === 1) o.z = dy / u * MOB_DEPTH;             // finger up (dy < 0) = forward (-z)
+  else o.y = -dy / u * MOB_H;                              // two fingers up = hands up
+  return o;
+}
+function foldDrag() { MOB.base = clampOff(MOB.base.add(dragOff())); for (const p of MOB.ptr.values()) { p.x0 = p.x; p.y0 = p.y; } }
+function mobPointer(e) {
+  e.preventDefault();
+  const now = performance.now() / 1000;
+  if (e.type === 'pointerdown') {
+    foldDrag();
+    try { e.target.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    MOB.ptr.set(e.pointerId, { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: now, sx: e.clientX, sy: e.clientY });
+  } else if (e.type === 'pointermove') {
+    const p = MOB.ptr.get(e.pointerId); if (p) { p.x = e.clientX; p.y = e.clientY; }
+  } else {                                                 // up / cancel
+    const p = MOB.ptr.get(e.pointerId); if (!p) return;
+    p.x = e.clientX; p.y = e.clientY;
+    foldDrag(); MOB.ptr.delete(e.pointerId);
+    const tap = now - p.t0 < 0.25 && Math.hypot(p.x - p.sx, p.y - p.sy) < 12;
+    if (tap && !MOB.ptr.size) {                            // double tap: the hands back to the guard
+      if (now - MOB.lastTap < 0.35) { mobGuard(); MOB.glide = 'pending'; MOB.lastTap = 0; dispatchEvent(new CustomEvent('shinai-neutral', { detail: { turn: false } })); } else MOB.lastTap = now;
+    }
+  }
+}
+// the height slider (left thumb): drag it up / down = the hands up / down, relative (touching does not jump); it holds
+// its height when you let go (also in 'glide back' mode); double-tap on the view / Neutral puts it back to 0
+function mobElevSet(v) {
+  MOB.elev = Math.min(MOB_LIM.y[1], Math.max(MOB_LIM.y[0], v));
+  const el = $('mElev'); if (!el) return;
+  const H = el.clientHeight, k = el.querySelector('.knob'), z = el.querySelector('.zero'), span = MOB_LIM.y[1] - MOB_LIM.y[0];
+  const yOf = (e) => (MOB_LIM.y[1] - e) / span * (H - 36);   // top of the knob, px
+  k.style.top = `${yOf(MOB.elev)}px`; z.style.top = `${yOf(0) + 18}px`;
+}
+function mobElevPointer(e) {
+  e.preventDefault(); e.stopPropagation();
+  const el = $('mElev');
+  if (e.type === 'pointerdown') {
+    if (MOB.elevPtr !== null) return;
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    MOB.elevPtr = { id: e.pointerId, y0: e.clientY, e0: MOB.elev }; el.classList.add('on');
+  } else if (MOB.elevPtr && e.pointerId === MOB.elevPtr.id) {
+    const span = MOB_LIM.y[1] - MOB_LIM.y[0], px = Math.max(40, el.clientHeight - 36);
+    // the full track = the full height range, x the finger distance scale
+    mobElevSet(MOB.elevPtr.e0 - (e.clientY - MOB.elevPtr.y0) / px * span * mobVal('mobScale', 1));
+    if (e.type !== 'pointermove') { MOB.elevPtr = null; el.classList.remove('on'); }
+  }
+}
+function mobPose(t) {
+  if (!MOB.q || !MOB.qN) return null;
+  const qW = MOB.q.clone().multiply(MOB.qN.clone().invert());                        // the turn since neutral (earth)
+  const qRel = scaleTurn(MOB.qM.clone().multiply(qW).multiply(MOB.qM.clone().invert()), mobVal('mobRotGain', 1.5));
+  const q = qRel.multiply(Q_NEUTRAL);
+  if ($('mobRelease') && $('mobRelease').value === 'return' && !MOB.ptr.size) {   // let go: the hands glide back
+    const dt = Math.min(0.1, t - (MOB.tPose || t)); MOB.base.multiplyScalar(Math.exp(-dt / 0.15));
+  }
+  MOB.tPose = t;
+  const off = clampOff(MOB.base.clone().add(dragOff()).add(new THREE.Vector3(0, MOB.elev, 0)));
+  // arm model: the hands rise as the blade points up (vs the guard) and further as it goes back over the shoulder
+  const d = new THREE.Vector3(0, 1, 0).applyQuaternion(q), d0 = new THREE.Vector3(0, 1, 0).applyQuaternion(Q_NEUTRAL);
+  const lift = Math.min(0.45, Math.max(-0.15, mobVal('mobArm', 1) * (0.45 * (d.y - d0.y) + 0.25 * Math.max(0, d.z))));
+  MOB.lift = lift; MOB.off = off;
+  // (prompt 252) the blade turns about the TOP hand (the right / lead hand just below the tsuba), not the pommel: that
+  // hand stays where the fingers put it and the pommel swings, as in a real cut (before, the pommel was the pivot and
+  // the top hand, guard and the whole blade swept around it)
+  const top = HANDLE - 0.05 - 0.06, up0 = new THREE.Vector3(0, 1, 0);
+  const pivot = HAND_REST.clone().addScaledVector(up0.clone().applyQuaternion(Q_NEUTRAL), top).add(new THREE.Vector3(off.x, off.y + lift, off.z));
+  return mobGlide({ hand: pivot.addScaledVector(up0.applyQuaternion(q), -top), q }, t);
+}
+// (prompt 254) Neutral / double-tap: the sword GLIDES back to the guard (NEUT_V m/s, NEUT_W deg/s) and the phone keeps
+// steering it meanwhile. Before, the pose jumped there in one frame and the speed limiter swept the blade through
+// at 12 m/s, into the other blade (session 20261209024934_r9lyaw, 11.63 s: 172 deg / 31 cm in one frame, then bound)
+const NEUT_V = 1.2, NEUT_W = 240;
+function mobGlide(p, t) {
+  const g = MOB.glide, last = MOB.lastPose;
+  MOB.lastPose = { hand: p.hand.clone(), q: p.q.clone(), t };
+  if (!g) { MOB.lastPose.out = p; return p; }
+  if (g === 'pending') {
+    if (!last || !last.out) { MOB.glide = null; return p; }
+    MOB.glide = { dh: last.out.hand.clone().sub(p.hand), dq: last.out.q.clone().multiply(p.q.clone().invert()), t };
+  }
+  const e = MOB.glide, dt = Math.max(0, Math.min(0.1, t - e.t)); e.t = t;
+  const L = e.dh.length(); if (L > 0) e.dh.multiplyScalar(Math.max(0, L - NEUT_V * dt) / L);
+  const a = 2 * Math.acos(Math.min(1, Math.abs(e.dq.w))) * 180 / Math.PI;
+  if (a > 0.01) e.dq = new THREE.Quaternion().slerp(e.dq, Math.max(0, a - NEUT_W * dt) / a);
+  if (e.dh.length() < 1e-4 && a < 0.05) { MOB.glide = null; MOB.lastPose.out = p; return p; }
+  const out = { hand: p.hand.clone().add(e.dh), q: e.dq.clone().multiply(p.q) };
+  MOB.lastPose.out = out;
+  return out;
+}
+function mobFrame() {
+  if (!MOB.on) return;
+  const t = performance.now() / 1000;
+  S.frameNo = (S.frameNo || 0) + 1;
+  S.frameTimes.push(t); while (S.frameTimes.length > 30) S.frameTimes.shift();
+  if (S.frameTimes.length > 1) S.fps = (S.frameTimes.length - 1) / (S.frameTimes[S.frameTimes.length - 1] - S.frameTimes[0]);
+  const { pose, tip: tipT } = stepSword(mobPose(t), t, null);
+  if (S.recording) mobRecord(t, pose, tipT);
+  if (pose) {
+    const tip = TIP_LOCAL.clone().applyQuaternion(pose.q).add(pose.hand);
+    if (MOB.tipPrev) MOB.speed = 0.8 * MOB.speed + 0.2 * tip.distanceTo(MOB.tipPrev.p) / Math.max(1e-3, t - MOB.tipPrev.t);
+    MOB.tipPrev = { p: tip, t };
+  }
+  mobHud(t);
+  requestAnimationFrame(mobFrame);
+}
+function mobHud(t) {
+  const o = MOB.off || new THREE.Vector3(), cm = (x) => (x * 100).toFixed(0);
+  const stale = MOB.q && t - MOB.tLast > 0.5;
+  $('hud').textContent = [
+    MOB.q ? `motion: ${MOB.src} ${MOB.rate.toFixed(0)} Hz${stale ? '  (NO NEW READINGS)' : ''}   fps ${S.fps.toFixed(0)}` : 'tap Motion to start',
+    MOB.q ? `hands: side ${cm(o.x)}  fwd ${cm(-o.z)}  up ${cm(o.y)} + arm ${cm(MOB.lift || 0)} cm   tip ${MOB.speed.toFixed(1)} m/s` : '',
+    S.recording ? `REC ${(t - S.recording.t0).toFixed(1)} s` : (MOB.note && t < MOB.noteUntil ? MOB.note : ''),
+    !S.modeHook && (S.hits || S.parries) ? `hits: ${S.hits}   beats: ${S.beats || 0}   bumps: ${S.bumps || 0}` +
+      (S.events.length ? `   last: ${eventText(S.events[S.events.length - 1])}` : '') : '',
+  ].filter(Boolean).join('\n');
+}
+// sandbox sessions from the phone: the same session format and upload as the camera sandbox (no camera, no feed);
+// play_hits.py picks their hits up like any other session's
+function mobRecord(t, pose, tip) {
+  const f = { t: r6(t - S.recording.t0), fn: S.frameNo, seen: !!(MOB.q && t - MOB.tLast < 0.5), src: 'phone' };
+  if (pose && tip) { f.hand = pose.hand.toArray().map(r6); f.q_sword = pose.q.toArray().map(r6); f.tip = tip.toArray().map(r6); }
+  else f.no_pose = 1;
+  if (pose && S.stuck) { f.stuck = 1; f.tip_shown = S.tipShown.toArray().map(r6); }
+  if (MOB.q) f.dev_q = MOB.q.toArray().map(r6);
+  if (MOB.off) f.fingers = { n: MOB.ptr.size, off: MOB.off.toArray().map(r6), elev: r6(MOB.elev), arm_lift: r6(MOB.lift || 0) };
+  if (S.frameEvents.length) f.events = S.frameEvents.map((e) => ({ ...e, t: r6(e.t - S.recording.t0) }));
+  if (opp.visible) f.opponent = 1;
+  S.recording.frames.push(f);
+}
+function mobNote(txt, s = 5) { MOB.note = txt; MOB.noteUntil = performance.now() / 1000 + s; }
+async function mobRecToggle() {
+  if (S.recording) {                                      // stop: saved in this browser, then uploaded
+    const id = S.recording.meta.session_id;
+    $('mRec').textContent = 'Rec'; $('mRec').classList.remove('primary');
+    await stopRecording();
+    mobNote('uploading the session ...', 30);
+    await upload(id);
+    mobNote($('recMsg').textContent, 6);
+    return;
+  }
+  if (!MOB.on) { msg('mobMsg', 'tap Motion first', 'err'); mobNote('tap Motion first'); return; }
+  const id = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14) + '_' + Math.random().toString(36).slice(2, 8);
+  S.recording = {
+    t0: performance.now() / 1000, frames: [],
+    meta: {
+      session_id: id, app_version: VERSION, created: new Date().toISOString(), player: $('player').value.trim(),
+      user_agent: navigator.userAgent, synthetic_opponent: opp.visible, opponent: opp.visible ? 'mirror avatar (still)' : 'post',
+      input: inputMeta(), camera: { mode: 'phone', label: 'none: phone motion + touch (/play-sandbox-mobile)' },
+      tag: { dict: '', ids: '', layout: null }, phone: null, video: null,
+      controller: { filter: 'phone-gyro', rot_gain: mobVal('mobRotGain', 1.5), arm_model: mobVal('mobArm', 1),
+                    drag_scale: mobVal('mobScale', 1), release: $('mobRelease').value },
+      opponent_mirror: { distance_m: OPP_D, pose: 'still, middle guard (mirror of the avatar)', shown_at_start: opp.visible },
+      target: { type: 'post', x: POST.x, z: POST.z, radius_m: POST.r, height_m: POST.h, hit_min_tip_speed_mps: HIT_SPEED },
+      events_doc: 'frames[].events: {type: hit | parry (kind beat | bump), t (s), target + part, kind, name, rating, speed_mps, at}; judged on the SHOWN sword',
+      frames_doc: 'phone page (no camera): t s since start; seen = orientation readings fresh; hand / q_sword / tip = avatar frame ' +
+                  '(three.js: x right, y up, -z forward, m); dev_q = the phone orientation (device -> earth, xyzw); fingers = ' +
+                  '{n down, off = hand offset from the fingers (m, avatar frame), arm_lift = the arm model\'s height (m)}',
+    },
+  };
+  $('mRec').textContent = 'Stop'; $('mRec').classList.add('primary');
+  autosaveTimer = setInterval(() => saveSession(S.recording, true), 5000);
+}
+function startOrientationEvents() {
+  if (MOB.doOn) return;
+  MOB.doOn = true; MOB.src = 'deviceorientation';
+  window.addEventListener('deviceorientation', (e) => {
+    if (e.alpha === null || e.beta === null) return;
+    // W3C: device -> earth = Rz(alpha) Rx(beta) Ry(gamma) = three.js Euler order 'ZXY'
+    mobSample(new THREE.Quaternion().setFromEuler(new THREE.Euler(e.beta * D2R, e.gamma * D2R, e.alpha * D2R, 'ZXY')));
+  });
+}
+async function mobStart() {
+  if (MOB.on) {                                          // Neutral; in a record countdown it is the SNAP (prompt 255):
+    const snap = window.__playAPI && window.__playAPI.snapHook;   // the pose held now becomes the start pose
+    if (!(snap && snap())) mobNeutral();             // the record page folds the snap's hand offset into the fingers (mobShift)
+    return;
+  }
+  try {                                                    // iOS: the permission must be asked from a tap
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') MOB.permNote = 'motion access was not granted: allow Motion & Orientation for this site (iOS: Settings > Safari)';
+    }
+  } catch (e) { msg('mobMsg', 'motion access failed: ' + e.message + ' (the page must be opened over https)', 'err'); return; }
+  let sensor = false;
+  if ('RelativeOrientationSensor' in window) {            // gyro + accelerometer only: no compass jumps near metal
+    try {
+      const s = new window.RelativeOrientationSensor({ frequency: 60, referenceFrame: 'device' });
+      s.addEventListener('reading', () => { const [x, y, z, w] = s.quaternion; mobSample(new THREE.Quaternion(x, y, z, w)); });
+      s.addEventListener('error', () => { try { s.stop(); } catch (e) { /* ignore */ } startOrientationEvents(); });
+      s.start(); MOB.sensor = s; MOB.src = 'gyro sensor'; sensor = true;
+    } catch (e) { sensor = false; }
+  }
+  if (!sensor) startOrientationEvents();
+  setTimeout(() => { if (!MOB.q) { if (MOB.src !== 'deviceorientation') startOrientationEvents(); setTimeout(() => { if (!MOB.q) msg('mobMsg', MOB.permNote || 'no orientation readings: this browser / device has no gyro access (open the page over https on a phone)', 'err'); }, 1500); } }, 1000);
+  try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen(); } catch (e) { /* iOS: none */ }
+  try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('portrait'); } catch (e) { /* lock rotation by hand */ }
+  MOB.on = true; S.running = true; MOB.tN = performance.now() / 1000;
+  $('mMotion').textContent = 'Neutral'; $('mMotion').classList.remove('primary');
+  msg('mobMsg', 'hold the phone in your guard (screen toward you) and tap Neutral if it is not', 'ok');
+  requestAnimationFrame(mobFrame);
+}
+function mobInit() {
+  document.body.classList.add('mobile');
+  const sandbox = MOBILE_MODE === 'sandbox';
+  document.title = sandbox ? 'Play Sandbox (mobile)' : 'Play Record (mobile)';
+  if (MOBILE_MODE === 'tutorial') {                       // play_tutorial.js drives the page: the sandbox, then the record engine
+    document.title = 'Play Tutorial (phone)';
+    document.querySelector('#side h1').textContent = 'Play tutorial';
+    document.querySelector('#side .sub').textContent = 'Learn to fence with the phone as the hilt, step by step.';
+    for (const id of ['mStart', 'mTempo', 'mEnd', 'mPlay']) $(id).style.display = 'none';
+  } else if (sandbox) {                                   // hit the post / the still mirror opponent: no exchange buttons
+    document.querySelector('#side h1').textContent = 'Play sandbox (mobile)';
+    document.querySelector('#side .sub').textContent = 'Practice cuts and thrusts on the post (or the still opponent) with the phone as the hilt.';
+    for (const id of ['mStart', 'mTempo', 'mEnd', 'mPlay']) $(id).style.display = 'none';
+    $('mOpp').style.display = '';
+    const syncOpp = () => { $('mOpp').textContent = opp.visible ? 'Opponent' : 'Post'; };
+    $('mOpp').onclick = () => { $('oppBtn').click(); syncOpp(); }; syncOpp();
+    $('mRec').style.display = ''; $('mRec').onclick = mobRecToggle;
+    const rf = $('recBtn').closest('fieldset');            // the sessions list (Upload / Download) in the drawer
+    rf.style.display = ''; rf.querySelector('legend').textContent = 'Sessions (Rec on the bar; uploaded when you stop)';
+    $('recBtn').closest('.row').style.display = 'none';
+    for (const id of ['feedSel']) { $(id).style.display = 'none'; const l = document.querySelector(`label[for="${id}"]`); if (l) l.style.display = 'none'; }
+    $('recMsg').textContent = 'Sessions stay in this browser until uploaded (Rec -> Stop uploads at once).';
+    const ua = document.createElement('button'); ua.textContent = 'Upload / flush: send every saved session, then clear them here'; ua.style.width = '100%';
+    ua.onclick = flushSessions;
+    $('sessions').before(ua);
+  }
+  // the target distance belongs in the phone drawer (the controller panel is hidden here)
+  const od = $('oppDist'), odl = document.querySelector('label[for="oppDist"]');
+  if (od && odl) { $('mobilePanel').insertBefore(od, $('mobMsg')); $('mobilePanel').insertBefore(odl, od); }
+  const pd = $('postDist'), pdl = document.querySelector('label[for="postDist"]');
+  if (sandbox && pd && pdl) { $('mobilePanel').insertBefore(pd, $('mobMsg')); $('mobilePanel').insertBefore(pdl, pd); }
+  const keepRec = sandbox ? $('recBtn').closest('fieldset') : null;   // the sandbox's sessions list stays
+  for (const fs of document.querySelectorAll('#side fieldset')) if (!['recordPanel', 'mobilePanel'].includes(fs.id) && fs !== keepRec) fs.style.display = 'none';
+  $('mobilePanel').style.display = '';
+  $('uiMode').style.display = 'none'; document.body.classList.remove('simple');
+  const sc = $('scene');
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) sc.addEventListener(ev, mobPointer, { passive: false });
+  sc.addEventListener('contextmenu', (e) => e.preventDefault());
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) $('mElev').addEventListener(ev, mobElevPointer, { passive: false });
+  $('mMotion').onclick = mobStart;
+  const proxy = { mStart: 'rdStart', mTempo: 'rdEndTempo', mEnd: 'rdEnd', mPlay: 'rdPlay' };
+  for (const [m, r] of Object.entries(proxy)) $(m).onclick = () => $(r).click();
+  if (!sandbox && MOBILE_MODE !== 'tutorial') { $('mUpload').style.display = ''; $('mUpload').onclick = () => { mobNote('uploading ...', 30); $('rdSync').click(); }; }
+  $('side').prepend($('mClose'));                         // inside the drawer (#main is its own stacking layer)
+  $('mMenu').onclick = () => document.body.classList.toggle('drawer');
+  $('mClose').onclick = () => document.body.classList.remove('drawer');
+  bindRange('mobScale', 'mobScaleVal'); bindRange('mobArm', 'mobArmVal'); bindRange('mobRotGain', 'mobRotGainVal');
+  $('mobRelease').addEventListener('change', saveSettings);
+  setFpv(true);
+  resize(); window.addEventListener('orientationchange', () => setTimeout(() => { resize(); mobElevSet(MOB.elev); }, 300));
+  window.addEventListener('resize', () => mobElevSet(MOB.elev)); mobElevSet(0);
+  $('hud').textContent = 'tap Motion to start';
+}
+const inputMeta = () => (MOBILE
+  ? { source: 'phone motion + touch', page: location.pathname, orientation: MOB.src, rot_gain: mobVal('mobRotGain', 1.5), arm_model: mobVal('mobArm', 1),
+      drag_scale: mobVal('mobScale', 1), release: ($('mobRelease') || {}).value || 'stay' }
+  : { source: 'aruco tag', tag: { dict: S.dictName, ids: S.tagIdsText, profile: S.profile }, phone_imu: !!S.phone });
 function bindRange(id, out, fmt = (v) => v) { const f = () => { $(out).textContent = fmt($(id).value); saveSettings(); }; $(id).addEventListener('input', f); f(); }
 function init() {
   for (const d of DICTS) { const o = document.createElement('option'); o.value = d; o.textContent = d.replace('DICT_', ''); $('dictSel').appendChild(o); }
   loadSettings();
-  bindRange('fov', 'fovVal'); bindRange('gain', 'gainVal'); bindRange('smooth', 'smoothVal');
+  loadProfiles();
+  $('swordProfile').addEventListener('change', () => { const v = $('swordProfile').value; if (v) applyProfile(v); else { applyProfile(''); resetLayout(); } });
+  bindRange('fov', 'fovVal'); bindRange('gain', 'gainVal'); bindRange('rotGain', 'rotGainVal'); bindRange('smooth', 'smoothVal'); bindRange('ease', 'easeVal');
   const modeVis = () => { $('monoOpts').style.display = $('modeSel').value === 'mono' ? '' : 'none'; };
   $('modeSel').addEventListener('change', () => { modeVis(); saveSettings(); }); modeVis();
   for (const id of ['dictSel', 'tagId', 'tagMm']) $(id).addEventListener('change', () => { saveSettings(); if (S.cv) makeDetector(); });
-  for (const id of ['procW', 'resSel', 'player', 'calDist', 'token', 'feedSel']) $(id).addEventListener('change', saveSettings);
+  $('plateModel').addEventListener('change', () => { saveSettings(); resetLayout(); msg('tagMsg', 'plate model changed: the layout is learned again', 'ok'); });
+  for (const id of ['procW', 'resSel', 'player', 'token', 'feedSel']) $(id).addEventListener('change', saveSettings);
+  // one-time migration (the guided depth calibration): the old one-click calibration could leave a wrong field of view
+  // in the settings (session 20261206115046), and processing width "auto" is the new default
+  try {
+    if (!localStorage.getItem('play.v4')) {
+      if (!Object.keys(depthCals()).length) { $('fov').value = FOV_DEFAULT; $('fovVal').textContent = FOV_DEFAULT; }
+      $('procW').value = 'auto'; saveSettings(); localStorage.setItem('play.v4', '1');
+    }
+    if (!localStorage.getItem('play.v5')) {             // (prompt 276) the training post back to its 1.35 m default once
+      $('postDist').value = POST_D_DEFAULT; saveSettings(); localStorage.setItem('play.v5', '1');
+    }
+  } catch (e) { /* ignore */ }
   $('startCam').onclick = startCamera; $('stopCam').onclick = stopCamera;
+  $('neutralMode').addEventListener('change', () => { saveSettings(); S.ease = null; });
   $('neutral').onclick = setNeutral; $('fovCal').onclick = calibrateDepth;
+  $('calGo').onclick = runDepthCal; $('calReset').onclick = resetDepthCal; $('calClose').onclick = () => { $('calDlg').style.display = 'none'; };
+  $('calDist').addEventListener('keydown', (e) => { if (e.key === 'Enter') runDepthCal(); });
+  depthStatus();
   $('showTag').onclick = showTag;
   $('autoDetect').onclick = autoDetect;
   $('noticeUse').onclick = () => { $('useVisible').click(); $('notice').classList.remove('show'); };
@@ -1295,7 +2778,7 @@ function init() {
     $('tagId').value = idsText(ids); saveSettings(); makeDetector();
     S.pendingNeutral = true;                        // this pose = the middle guard, as with Auto-detect
     msg('tagMsg', `using ${idsText(ids)}` + (ids.length > 1 ? ' as one plate: turn it slowly so every tag is learned' : '') +
-        '; this pose = neutral (N to set it again)', 'ok');
+        '; ' + neutralNote() + ' (N to set it again)', 'ok');
   };
   $('resetLayout').onclick = () => { resetLayout(); msg('tagMsg', 'plate layout cleared: it is learned again from the next frames', 'ok'); };
   $('resetView').onclick = resetView;
@@ -1306,6 +2789,23 @@ function init() {
     try { localStorage.setItem('play.opp', on ? '1' : '0'); } catch (e) { /* ignore */ }
   };
   $('oppBtn').onclick = () => setOpp(!opp.visible);
+  // Simple (default): camera, Auto-detect, Set neutral, Record / the exchange buttons; Advanced: every control
+  const setUiMode = (m) => {
+    document.body.classList.toggle('simple', m !== 'advanced');
+    for (const b of document.querySelectorAll('#uiMode button')) b.classList.toggle('on', b.dataset.m === (m === 'advanced' ? 'advanced' : 'simple'));
+    try { localStorage.setItem('play.uiMode', m); } catch (e) { /* ignore */ }
+  };
+  for (const b of document.querySelectorAll('#uiMode button')) b.onclick = () => setUiMode(b.dataset.m);
+  try { setUiMode(localStorage.getItem('play.uiMode') || 'simple'); } catch (e) { setUiMode('simple'); }
+  $('expMode').addEventListener('change', applyExposure);
+  $('oppDist').addEventListener('input', () => { setOppDistance(parseFloat($('oppDist').value)); saveSettings(); });
+  setOppDistance(parseFloat($('oppDist').value));
+  $('postDist').addEventListener('input', () => { setPostDistance(parseFloat($('postDist').value)); saveSettings(); });
+  setPostDistance(parseFloat($('postDist').value));
+  $('expVal').addEventListener('input', () => { if ($('expMode').value === 'auto') $('expMode').value = 'manual'; applyExposure(); });
+  $('filterSel').addEventListener('change', () => { S.filt = { p: null, q: null, tPrev: 0, dp: null }; S.kfRejects = 0; saveSettings(); });
+  $('fpvBtn').onclick = () => setFpv(!FPV.on);
+  try { setFpv(localStorage.getItem('play.fpv') !== '0'); } catch (e) { setFpv(true); }   // default: on
   try { setOpp(localStorage.getItem('play.opp') === '1'); } catch (e) { setOpp(false); }
   bindRange('meyerSize', 'meyerSizeVal', (v) => parseFloat(v).toFixed(2));
   try { $('mirrorCam').checked = localStorage.getItem('play.mirror') !== '0'; } catch (e) { /* ignore */ }
@@ -1321,29 +2821,54 @@ function init() {
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.key === 'n' || e.key === 'N') setNeutral();
+    if (e.key === 'v' || e.key === 'V') setFpv(!FPV.on);
     if ((e.key === 'a' || e.key === 'A') && S.running) autoDetect();
     if ((e.key === 'r' || e.key === 'R') && !$('recBtn').disabled) $('recBtn').click();
   });
   navigator.mediaDevices && navigator.mediaDevices.enumerateDevices && listCameras().catch(() => {});
+  $('camRescan').addEventListener('click', () => listCameras(true).catch((e) => msg('camMsg', 'rescan: ' + e.message, 'err')));
+  $('camFind').addEventListener('input', () => listCameras().catch(() => {}));
+  $('camSel').addEventListener('change', () => camPicked(true));
   renderSessions();
+  pollPhones(); setInterval(pollPhones, 3000);
   (function loop() {
     const now = performance.now() / 1000;
-    bob(now, !!(S.running && S.filt.p && now - S.filt.tPrev < 0.5));
+    bob(now, !!(S.running && ((S.filt.p && now - S.filt.tPrev < 0.5) || MOB.on)));
     updateMeyer3d();
     updateFlash(now);
-    orbit.update(); renderer.render(scene, camera); requestAnimationFrame(loop);
+    updatePopups(now);
+    if (!S.modeHook) {                                  // sandbox: the still opponent's blade, knocked by contacts
+      const ok = knockAt(S.oppKnock, now);
+      opp.updateMatrixWorld(true);
+      oppSword.position.copy(HAND_REST); oppSword.quaternion.copy(Q_NEUTRAL);
+      if (ok) oppSword.position.add(opp.worldToLocal(opp.localToWorld(new THREE.Vector3()).add(ok)));
+    }
+    if (FPV.on) applyFpv(); else orbit.update();
+    // at most ~60 fps (a 120-144 Hz display would otherwise render 2x as often as anything changes)
+    if (now - (S.lastRender || 0) >= 1 / 62) {
+      const r0 = performance.now(); renderer.render(scene, camera);
+      S.renderMs = S.renderMs ? 0.9 * S.renderMs + 0.1 * (performance.now() - r0) : performance.now() - r0;
+      S.renderN = (S.renderN || 0) + 1; S.lastRender = now;
+    }
+    requestAnimationFrame(loop);
   })();
+  if (MOBILE) { mobInit(); return; }
   loadCV().then((box) => { S.cv = box.cv; S.ready = !!(box.cv && box.cv.Mat); $('hud').textContent = 'OpenCV.js ready: start the camera'; })
     .catch((e) => { $('hud').textContent = 'OpenCV.js failed to load: ' + e.message; });
 }
 function setNeutral() {
   if (!S.filt.p) { msg('ctlMsg', 'the tag is not seen: hold it in view first', 'err'); return; }
   S.neutral = { p: S.filt.p.slice(), q: S.filt.q.clone(), auto: false };
-  msg('ctlMsg', 'neutral set: this pose is the middle guard', 'ok');
+  S.backAvg = undefined;
+  msg('ctlMsg', $('neutralMode').value === 'held' ? 'neutral set: this pose is the middle guard'
+    : 'neutral position set (orientation: tag upright, facing the camera)', 'ok');
 }
 // what play_record.js (the /play-record-data mode) builds on
 window.__playAPI = { S, THREE, scene, camera, orbit, avatar, body, sword, ghost, hands, opp, oppBody, oppSword, oppHands,
-  oppMat, post, HAND_REST, Q_NEUTRAL, HANDLE, BLADE, TIP_LOCAL, BLADE_R, OPP_D, controllerPose, setNeutral: () => setNeutral(),
-  vignette, msg, $, resetView, VIEW0 };
+  oppMat, post, filterPose, easePose, gripHint, connectPhone, rtcState: () => (S.rtc ? S.rtc.state : null), imuCoast, learnLayout, resetLayout, layout: () => S.layout, HAND_REST, Q_NEUTRAL, HANDLE, BLADE, TIP_LOCAL, BLADE_R, get OPP_D() { return OPP_D; }, setOppDistance, setPostDistance, POST, userOppDistance: () => parseFloat($('oppDist').value), controllerPose, setNeutral: () => setNeutral(),
+  vignette, msg, $, resetView, VIEW0, FPV, setFpv, MOBILE, MOBILE_MODE, MOB, mobNote, stepSword,
+  kalmanPose, startRecording, stopRecording, upload, runDepthCal, camKey, saveSettings, intrinsics, saveKfTune, kfTunes, depthCals,
+  setOpp: (on) => { if (opp.visible !== on) $('oppBtn').click(); }, mobStart,
+  SWORD_KG, KNOCK_T, effMass, bladeImpulse, blockHolds, knockOf, knockAt, bladePoint, swordFollow, SWING_MAX, NEUT_V, NEUT_W, mobPose, mobNeutral, mobElevSet, mobGuard, mobShift, inputMeta };
 init();
 window.dispatchEvent(new Event('play-api-ready'));

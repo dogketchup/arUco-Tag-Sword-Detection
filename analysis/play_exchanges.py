@@ -8,6 +8,14 @@ frame and columns as the sparring dataset (fight_dataset.csv): camera_upright wi
 y forward = toward the opponent, z up), sword_1 = self (hilt = the hands, tip), sword_2 = the opponent, opponent head /
 torso. So `python -m policy.train --data data/game/exchanges_dataset.csv` trains on it unchanged.
 
+Blade contacts: ev_parry (self parried a replayed attack), ev_beat_given / ev_beat_taken (a fast sideways knock on a
+blade that was not attacking: the beater gets right of way, hits then flagged right_of_way in the RL events), ev_bump
+(any other touch: no parry). Exchanges recorded before these kinds have contacts as parry / blade_contact only.
+
+Hit labels on the step of a hit (either fencer's): hit_kind (strike | thrust), hit_name (thrust / vertical /
+diagonal / horizontal / rising cut), hit_rating (weak | sufficient | strong, from the peak tip speed) and hit_peak_mps;
+the RL events carry the same fields. Exchanges recorded before these labels have them empty.
+
 Extra label columns per row: exchange, self (A/B), tempo (self's tempo that recorded this keyframe; each fencer's
 track is its own live recording, tempo by tempo), self_action (attack | parry | parry+riposte | hold) and self_cut of
 that tempo, opponent_tempo / opponent_action at the same time, event (parry / hit_given / hit_taken, '_provisional' when
@@ -79,14 +87,23 @@ def rows_for(x, who):
     o_type = outcome.get('type', '')
     last = {'win': int(o_type == 'hit' and outcome.get('by') == who), 'loss': int(o_type == 'hit' and outcome.get('on') == who),
             'double': int(o_type == 'double')}
-    ev_at = {}
+    ev_at, hit_at = {}, {}
     for e in x['events']:
+        if e['type'] == 'hit':                          # what kind of hit, and how hard (the browser's labels)
+            hit_at.setdefault(int(round(e['t'] * RATE)), e)
         i = int(round(e['t'] * RATE))
         if e['type'] == 'hit':
             name = 'hit_given' if e['by'] == who else 'hit_taken'
             name += '' if e.get('final') else '_provisional'
         elif e['type'] == 'blade_contact':
-            name = 'parry' if e.get('defender') == who and e.get('parry') else 'blade_contact'
+            if e.get('kind') == 'beat':
+                name = 'beat_given' if e.get('attacker') == who else 'beat_taken'
+            elif e.get('kind') == 'bump':
+                name = 'bump'
+            elif e.get('kind') == 'broken':                # a block the attack's momentum broke through
+                name = 'block_broken' if e.get('defender') == who else 'broke_block'
+            else:
+                name = 'parry' if e.get('defender') == who and e.get('parry') else 'blade_contact'
         else:
             name = e['type']
         ev_at.setdefault(i, []).append(name)
@@ -113,6 +130,11 @@ def rows_for(x, who):
                   'event': ';'.join(ev_at.get(i, [])), 'self_stuck': int(sts[i]), 'outcome': o_type,
                   'ev_hit_given': int('hit_given' in ev_at.get(i, [])), 'ev_hit_taken': int('hit_taken' in ev_at.get(i, [])),
                   'ev_parry': int('parry' in ev_at.get(i, [])),
+                  'ev_beat_given': int('beat_given' in ev_at.get(i, [])), 'ev_beat_taken': int('beat_taken' in ev_at.get(i, [])),
+                  'ev_bump': int('bump' in ev_at.get(i, [])),
+                  'ev_block_broken': int('block_broken' in ev_at.get(i, [])), 'ev_broke_block': int('broke_block' in ev_at.get(i, [])),
+                  'hit_kind': (hit_at.get(i) or {}).get('kind', ''), 'hit_name': (hit_at.get(i) or {}).get('name', ''),
+                  'hit_rating': (hit_at.get(i) or {}).get('rating', ''), 'hit_peak_mps': (hit_at.get(i) or {}).get('peak_mps', ''),
                   **{k: (v if i == len(ts) - 1 else 0) for k, v in last.items()},
                   'example': int(bool(x['meta'].get('example')))})
         rows.append(r)
@@ -124,7 +146,11 @@ def rl_record(x, who):
     evs = []
     for e in x['events']:
         if e['type'] == 'hit' and e.get('final'):
-            evs.append({'t': e['t'], 'flag': 'hit_given' if e['by'] == who else 'hit_taken', 'part': e['part']})
+            evs.append({'t': e['t'], 'flag': 'hit_given' if e['by'] == who else 'hit_taken', 'part': e['part'],
+                        'kind': e.get('kind', 'strike'), 'name': e.get('name', ''), 'rating': e.get('rating', ''),
+                        'peak_mps': e.get('peak_mps'), **({'right_of_way': 1} if e.get('right_of_way') else {})})
+        elif e['type'] == 'blade_contact' and e.get('kind') == 'beat':
+            evs.append({'t': e['t'], 'flag': 'beat_given' if e.get('attacker') == who else 'beat_taken'})
         elif e['type'] == 'blade_contact' and e.get('parry') and e.get('defender') == who:
             evs.append({'t': e['t'], 'flag': 'parry'})
     o = x.get('outcome') or {}
@@ -150,6 +176,8 @@ def main():
     for f in files:
         x = json.load(open(f))
         if x.get('format') != 'shinai-exchange-v1' or (a.no_examples and x['meta'].get('example')):
+            continue
+        if not (x.get('tracks', {}).get('A') and x['tracks'].get('B')):     # an exchange ended before any tempo
             continue
         n += 1
         for who in ('A', 'B'):

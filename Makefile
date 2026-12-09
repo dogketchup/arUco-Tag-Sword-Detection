@@ -143,7 +143,7 @@ FPV2_CMD := $(PY) -m shinai track --source $(FPV2) --calib $(CALIB2) --web $(WEB
             --place 0,$(FPV_GAP),$(FPV_HEIGHT),180 --only $(SWORD2) $(FPV_COMMON) \
             $(if $(RECORD_DIR),--record $(RECORD_DIR)_fpv2,$(if $(filter 1,$(RECORD)),--record,))
 
-.PHONY: play-synth play-exchanges play-vendor play-analyse fights-guards policy-duel policy-devices policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
+.PHONY: play-synth play-exchanges play-vendor play-analyse play-jitter play-hits fights-guards policy-duel policy-devices policy-train policy-bench policy-replay policy-serve policy-bundle check-calib selfcal bench-opponent fights fights-synth fights-pose fights-pose-overlay fights-stick fights-parry fights-hands fights-wearer-blade tools-venv gallery gdrive-push send-data tunnel tunnel-down tunnel-logs webserver dataset-takes setup-dataset record-fast capture-svm capture-svm-fpv train-svm svm-snapshots dataset svm-intro bench measure-sword fpv calibrate-fpv find4export record-all calibrate-manual help up down attach status demo tracker viewer bridge rviz web test setup cpp docker record calibrate
 
 help:            ## show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -334,6 +334,12 @@ play-vendor:     ## cache OpenCV.js 4.10.0 on the server for the play sandbox (/
 
 play-analyse:    ## offline analysis of uploaded /play-sandbox sessions with a camera feed: re-detect, align, fit the webcam's intrinsics, check the browser's poses -> data/game/sessions/<id>/analysis/ (SESSION=<id>, default: every new one)
 	$(PY) analysis/play_session.py $(if $(SESSION),$(SESSION),--all)
+
+play-hits:       ## every labelled hit of the sandbox sessions + recorded exchanges (kind strike / thrust, name, rating weak / sufficient / strong, peak speed) -> data/game/hits.csv
+	$(PY) analysis/play_hits.py
+
+play-jitter:     ## what makes a /play-sandbox session jitter: per-frame noise of the raw pose vs tag size, tag-set changes, lighting (from the feed) -> <session>/analysis/jitter.json (SESSION=<id>)
+	$(PY) analysis/play_jitter.py $(SESSION)
 
 play-synth:      ## synthetic exchanges (scripted techniques through the real engine, headless Chromium; tools venv) -> data/game/exchanges_synth/ + synth_report.json, then their training rows -> data/game/synth/ (N=300 SEED=0; needs the web UI on :8080)
 	PLAYWRIGHT_BROWSERS_PATH=$(TOOLS)/ms-playwright $(TOOLS_PY) analysis/synth_exchanges.py --n $(or $(N),300) --seed $(or $(SEED),0)

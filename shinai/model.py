@@ -88,7 +88,11 @@ def _cube_corners(cube, base_dir):
             sources[i] = os.path.relpath(f, base_dir)
         return tags, S
 
-    for k, face in enumerate(cube['faces']):
+    # (prompt 257) tags measured straight in the cube frame (calibration/auto_sword.py: one tag per face, no plate files)
+    for i, c in cube.get('tag_corners_mm', {}).items():
+        corners[int(i)] = np.asarray(c, float).reshape(4, 3)
+        sources[int(i)] = cube.get('measured_from', 'tag_corners_mm')
+    for k, face in enumerate(cube.get('faces', [])):
         tags, S = plate(face)
         if 'T_cube_plate_mm' in face:      # MEASURED (capture/solve_cube.py): plate frame (mm) -> cube frame (mm)
             T = np.asarray(face['T_cube_plate_mm'], float)
@@ -111,6 +115,9 @@ class Sword:
         self.side = cfg.get('side', '')
         self.length = cfg['length_mm'] / 1000.0
         self.handle = cfg.get('handle_mm', 250) / 1000.0
+        # the hilt is never closer to the camera than this (tracker: a tip-only mirror pose that puts it nearer is
+        # dropped); 0.40 m for a full sword on a room camera, less for a short one held near a desk webcam (prompt 257)
+        self.min_hilt_depth = cfg.get('min_hilt_depth_mm', 400) / 1000.0
         mm = lambda d: {k: v / 1000.0 for k, v in d.items()}   # noqa: E731
         bc, self.tag_files = _cube_corners(cfg['base'], base_dir)
         tc, tf = _cube_corners(cfg['tip'], base_dir)

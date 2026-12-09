@@ -216,6 +216,11 @@ def demo_legend():
 
 
 DEMO_METHOD = {
+    'shoto_20261209': ['Profile from the footage alone (calibration/auto_sword.py): ArUco dictionary + ids auto-detected, '
+                       'focal length self-calibrated from the tag squares, layout bundle-adjusted (1.0 px median), '
+                       'cubes split, tip = the cube with the end-cap tag; 18.5 mm tags, 271 mm cube to cube.',
+                       'Tracking: the normal tracker with the profile (rigid Kalman filter, ROI, shaft lines); labels: '
+                       'analysis/sword_analysis.py, camera facing the fencer, speed thresholds scaled to the length.'],
     'preview_20261128': ['Tracker: rigid-body Kalman filter, stereo + mono tags, box contours, shaft lines; picked '
                          'automatically (make find4export) as the longest unbroken run of stable pose.',
                          'Stable = a valid pose with the base-to-tip length within 5 cm of the median.'],
@@ -309,7 +314,8 @@ def demos_section(ffmpeg, force):
         for m in re.finditer(r'^- `([^`]+\.mp4)`: (.+)$', open(readme).read(), re.M):
             notes[m.group(1)] = m.group(2).strip()
     group_title = {'preview_20261128': 'Tracking preview (Kalman ghost, uncertainty, measurements)',
-                   'roi_demo': 'ROI re-detection: off vs on', 'full_demo': 'Full pipeline demo'}
+                   'roi_demo': 'ROI re-detection: off vs on', 'full_demo': 'Full pipeline demo',
+                   'shoto_20261209': 'Shoto (mini-shinai): auto-detected profile, desk webcam'}
     for p in sorted(glob.glob(os.path.join(GALLERY, 'demos', '**', '*.mp4'), recursive=True)):
         group = os.path.basename(os.path.dirname(p))
         name = os.path.basename(p)
@@ -394,6 +400,52 @@ SELFPLAY_METHOD = [
     'contact in the 0.2 s before; at most one per second. Labels for looking at, not a referee.',
     'Simulated: no part of these videos is a recording. The imitation policy has about 100 s of one fencer to learn from '
     '(README 6d); this shows what it does on its own.',
+]
+
+
+def policies_section(ffmpeg, force):
+    """Per-player imitation policies from the recorded exchanges (analysis/play_policies.py, prompt 267): each held-out
+    bout recorded (top) vs the two agents fencing from the same start (bottom), plus the tip plots."""
+    d = os.path.join(GALLERY, 'policies')
+    rep = load(os.path.join(d, 'report.json'), {})
+    items = []
+    for p in sorted(glob.glob(os.path.join(d, '*_recorded_vs_agents.mp4'))):
+        b = os.path.basename(p)[:-len('_recorded_vs_agents.mp4')]
+        R = rep.get('per_bout', {}).get(b, {})
+        stats = {}
+        for mode, lab in (('replay', 'agent vs recorded opponent'), ('duel', 'two agents')):
+            for who in ('A', 'B'):
+                x = R.get(mode, {}).get(who)
+                if not x:
+                    continue
+                tp = x['tempos']
+                mv = [t['moved'] for t in tp if t['moved'] is not None]
+                sd = [t['same_dir'] for t in tp if t['same_dir'] is not None]
+                stats[f'{lab}, {who}'] = (f"tip {x['distance']['tip_cm_median']} cm off (hold {x['distance']['hold_cm_median']}); "
+                                          f"tempos moved {sum(mv)}/{len(mv)}, same direction {sum(sd)}/{len(sd)}")
+        ev = lambda E: ', '.join(f"{e['type']}{' ' + e['by'] if e.get('by') else ''} {e['t']}s" for e in E) or 'none'  # noqa: E731
+        if R:
+            stats['events recorded'] = ev(R.get('recorded_events', []))
+            stats['events two agents'] = ev(R.get('duel', {}).get('events', []))
+        png = os.path.join(d, f'{b}_recon.png')
+        # poster / preview at 40 %: both halves start from the same recorded pose, so at 0 s they look the same
+        it = video_item(p, 'policy_' + b, f'{b}: recorded vs two agents',
+                        'top: the recorded bout; bottom: the A and B imitation policies (trained without this bout) '
+                        'fencing each other from the same start', ffmpeg, at=0.4 * duration(p)[0], force=force,
+                        extra={'stats': stats, 'method': POLICY_METHOD,
+                               'images': [{'label': 'tip over time', 'src': rel(png)}] if os.path.exists(png) else []})
+        if it:
+            items.append(it)
+    return items
+
+
+POLICY_METHOD = [
+    'analysis/play_policies.py: the recorded exchanges (/play-record-data) as imitation rows (analysis/play_exchanges.py, '
+    "each fencer's own head frame, 60 Hz), split by player: one behaviour-cloning policy for A, one for B "
+    '(policy/train.py model: 8 steps of history in, the next 12 steps of hilt + tip out).',
+    'Leave-one-bout-out: both policies trained on every other bout (GPU: the 3070 Ti through its Jupyter server), then '
+    'run from the recorded start pose. The two agents only see each other; nothing of the held-out bout is replayed.',
+    'Contact / hit rules as in policy/duel.py. Simulated below the recording: the agents are not tracked swords.',
 ]
 
 
@@ -571,6 +623,10 @@ def build(force=False):
          'items': captures_section(ffmpeg, force)},
         {'id': 'analysis', 'title': 'Analysed clips', 'blurb': 'Speed / guard timelines and 3-D trajectories.',
          'items': analysis_section()},
+        {'id': 'policies', 'title': 'Imitation policies',
+         'blurb': 'One imitation policy per player (A, B) learned from the recorded bouts; each held-out bout recorded '
+                  '(top) against the two agents fencing from the same start (bottom). Gold = A, blue = B in MuJoCo.',
+         'items': policies_section(ffmpeg, force)},
     ]
     m = {'built': time.strftime('%Y-%m-%d %H:%M:%S'), 'progress': progress(totals, cover), 'about': about(),
          'sections': sections}
