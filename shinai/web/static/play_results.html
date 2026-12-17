@@ -427,8 +427,28 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
 </div>
 <script>
 /* Copy GIF: the animated GIF itself where the browser allows it, else the image as HTML + its link (pastes as the
-   animated image in Slack / Discord / Docs / mail), else a plain selection copy. Download saves the file. */
+   animated image in Slack / Discord / Docs / mail), else a plain selection copy. Download saves the file: a plain link
+   on the server; inside the claude.ai artifact through its downloads capability (hidden where that is unavailable). */
 (function () {
+  var inArtifact = !!(window.claude && window.claude.use), dl = null, links = [];
+  if (inArtifact) {
+    window.claude.use('downloads').then(function (n) {
+      dl = n;
+      links.forEach(function (a) { a.hidden = !dl; });
+    }).catch(function () {});
+  }
+  async function save(a, msg) {
+    try {
+      var blob = await (await fetch(a.getAttribute('href'))).blob();
+      await dl.save({ filename: a.download, data: blob });
+      say(msg, 'Saved');
+    } catch (e) {
+      var c = e && e.code;
+      if (c === 'declined') return say(msg, 'Not saved');
+      if (c === 'rate_limited') return say(msg, 'Busy, try again in a moment');
+      say(msg, 'Saving is not available here');
+    }
+  }
   function say(el, t) { el.textContent = t; clearTimeout(el._t); el._t = setTimeout(function () { el.textContent = ''; }, 2500); }
   function selectCopy(img) {
     try {
@@ -462,6 +482,10 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
     d.href = img.getAttribute('src'); d.download = (img.getAttribute('src') || 'clip.gif').split('/').pop();
     var m = document.createElement('span'); m.className = 'msg'; m.setAttribute('role', 'status');
     b.addEventListener('click', function () { copyGif(img, m); });
+    if (inArtifact) {
+      d.hidden = !dl; links.push(d);
+      d.addEventListener('click', function (ev) { ev.preventDefault(); if (dl) save(d, m); });
+    }
     bar.append(b, d, m); cap.appendChild(bar);
   });
 })();
