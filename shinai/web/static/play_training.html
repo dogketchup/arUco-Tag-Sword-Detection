@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy Training</title>
+<!-- (prompt 301) the imitation-policy training dashboard: GET /api/play/training (analysis/policy_runs.py index) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --text: #e6e6e6; --dim: #9aa0a6; --acc: #f2a516;
+          --ok: #4caf50; --bad: #e05252; --real: #4fa3ff; --syn: #f2a516; --A: #4fa3ff; --B: #ff6b6b; --cv: #9aa0a6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 24px 16px 56px; }
+  header { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 20px; margin-bottom: 18px; }
+  h1 { margin: 0; font-size: 24px; } h1 span { color: var(--acc); }
+  header .sub { color: var(--dim); flex: 1 1 300px; }
+  header a { color: var(--acc); }
+  select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+           font: inherit; max-width: 100%; }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  h2 small { color: var(--dim); font-weight: 400; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .kpi .l { color: var(--dim); font-size: 12px; } .kpi .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .latest { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 14px; align-items: start; }
+  .latest video { width: 100%; border-radius: 8px; background: #000; display: block; }
+  @media (max-width: 900px) { .latest { grid-template-columns: 1fr; } }
+  .kpi .v.long { font-size: 15px; line-height: 1.35; padding-top: 4px; }
+  .kpi .s { color: var(--dim); font-size: 12px; }
+  .good { color: var(--ok); } .bad { color: var(--bad); }
+  .grid { display: grid; gap: 14px; grid-template-columns: repeat(12, 1fr); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+  .c3 { grid-column: span 3; } .c4 { grid-column: span 4; } .c5 { grid-column: span 5; } .c6 { grid-column: span 6; }
+  .c7 { grid-column: span 7; } .c8 { grid-column: span 8; } .c12 { grid-column: span 12; }
+  @media (max-width: 900px) { .c3, .c4, .c5, .c6, .c7, .c8 { grid-column: span 12; } }
+  .rlvids { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); }
+  .rlvids figure { margin: 0; } .rlvids video { width: 100%; border-radius: 6px; background: #000; display: block; }
+  .rlvids figcaption { font-size: 12.5px; color: var(--dim); margin-top: 4px; }
+  .chart { position: relative; height: 260px; } .chart.sm { height: 210px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 5px 7px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  th { color: var(--dim); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+  th:first-child, td:first-child { text-align: left; }
+  tr.sel td { background: #2a2e34; }
+  td.best { color: var(--ok); font-weight: 650; }
+  .scroll { overflow-x: auto; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 13px; }
+  dt { color: var(--dim); } dd { margin: 0; overflow-wrap: anywhere; }
+  .note { color: var(--dim); font-size: 12.5px; margin: 8px 0 0; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .tabs button { background: transparent; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px;
+                 font: inherit; font-size: 12px; cursor: pointer; }
+  .tabs button.on { color: var(--text); border-color: var(--acc); }
+  .empty { color: var(--dim); padding: 30px 0; text-align: center; }
+  #err { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Policy <span>Training</span></h1></div>
+    <div class="sub">Imitation (behaviour-cloning) policies per fencer: data, losses, compute and the held-out benchmarks.
+      Back to <a href="/play">Play</a>.</div>
+    <label>Run <select id="run"></select></label>
+  </header>
+  <div id="err"></div>
+
+  <div class="card" id="latest" style="margin-bottom:14px;display:none">
+    <h2>Latest &amp; greatest: two agents sparring <small id="latestSub"></small></h2>
+    <div class="tabs" id="latestTabs"></div>
+    <div class="latest"><video id="latestVid" controls muted loop playsinline preload="metadata"></video><dl id="latestStats"></dl></div>
+    <p class="note">Simulated in MuJoCo (policy/duel.py): the deployed A and B imitation policies fence each other from the guard,
+      nothing replayed. Gold = A, blue = B, yellow ball = blade contact. The prompted tab injects real recorded cuts
+      (alternating A / B, labelled in the video) to see whether the other policy reacts. Also in the <a href="/gallery" style="color:var(--acc)">gallery</a>.</p>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="grid">
+    <div class="card c7"><h2>Bouts added per day <small>recorded exchanges, with the running total</small></h2>
+      <div class="chart"><canvas id="addedDay"></canvas></div><p class="note" id="addedNote"></p></div>
+    <div class="card c5"><h2>New bouts per run version <small>first version that used them</small></h2>
+      <div class="chart"><canvas id="addedVer"></canvas></div></div>
+
+    <div class="card c4"><h2>Training data <small>seconds per player, held-out bouts excluded</small></h2>
+      <div class="chart sm"><canvas id="pie"></canvas></div><p class="note" id="pieNote"></p></div>
+    <div class="card c8"><h2>Loss <small>smooth L1 on the normalised action residual, per epoch</small></h2>
+      <div class="tabs" id="lossTabs"></div>
+      <div class="chart"><canvas id="loss"></canvas></div>
+      <p class="note" id="lossNote"></p></div>
+
+    <div class="card c4"><h2>Learning rate &amp; gradient norm</h2><div class="chart sm"><canvas id="lr"></canvas></div></div>
+    <div class="card c4"><h2>Throughput <small>samples / s and seconds per epoch</small></h2><div class="chart sm"><canvas id="thr"></canvas></div></div>
+    <div class="card c4"><h2>Compute &amp; times</h2><dl id="compute"></dl></div>
+
+    <div class="card c12"><h2>Benchmarks across runs <small>held-out bouts; lower cm is better, more same-direction tempos is better</small></h2>
+      <div class="scroll"><table id="bench"></table></div>
+      <p class="note">tip 0.1 / 0.2 s: open-loop error of the predicted sword tip (median, both players), against constant
+        velocity (CV). Agent vs rec: the agent drives its sword against the recorded opponent; two agents: both agents only see
+        each other; hold: never moving (the baseline every closed-loop number should beat). Same dir: tempos where the agent's
+        tip moved within 60° of the player's. Green = best among the strict runs. Protocol <b>strict</b>: every held-out bout is out of every training;
+        <b>leave-one-out</b> (v1–v3 deployed): the other held-out bouts were trained on, so those numbers look better.</p></div>
+
+    <div class="card c6"><h2>Data vs error <small>phone holdouts, tip at 0.2 s</small></h2>
+      <div class="chart"><canvas id="scale"></canvas></div></div>
+    <div class="card c6"><h2>Closed loop across runs <small>two agents: tip distance to the recording (cm)</small></h2>
+      <div class="chart"><canvas id="closed"></canvas></div></div>
+
+    <div class="card c6"><h2>Learning curve <small>random subsets of the v3 data, tip error at 0.2 s</small></h2>
+      <div class="chart"><canvas id="lc"></canvas></div><p class="note" id="lcNote"></p></div>
+    <div class="card c6"><h2>Model &amp; hyperparameters</h2><dl id="hyper"></dl></div>
+
+    <div class="card c12"><h2>Held-out bouts <small>selected run</small></h2>
+      <div class="scroll"><table id="bouts"></table></div></div>
+  </div>
+
+  <!-- (prompt 311) RL fine-tuning in RL-SwordNet's robot duel: policy/rl/, data/game/rl/ -->
+  <div class="grid" id="rl" style="margin-top:14px">
+    <div class="card c12"><h2>RL runs: PPO in RL-SwordNet's robot duel <small>imitation seeds (MLP / GRU / LSTM) fine-tuned
+      with the shared referee reward; <a href="/play-pipeline#rl" style="color:var(--acc)">how it works</a></small></h2>
+      <div class="kpis" id="rlKpis"></div>
+      <p class="note" id="rlNote">No RL data yet: python -m policy.rl.pipeline refresh, then sync.</p></div>
+    <div class="card c6"><h2>Points per 30 s <small>learner's points minus the opponent's, vs env steps</small></h2>
+      <div class="tabs" id="rlOppTabs"></div><div class="chart"><canvas id="rlPoints"></canvas></div></div>
+    <div class="card c6"><h2>Stopped bouts and own fouls <small>(safety stops + faults) / episodes (solid) · own fouls per 30 s (dashed)</small></h2>
+      <div class="chart"><canvas id="rlStops"></canvas></div></div>
+    <div class="card c6"><h2>PPO health <small>approx. KL (solid) and critic explained variance (dashed)</small></h2>
+      <div class="chart"><canvas id="rlHealth"></canvas></div></div>
+    <div class="card c6"><h2>Imitation drift <small>action MSE vs the seed on held-out replays (recurrent runs) · exploration std</small></h2>
+      <div class="chart"><canvas id="rlDrift"></canvas></div></div>
+    <div class="card c6"><h2>Robot seeds <small>behaviour cloning on the retargeted bouts, held-out action MSE</small></h2>
+      <div class="chart sm"><canvas id="rlSeedLoss"></canvas></div><div class="scroll"><table id="rlSeeds"></table></div></div>
+    <div class="card c6"><h2>Throughput <small>env decisions per second of rollout</small></h2>
+      <div class="chart sm"><canvas id="rlSps"></canvas></div><div class="scroll"><table id="rlRuns"></table></div></div>
+    <div class="card c12"><h2>Robot bouts <small>MuJoCo render of each run's latest checkpoint, one 30 s match, deterministic:
+      left = the policy, right = a frozen copy of it (self) or a robot holding the guard (static) ·
+      <code>python -m policy.rl.pipeline render</code></small></h2>
+      <div class="tabs" id="rlVidTabs"></div><div id="rlVids" class="rlvids"></div></div>
+  </div>
+</main>
+<script>
+(() => {
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const C = { real: css('--real'), syn: css('--syn'), A: css('--A'), B: css('--B'), cv: css('--cv'), acc: css('--acc'),
+              dim: css('--dim'), line: css('--line'), ok: css('--ok'), bad: css('--bad') };
+  if (window.Chart) {
+    Chart.defaults.color = C.dim; Chart.defaults.borderColor = C.line; Chart.defaults.font.size = 11.5;
+    Chart.defaults.plugins.legend.labels.boxWidth = 12; Chart.defaults.animation = false;
+  }
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fmt = (x, d = 2) => (x === null || x === undefined || Number.isNaN(x) ? '–' : (+x).toFixed(d));
+  const dur = (s) => (s == null ? '–' : s < 90 ? `${s.toFixed(s < 10 ? 1 : 0)} s` : s < 5400 ? `${(s / 60).toFixed(1)} min` : `${(s / 3600).toFixed(2)} h`);
+  const charts = {};
+  function chart(id, cfg) { if (charts[id]) charts[id].destroy(); if (!window.Chart) return; charts[id] = new Chart($(id), cfg); }
+  let D = null, cur = null, lossKey = null;
+
+  fetch('/api/play/training').then((r) => r.ok ? r.json() : r.json().then((e) => Promise.reject(new Error(e.error || r.status))))
+    .then((d) => {
+      D = d;
+      if (!window.Chart) $('err').textContent = 'Chart.js did not load (offline?): tables only.';
+      const sel = $('run');
+      d.runs.forEach((r, i) => { const o = document.createElement('option'); o.value = i; o.textContent = r.label; sel.appendChild(o); });
+      let def = d.runs.length - 1;               // the newest instrumented strict real run by default
+      for (let i = d.runs.length - 1; i >= 0; i--) if (d.runs[i].models.some((m) => m.history && m.history.length)) { def = i; break; }
+      sel.value = def; sel.onchange = () => show(+sel.value);
+      try { const q = new URLSearchParams(location.search).get('run'); const k = d.runs.findIndex((r) => r.name === q); if (k >= 0) sel.value = k; } catch (e) { /* none */ }
+      bench(); scale(); closed(); learningCurve(); added(); rl(); show(+sel.value);
+    })
+    .catch((e) => { $('err').textContent = 'Could not load runs: ' + e.message; });
+
+  const G = (r, g) => (r.groups || {})[g] || {};
+  const same = (p) => (p && p[1] ? `${p[0]}/${p[1]}` : '–');
+  const sameF = (p) => (p && p[1] ? p[0] / p[1] : null);
+
+  function show(i) {
+    cur = D.runs[i];
+    const r = cur, c = r.composition, ph = G(r, 'phone'), ca = G(r, 'camera'), sy = G(r, 'synthetic');
+    const main = ph.bouts ? ph : sy;
+    const trainS = r.times && r.times.train_seconds;
+    const epochs = (r.hyper && r.hyper.epochs) || (r.models[0] && r.models[0].epochs);
+    const k = [
+      ['Training data', `${dur(c.real.seconds + c.synthetic.seconds)}`, `${c.real.bouts} real + ${c.synthetic.bouts} synthetic bouts`],
+      ['Samples (A + B, mirrored ×2)', ((c.real.samples + c.synthetic.samples) * 2).toLocaleString(), `held out: ${c.holdout.bouts} bouts, ${dur(c.holdout.seconds)}`],
+      [ph.bouts ? 'Phone tip error 0.2 s' : 'Synthetic tip error 0.2 s', `${fmt(main.tip200_cm)} cm`, `constant velocity ${fmt(main.cv200_cm)} cm`, main.tip200_cm <= main.cv200_cm],
+      ['Two agents vs recording', `${fmt(main.duel_cm, 1)} cm`, `holding still ${fmt(main.hold_cm, 1)} cm`, main.duel_cm <= main.hold_cm],
+      ['Same-direction tempos (two agents)', same(main.duel_same), `vs recorded opponent ${same(main.replay_same)}`],
+      ['Device', (r.compute && (r.compute.gpu || r.compute.device)) || '–', r.compute && r.compute.vram_gb ? `${r.compute.vram_gb} GB VRAM, CUDA ${r.compute.cuda}` : (r.remote ? 'Jupyter GPU box' : '')],
+      ['Training time', dur(trainS), `${r.models.length} models${epochs ? ` × ${epochs} epochs` : ''}`],
+      ['Wall time (train + eval)', dur(r.times && r.times.wall_seconds), r.times && r.times.eval_seconds != null ? `eval (rollouts) ${dur(r.times.eval_seconds)}` : 'recorded from prompt 301 on'],
+    ];
+    $('kpis').innerHTML = k.map(([l, v, s, good]) =>
+      `<div class="kpi"><div class="l">${esc(l)}</div><div class="v ${String(v).length > 14 ? 'long' : ''} ${good === true ? 'good' : good === false ? 'bad' : ''}">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join('');
+    latest(r); pie(r); losses(r); computeDl(r); hyperDl(r); boutsTable(r);
+    document.querySelectorAll('#bench tr').forEach((tr) => tr.classList.toggle('sel', tr.dataset.i === String(i)));
+  }
+
+  function pie(r) {
+    const c = r.composition;
+    chart('pie', { type: 'doughnut', data: {
+      labels: ['real', 'synthetic'],
+      datasets: [{ data: [c.real.seconds, c.synthetic.seconds], backgroundColor: [C.real, C.syn], borderColor: css('--panel'), borderWidth: 2 }] },
+      options: { maintainAspectRatio: false, cutout: '55%', plugins: { legend: { position: 'right' }, tooltip: { callbacks: {
+        label: (x) => { const t = c.real.seconds + c.synthetic.seconds; return ` ${x.label}: ${dur(x.raw)} (${(100 * x.raw / t).toFixed(1)} %)`; } } } } } });
+    const t = c.real.seconds + c.synthetic.seconds, rs = r.real_sources || {};
+    $('pieNote').innerHTML = `<b>${(100 * c.synthetic.seconds / (t || 1)).toFixed(1)} %</b> synthetic, ${(100 * c.real.seconds / (t || 1)).toFixed(1)} % real
+      (${dur(c.real.seconds)} from ${c.real.bouts} bouts: ${rs.phone || 0} phone, ${rs.camera || 0} camera).
+      Synthetic = analysis/synth_exchanges.py chains (${c.synthetic.bouts} bouts).`;
+  }
+
+  function stages(r) {             // unique trained models: player × stage (the per-holdout copies are one model)
+    const out = {};
+    r.models.forEach((m) => { if (!m.history || !m.history.length) return; const k = `${m.stage}`; (out[k] = out[k] || {})[m.player] = out[k][m.player] || m; });
+    return out;
+  }
+  function losses(r) {
+    const st = stages(r), keys = Object.keys(st);
+    const tabs = $('lossTabs'); tabs.innerHTML = '';
+    if (!keys.length) {
+      ['loss', 'lr', 'thr'].forEach((id) => { if (charts[id]) { charts[id].destroy(); delete charts[id]; } });
+      $('lossNote').textContent = 'No per-epoch history for this run (recorded from prompt 301 on). Pick a v4 run.';
+      return;
+    }
+    if (!keys.includes(lossKey)) lossKey = keys.includes('train') ? 'train' : keys[0];
+    keys.forEach((k) => { const b = document.createElement('button'); b.textContent = k; b.className = k === lossKey ? 'on' : '';
+      b.onclick = () => { lossKey = k; losses(r); }; tabs.appendChild(b); });
+    const S = st[lossKey], ds = [], lrd = [], thr = [];
+    for (const who of ['A', 'B']) {
+      const m = S[who]; if (!m) continue;
+      const h = m.history, col = C[who];
+      ds.push({ label: `${who} train`, data: h.map((e) => ({ x: e.epoch, y: e.train_loss })), borderColor: col, backgroundColor: col, pointRadius: 0, borderWidth: 2 });
+      if (h[0].val_loss != null) ds.push({ label: `${who} val (held out)`, data: h.map((e) => ({ x: e.epoch, y: e.val_loss })), borderColor: col, backgroundColor: col, borderDash: [5, 4], pointRadius: 0, borderWidth: 2 });
+      lrd.push({ label: `${who} grad norm`, data: h.map((e) => ({ x: e.epoch, y: e.grad_norm })), borderColor: col, pointRadius: 0, borderWidth: 1.5, yAxisID: 'g' });
+      thr.push({ label: `${who} samples/s`, data: h.map((e) => ({ x: e.epoch, y: e.samples_per_s })), borderColor: col, backgroundColor: col, pointRadius: 0, borderWidth: 1.5, yAxisID: 's' });
+      thr.push({ type: 'bar', label: `${who} s/epoch`, data: h.map((e) => ({ x: e.epoch, y: e.seconds })), backgroundColor: col + '55', yAxisID: 't' });
+    }
+    const any = S.A || S.B;
+    lrd.unshift({ label: 'learning rate', data: any.history.map((e) => ({ x: e.epoch, y: e.lr })), borderColor: C.acc, pointRadius: 0, borderWidth: 2, yAxisID: 'lr' });
+    const lin = { type: 'linear', title: { display: true, text: 'epoch' } };
+    chart('loss', { type: 'line', data: { datasets: ds }, options: { maintainAspectRatio: false, parsing: false,
+      scales: { x: lin, y: { type: 'logarithmic', title: { display: true, text: 'loss (log)' } } }, interaction: { mode: 'nearest', intersect: false } } });
+    chart('lr', { type: 'line', data: { datasets: lrd }, options: { maintainAspectRatio: false, parsing: false,
+      scales: { x: lin, lr: { position: 'left', title: { display: true, text: 'lr' } }, g: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'grad norm' } } } } });
+    chart('thr', { type: 'line', data: { datasets: thr }, options: { maintainAspectRatio: false, parsing: false,
+      scales: { x: { ...lin, offset: true }, s: { position: 'left', title: { display: true, text: 'samples / s' } }, t: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 's / epoch' } } } } });
+    const last = (m) => m.history[m.history.length - 1], best = (m) => Math.min(...m.history.map((e) => e.val_loss ?? Infinity));
+    $('lossNote').innerHTML = ['A', 'B'].filter((w) => S[w]).map((w) => {
+      const m = S[w], l = last(m), bv = best(m), be = m.history.find((e) => e.val_loss === bv);
+      const gap = l.val_loss != null ? l.val_loss - l.train_loss : null;
+      return `<b>${w}</b>: ${m.bouts} bouts, ${m.samples.toLocaleString()} samples, ${m.epochs} epochs in ${dur(m.seconds)}${m.peak_mem_mb ? `, peak GPU memory ${fmt(m.peak_mem_mb, 0)} MB` : ''};
+        final train ${fmt(l.train_loss, 4)}, val ${fmt(l.val_loss, 4)}${be ? ` (best ${fmt(bv, 4)} at epoch ${be.epoch})` : ''}${gap != null ? `, gap ${gap >= 0 ? '+' : ''}${fmt(gap, 4)}` : ''}`;
+    }).join('<br>') + '<br>Train loss is on noisy inputs with dropout; validation is the held-out bouts with clean inputs, so it can sit below train.<br>Losses are in each run’s own normalised units (actions scaled by that run’s data): compare runs with the cm benchmarks, not the loss.';
+  }
+
+  function dl(id, rows) { $(id).innerHTML = rows.filter((x) => x[1] !== undefined && x[1] !== null && x[1] !== '').map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join(''); }
+  function computeDl(r) {
+    const c = r.compute || {}, t = r.times || {};
+    const per = {}; r.models.forEach((m) => { per[m.stage] = (per[m.stage] || 0) + (m.seconds || 0); });
+    const samp = r.models.filter((m) => m.history && m.history.length).flatMap((m) => m.history.map((e) => e.samples_per_s));
+    dl('compute', [
+      ['device', c.device], ['GPU', c.gpu], ['VRAM', c.vram_gb && `${c.vram_gb} GB`], ['compute capability', c.capability],
+      ['SMs', c.sm_count], ['CUDA / cuDNN', c.cuda && `${c.cuda} / ${c.cudnn}`], ['torch', c.torch], ['CPU threads', c.cpu_threads], ['host', c.host],
+      ['peak GPU memory', r.models.some((m) => m.peak_mem_mb) ? `${fmt(Math.max(...r.models.map((m) => m.peak_mem_mb || 0)), 0)} MB` : null],
+      ['median throughput', samp.length ? `${Math.round(samp.sort((a, b) => a - b)[samp.length >> 1]).toLocaleString()} samples / s` : null],
+      ['training (all models)', dur(t.train_seconds)],
+      ...Object.entries(per).map(([k, v]) => [`  ${k}`, dur(v)]),
+      ['evaluation (rollouts)', t.eval_seconds != null ? dur(t.eval_seconds) : null], ['wall', t.wall_seconds != null ? dur(t.wall_seconds) : null],
+      ['run created', r.created], ['remote', r.remote ? 'yes (Jupyter, cuda:0)' : 'no'],
+    ]);
+  }
+  function hyperDl(r) {
+    const h = r.hyper || {};
+    dl('hyper', [
+      ['model', h.model], ['parameters', h.params && h.params.toLocaleString()], ['window / horizon', h.window_steps && `${h.window_steps} / ${h.horizon_steps} steps at ${h.rate_hz} Hz`],
+      ['observation dim', h.obs_dim], ['loss', h.loss], ['optimizer', h.optimizer], ['schedule', h.schedule && `${h.schedule}, max lr ${h.lr}`],
+      ['batch', h.batch], ['epochs', h.epochs], ['input noise', h.input_noise && `pos ${h.input_noise.pos_m} m, vel ${h.input_noise.vel_mps} m/s (DART)`],
+      ['augmentation', h.augment], ['validation', h.validation],
+      ['pretraining', h.pretrain ? `on "${h.pretrain.filter}" ${h.pretrain.epochs} ep, fine-tune ${h.pretrain.ft_epochs} ep at lr ${h.pretrain.ft_lr}` : (h.params ? 'none' : null)],
+      ['protocol', r.protocol], ['version', r.version], ['notes', r.notes || h.note],
+    ]);
+  }
+
+  function bench() {
+    const cols = [
+      ['run', (r) => r.label, null], ['ver', (r) => r.version, null], ['protocol', (r) => r.protocol, null],
+      ['real bouts', (r) => r.composition.real.bouts, null], ['real s', (r) => r.composition.real.seconds, null],
+      ['synth bouts', (r) => r.composition.synthetic.bouts, null], ['synth %', (r) => { const c = r.composition; const t = c.real.seconds + c.synthetic.seconds; return t ? 100 * c.synthetic.seconds / t : 0; }, null, 0],
+      ['train time', (r) => r.times && r.times.train_seconds, null, 'dur'],
+      ['phone 0.1 s', (r) => G(r, 'phone').tip100_cm, 'min'], ['phone 0.2 s', (r) => G(r, 'phone').tip200_cm, 'min'], ['CV 0.2 s', (r) => G(r, 'phone').cv200_cm, null],
+      ['cam 0.2 s', (r) => G(r, 'camera').tip200_cm, 'min'],
+      ['agent vs rec', (r) => G(r, 'phone').replay_cm, 'min', 1], ['two agents', (r) => G(r, 'phone').duel_cm, 'min', 1], ['hold', (r) => G(r, 'phone').hold_cm, null, 1],
+      ['same dir (rec)', (r) => sameF(G(r, 'phone').replay_same), 'max', 'same', (r) => G(r, 'phone').replay_same],
+      ['same dir (2 agents)', (r) => sameF(G(r, 'phone').duel_same), 'max', 'same', (r) => G(r, 'phone').duel_same],
+      ['cam 2 agents', (r) => G(r, 'camera').duel_cm, 'min', 1],
+      ['cam same (2 agents)', (r) => sameF(G(r, 'camera').duel_same), 'max', 'same', (r) => G(r, 'camera').duel_same],
+    ];
+    const rows = D.runs.map((r, i) => ({ r, i })).filter(({ r }) => G(r, 'phone').bouts || G(r, 'camera').bouts);
+    const best = cols.map(([, f, b]) => { if (!b) return null; const v = rows.filter(({ r }) => r.protocol === 'strict').map(({ r }) => f(r)).filter((x) => x != null); return v.length ? (b === 'min' ? Math.min(...v) : Math.max(...v)) : null; });
+    $('bench').innerHTML = '<tr>' + cols.map((c) => `<th>${esc(c[0])}</th>`).join('') + '</tr>' + rows.map(({ r, i }) => `<tr data-i="${i}" style="cursor:pointer">` + cols.map(([, f, b, d, raw], j) => {
+      const v = f(r); let s;
+      if (d === 'dur') s = dur(v); else if (d === 'same') s = same(raw(r)); else if (typeof v === 'number') s = fmt(v, d ?? (Number.isInteger(v) ? 0 : 2)); else s = v ?? '–';
+      return `<td class="${b && v != null && r.protocol === 'strict' && Math.abs(v - best[j]) < 1e-9 ? 'best' : ''}">${esc(s)}</td>`;
+    }).join('') + '</tr>').join('');
+    $('bench').querySelectorAll('tr[data-i]').forEach((tr) => { tr.onclick = () => { $('run').value = tr.dataset.i; show(+tr.dataset.i); }; });
+  }
+
+  function scale() {
+    const pts = D.runs.filter((r) => G(r, 'phone').tip200_cm != null).map((r) => ({ x: r.composition.real.seconds + r.composition.synthetic.seconds, y: G(r, 'phone').tip200_cm, r }));
+    const byProt = (p, synth) => pts.filter((q) => (q.r.protocol === p) && ((q.r.composition.synthetic.bouts > 0) === synth));
+    const mk = (label, arr, col, shape) => ({ label, data: arr.map((q) => ({ x: q.x, y: q.y, name: q.r.label })), backgroundColor: col, borderColor: col, pointStyle: shape, pointRadius: 6 });
+    const cvs = pts.map((q) => G(q.r, 'phone').cv200_cm);
+    chart('scale', { type: 'scatter', data: { datasets: [
+      mk('real only (strict)', byProt('strict', false), C.real, 'circle'), mk('with synthetic (strict)', byProt('strict', true), C.syn, 'triangle'),
+      mk('leave-one-out (v1–v3)', byProt('leave-one-out', false), C.dim, 'rect'),
+      { type: 'line', label: 'constant velocity', data: [{ x: 0, y: Math.min(...cvs) }, { x: Math.max(...pts.map((q) => q.x)) * 1.05, y: Math.min(...cvs) }], borderColor: C.cv, borderDash: [4, 4], pointRadius: 0 },
+    ] }, options: { maintainAspectRatio: false, scales: { x: { type: 'logarithmic', title: { display: true, text: 'training seconds per player (real + synthetic, log)' } }, y: { title: { display: true, text: 'tip error at 0.2 s (cm)' }, beginAtZero: true } },
+      plugins: { tooltip: { callbacks: { label: (x) => ` ${x.raw.name || x.dataset.label}: ${dur(x.raw.x)}, ${fmt(x.raw.y)} cm` } } } } });
+  }
+
+  function closed() {
+    const rs = D.runs.filter((r) => G(r, 'phone').duel_cm != null);
+    chart('closed', { type: 'bar', data: { labels: rs.map((r) => r.label.replace(/\s*\(.*\)$/, '').slice(0, 26)), datasets: [
+      { label: 'phone: two agents', data: rs.map((r) => G(r, 'phone').duel_cm), backgroundColor: C.real },
+      { label: 'phone: agent vs recorded', data: rs.map((r) => G(r, 'phone').replay_cm), backgroundColor: C.real + '77' },
+      { label: 'camera: two agents', data: rs.map((r) => G(r, 'camera').duel_cm ?? null), backgroundColor: C.syn },
+      { type: 'line', label: 'holding still (phone)', data: rs.map((r) => G(r, 'phone').hold_cm), borderColor: C.cv, borderDash: [4, 4], pointRadius: 0 },
+    ] }, options: { maintainAspectRatio: false, scales: { x: { ticks: { maxRotation: 50, minRotation: 30, autoSkip: false } }, y: { beginAtZero: true, title: { display: true, text: 'cm (median)' } } } } });
+  }
+
+  function learningCurve() {
+    const lc = D.learning_curve; if (!lc || !lc.rows) { $('lcNote').textContent = 'No learning curve saved.'; return; }
+    const rows = lc.rows, mk = (key, label, col, shape) => ({ label, data: rows.map((r) => ({ x: r.seconds, y: r[key] })), backgroundColor: col, borderColor: col, pointStyle: shape, pointRadius: 5 });
+    const cv = rows[0].phone_A_cv200;
+    chart('lc', { type: 'scatter', data: { datasets: [
+      { ...mk('phone_A_200', 'phone A', C.A, 'circle') }, { ...mk('phone_B_200', 'phone B', C.B, 'circle') },
+      { ...mk('camera_A_200', 'camera A', C.A, 'triangle') }, { ...mk('camera_B_200', 'camera B', C.B, 'triangle') },
+      { type: 'line', label: 'constant velocity (phone)', data: [{ x: 0, y: cv }, { x: Math.max(...rows.map((r) => r.seconds)) * 1.05, y: cv }], borderColor: C.cv, borderDash: [4, 4], pointRadius: 0 },
+    ] }, options: { maintainAspectRatio: false, scales: { x: { title: { display: true, text: 'training seconds per player' } }, y: { type: 'logarithmic', title: { display: true, text: 'tip error at 0.2 s (cm, log)' } } } } });
+    $('lcNote').textContent = `${rows.length} trainings on 25 / 50 / 75 / 100 % of the v3 data (prompt 294). Fitted error ~ N^-0.15 (noisy); reaching constant velocity needs roughly 40–150 min per player.`;
+  }
+
+  let latestMode = 'free';
+  function latest(r) {                  // (prompt 304) the selected run's free bout, from ITS final policies (last epoch)
+    const withV = D.runs.filter((x) => x.video);
+    if (!withV.length) { $('latest').style.display = 'none'; return; }
+    const own = !!r.video, v0 = own ? r : withV.reduce((a, b) => ((b.order || 0) > (a.order || 0) ? b : a));
+    const modes = [['free', 'Free bout', v0.video]];
+    if (v0.video_prompted) modes.push(['prompted', `Prompted ${(v0.video_prompted.prompt || 'cut').replace(/^./, (c) => c.toUpperCase())}`, v0.video_prompted]);
+    if (!modes.some((m) => m[0] === latestMode)) latestMode = 'free';
+    $('latestTabs').innerHTML = modes.length < 2 ? '' : modes.map(([k, l]) =>
+      `<button data-k="${k}" class="${k === latestMode ? 'on' : ''}">${l}</button>`).join('');
+    $('latestTabs').querySelectorAll('button').forEach((b) => b.onclick = () => { latestMode = b.dataset.k; latest(r); });
+    const V = modes.find((m) => m[0] === latestMode)[2], base = `/api/play/training/video/${encodeURIComponent(v0.name)}/`;
+    const v = $('latestVid');
+    if (v.dataset.run !== v0.name + V.file) {
+      v.dataset.run = v0.name + V.file; v.src = base + V.file; if (V.poster) v.poster = base + V.poster; else v.removeAttribute('poster');
+      v.play().catch(() => { /* autoplay blocked: the controls are there */ });
+    }
+    const dep = D.deployed && D.deployed.run === v0.name;
+    const bv = V.best_val_epoch ? Object.entries(V.best_val_epoch).map(([k, e]) => `${k} ${e}`).join(', ') : null;
+    $('latestSub').textContent = `${v0.label}: epoch ${V.epoch} of ${V.epochs}${dep ? ' (deployed)' : ''}` +
+      (own ? '' : ` | ${r.label} has no render (trained without final policies): showing the newest run that has one`);
+    dl('latestStats', [['run', `${v0.version} ${v0.name}`], ['policies', V.policies], ['epoch', `${V.epoch} (the last; the 3 / 8 / 25-epoch test spars best at 25)`],
+      ['lowest held-out loss at epoch', bv], ['trained on', `${v0.composition.real.bouts + v0.composition.holdout.bouts} real bouts`],
+      ...Object.entries(V.stats || {})]);
+    $('latest').style.display = '';
+  }
+
+  function added() {                    // (prompt 302) how many new bouts arrive, per day and per run version
+    const B = (D.bouts || []).filter((b) => !b.example);
+    if (!B.length) { $('addedNote').textContent = 'No exchanges listed.'; return; }
+    const days = [...new Set(B.map((b) => b.day))].sort();
+    const per = (src) => days.map((d) => B.filter((b) => b.day === d && b.source === src).length);
+    let tot = 0; const cum = days.map((d) => (tot += B.filter((b) => b.day === d).length));
+    let tt = 0; const cumT = days.map((d) => (tt += B.filter((b) => b.day === d).reduce((s, b) => s + b.tempos, 0)));
+    chart('addedDay', { type: 'bar', data: { labels: days, datasets: [
+      { label: 'phone', data: per('phone'), backgroundColor: C.real, stack: 's' },
+      { label: 'camera', data: per('camera'), backgroundColor: C.syn, stack: 's' },
+      { type: 'line', label: 'total bouts', data: cum, borderColor: C.ok, backgroundColor: C.ok, yAxisID: 'cum', tension: 0.2 },
+      { type: 'line', label: 'total tempos', data: cumT, borderColor: C.dim, backgroundColor: C.dim, borderDash: [4, 4], yAxisID: 'tmp', tension: 0.2 },
+    ] }, options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, title: { display: true, text: 'new bouts' } },
+                cum: { position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'total bouts' } },
+                tmp: { position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'total tempos' } } } } });
+    const vers = [...new Set(D.runs.map((r) => r.version).filter(Boolean))];
+    const used = vers.map((v) => B.filter((b) => b.first_run === v));
+    const pend = B.filter((b) => !b.first_run);
+    let c2 = 0; const cumV = used.map((u) => (c2 += u.length));
+    chart('addedVer', { type: 'bar', data: { labels: [...vers, 'not used yet'], datasets: [
+      { label: 'phone', data: [...used.map((u) => u.filter((b) => b.source === 'phone').length), pend.filter((b) => b.source === 'phone').length], backgroundColor: C.real, stack: 's' },
+      { label: 'camera', data: [...used.map((u) => u.filter((b) => b.source === 'camera').length), pend.filter((b) => b.source === 'camera').length], backgroundColor: C.syn, stack: 's' },
+      { type: 'line', label: 'bouts in training + test', data: cumV, borderColor: C.ok, backgroundColor: C.ok, yAxisID: 'cum' },
+    ] }, options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, title: { display: true, text: 'new bouts' } },
+                cum: { position: 'right', beginAtZero: true, grid: { drawOnChartArea: false } } } } });
+    const last = days[days.length - 1], nLast = B.filter((b) => b.day === last).length;
+    $('addedNote').innerHTML = `<b>${B.length}</b> bouts recorded (${B.filter((b) => b.source === 'phone').length} phone, ${B.filter((b) => b.source === 'camera').length} camera; ${cumT[cumT.length - 1]} tempos) over ${days.length} days;
+      <b>${nLast}</b> new on ${esc(last)}. ${pend.length ? `${pend.length} not in any registered run yet (new, or left out: broken / empty).` : 'Every bout is in a registered run.'}`;
+  }
+
+  let rlOpp = 'latest';
+  function rl() {                       // (prompt 311) PPO runs in RL-SwordNet's robot duel
+    const L = D.rl; if (!L) return;
+    const runs = (L.runs || []).filter((r) => r.log && r.log.length), seeds = L.seeds || [], br = L.bridge;
+    const pal = ['#4fa3ff', '#f2a516', '#4caf50', '#ff6b6b', '#b388ff', '#26c6da', '#ffd54f', '#9aa0a6'];
+    const col = (i) => pal[i % pal.length];
+    const steps = runs.reduce((s, r) => s + (r.env_steps || 0), 0);
+    const k = [['bouts retargeted', br ? `${br.ok} / ${br.bouts_total || br.bouts}` : '–'], ['robot decisions', br ? br.decisions.toLocaleString() : '–'],
+               ['slow-motion factor', br ? `${fmt(br.stretch_p50, 1)}×` : '–'], ['IK grip error p50', br ? `${fmt(br.ik_grip_cm_p50, 1)} cm` : '–'],
+               ['stops per bout', br ? fmt(br.stops_per_bout, 1) : '–'], ['contact', br ? br.contact : '–'],
+               ['seeds', seeds.length], ['PPO runs', runs.length], ['env steps (all runs)', steps.toLocaleString()],
+               ['GPU', (seeds.find((x) => x.gpu) || {}).gpu || '–']];
+    $('rlKpis').innerHTML = k.map(([l, v]) => `<div class="kpi"><div class="l">${esc(l)}</div><div class="v long">${esc(v)}</div></div>`).join('');
+    $('rlNote').textContent = 'Reward = the referee\u2019s points only (sim.a2_train stage match rules); a stopped bout is cut and bootstrapped, never scored. ' +
+      'scratch / mlp: RL-SwordNet\u2019s own trainer; gru / lstm: policy/rl/ppo_rnn.py with the same rules. Contact: RL-SwordNet\u2019s candidate c2 for every run.';
+    const kinds = [...new Set(runs.flatMap((r) => r.log.flatMap((x) => Object.keys(x).filter((q) => q.startsWith('for_')).map((q) => q.slice(4)))))].sort();
+    if (!kinds.includes(rlOpp)) rlOpp = kinds[0] || 'latest';
+    $('rlOppTabs').innerHTML = kinds.map((q) => `<button data-k="${q}" class="${q === rlOpp ? 'on' : ''}">vs ${q}</button>`).join('');
+    $('rlOppTabs').querySelectorAll('button').forEach((b) => b.onclick = () => { rlOpp = b.dataset.k; rl(); });
+    const xy = (r, f) => r.log.map((x) => ({ x: x.env_steps, y: f(x) })).filter((p) => p.y != null && !Number.isNaN(p.y));
+    const lin = (ys, yt) => ({ type: 'line', data: { datasets: ys }, options: { maintainAspectRatio: false, parsing: false,
+      scales: { x: { type: 'linear', title: { display: true, text: 'env steps (20 ms decisions)' } }, y: { title: { display: !!yt, text: yt } } },
+      elements: { point: { radius: 0 } } } });
+    const ema = (pts, a = 0.15) => { let m = null; return pts.map((p) => ({ x: p.x, y: (m = m == null ? p.y : m + a * (p.y - m)) })); };
+    chart('rlPoints', lin(runs.map((r, i) => ({ label: `${r.name} (${r.kind})`, borderColor: col(i), backgroundColor: col(i),
+      data: ema(xy(r, (x) => (x['for_' + rlOpp] == null ? null : x['for_' + rlOpp] - (x['against_' + rlOpp] || 0)))) })), 'net points / 30 s (smoothed)'));
+    chart('rlStops', lin(runs.flatMap((r, i) => [{ label: `${r.name} stops`, borderColor: col(i), data: ema(xy(r, (x) => (x.episodes ? ((x.invalid || 0) + (x.safety_stop || 0)) / x.episodes : null))) },
+      { label: `${r.name} fouls/30 s`, borderColor: col(i), borderDash: [5, 4], data: ema(xy(r, (x) => (x.play_s ? 30 * (x.own_fouls || 0) / x.play_s : null))) }]), ''));
+    chart('rlHealth', lin(runs.flatMap((r, i) => [{ label: `${r.name} KL`, borderColor: col(i), data: xy(r, (x) => x.kl) },
+      { label: `${r.name} EV`, borderColor: col(i), borderDash: [5, 4], data: ema(xy(r, (x) => x.explained_var)) }]), ''));
+    chart('rlDrift', lin(runs.flatMap((r, i) => [{ label: `${r.name} drift`, borderColor: col(i), data: xy(r, (x) => x.imitation_drift_mse) },
+      { label: `${r.name} std`, borderColor: col(i), borderDash: [2, 3], data: xy(r, (x) => x.std) }]), ''));
+    chart('rlSps', lin(runs.map((r, i) => ({ label: r.name, borderColor: col(i), data: xy(r, (x) => x.sps) })), 'decisions / s'));
+    chart('rlSeedLoss', { type: 'line', data: { datasets: seeds.map((sd, i) => ({ label: `${sd.name} val`, borderColor: col(i),
+      data: (sd.history || []).map((h) => ({ x: h.epoch, y: h.val_loss })) })) }, options: { maintainAspectRatio: false, parsing: false,
+      scales: { x: { type: 'linear', title: { display: true, text: 'epoch' } }, y: { type: 'logarithmic', title: { display: true, text: 'action MSE (log)' } } },
+      elements: { point: { radius: 0 } } } });
+    $('rlSeeds').innerHTML = '<tr><th>seed</th><th>kind</th><th>bouts tr / val</th><th>val MSE</th><th>zero / repeat-last</th><th>params</th><th>time</th></tr>' +
+      seeds.map((sd) => `<tr><td>${esc(sd.name)}</td><td>${esc(sd.kind)}</td><td>${sd.bouts_train} / ${sd.bouts_val}</td><td>${fmt(sd.final_val_mse, 4)}</td>` +
+        `<td>${fmt(sd.val_baselines && sd.val_baselines.zero_action_mse, 3)} / ${fmt(sd.val_baselines && sd.val_baselines.repeat_last_mse, 3)}</td>` +
+        `<td>${(sd.params || 0).toLocaleString()}</td><td>${dur(sd.train_seconds)}</td></tr>`).join('');
+    rlVideos(L.runs || []);
+    $('rlRuns').innerHTML = '<tr><th>run</th><th>start</th><th>updates</th><th>env steps</th><th>wall</th><th>pts vs latest</th><th>vs static</th><th>episode s</th></tr>' +
+      (L.runs || []).map((r) => { const x = r.log && r.log.length ? r.log[r.log.length - 1] : {};
+        return `<tr><td>${esc(r.name)}</td><td>${esc(r.kind || '')}</td><td>${r.updates}</td><td>${(r.env_steps || 0).toLocaleString()}</td><td>${dur((r.wall_h || 0) * 3600)}</td>` +
+          `<td>${fmt(x.for_latest)} / ${fmt(x.against_latest)}</td><td>${fmt(x.for_static)} / ${fmt(x.against_static)}</td><td>${fmt(x.mean_episode_s, 1)}</td></tr>`; }).join('');
+  }
+
+  let rlVid = 'self';
+  function rlVideos(runs) {             // (prompt 319) policy/rl/render.py renders, served by /api/play/training/rlvideo/
+    const V = runs.filter((r) => r.videos && Object.keys(r.videos).length);
+    if (!V.length) { $('rlVids').innerHTML = '<p class="note">No renders yet: python -m policy.rl.pipeline render</p>'; return; }
+    const tabs = ['self', 'static'].concat(V.some((r) => Object.keys(r.videos).some((o) => o.startsWith('replay_'))) ? ['replay'] : []);
+    $('rlVidTabs').innerHTML = tabs.map((o) => `<button data-o="${o}" class="${o === rlVid ? 'on' : ''}">${o === 'self' ? 'vs itself' : o === 'static' ? 'vs static guard' : 'human replays (perfect imitation)'}</button>`).join('');
+    $('rlVidTabs').querySelectorAll('button').forEach((b) => b.onclick = () => { rlVid = b.dataset.o; rlVideos(runs); });
+    const end = (v) => v.status === 'completed' ? `full ${fmt(v.bout_s || 30, 0)} s` : `${esc(v.status.replace('_', ' '))} at ${fmt(v.played_s, 1)} s` +
+      (v.fault && v.fault.length ? ` (${esc(v.fault.map((f) => f.split(':').slice(0, 2).join(' ')).join(', '))})` : '');
+    const items = V.flatMap((r) => Object.keys(r.videos).filter((o) => rlVid === 'replay' ? o.startsWith('replay_') : o === rlVid).map((o) => [r, o]));
+    $('rlVids').innerHTML = items.map(([r, o]) => { const v = r.videos[o], u = `/api/play/training/rlvideo/${encodeURIComponent(r.name)}/${o}`;
+      return `<figure><video controls preload="none" playsinline poster="${u}.jpg?v=${encodeURIComponent(v.rendered)}" src="${u}.mp4?v=${encodeURIComponent(v.rendered)}"></video>` +
+        `<figcaption><b>${esc(v.bout ? 'human bout ' + v.bout : r.name)}</b> · ${esc(v.kind)}${v.update != null ? ' · update ' + v.update : ''} · ${end(v)} · score ${v.score.left}:${v.score.right} · ` +
+        `hits ${v.hits.left}:${v.hits.right} · own fouls ${v.attributed_fouls.left}:${v.attributed_fouls.right}</figcaption></figure>`; }).join('') ||
+      '<p class="note">No render against this opponent yet.</p>';
+  }
+
+  function boutsTable(r) {
+    const rows = r.per_bout || [];
+    const h = ['bout', 'source', 'A 0.2 s', 'B 0.2 s', 'CV', 'A vs rec', 'B vs rec', 'A two agents', 'B two agents', 'hold A/B', 'same dir rec', 'same dir 2 agents', 'contacts rec / 2 agents', 'hits rec / 2 agents', 'eval'];
+    const sd = (x, m) => { const a = x[`A_${m}_same`], b = x[`B_${m}_same`]; return a && b ? `${a[0] + b[0]}/${a[1] + b[1]}` : '–'; };
+    $('bouts').innerHTML = '<tr>' + h.map((x) => `<th>${esc(x)}</th>`).join('') + '</tr>' + rows.map((x) => '<tr>' + [
+      x.bout, x.source, fmt(x.A_tip200), fmt(x.B_tip200), fmt(x.A_cv200), fmt(x.A_replay_cm, 1), fmt(x.B_replay_cm, 1), fmt(x.A_duel_cm, 1), fmt(x.B_duel_cm, 1),
+      `${fmt(x.A_hold_cm, 1)} / ${fmt(x.B_hold_cm, 1)}`, sd(x, 'replay'), sd(x, 'duel'), `${x.recorded_contacts} / ${x.duel_contacts}`, `${x.recorded_hits} / ${x.duel_hits}`,
+      x.eval_seconds != null ? dur(x.eval_seconds) : '–',
+    ].map((v) => `<td>${esc(v)}</td>`).join('') + '</tr>').join('') || '<tr><td class="empty">no held-out bouts</td></tr>';
+  }
+})();
+</script>
+</body>
+</html>

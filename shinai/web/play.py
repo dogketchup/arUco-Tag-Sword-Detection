@@ -5,6 +5,13 @@
   GET  /play-phone                the phone page: its own tag + IMU stream (shinai/web/phone.py)
   GET  /play-sandbox/opencv.js    a local copy of OpenCV.js if `make play-vendor` fetched one (else 404: the page
                                   falls back to the CDN)
+  GET  /play-training             the imitation-policy training dashboard (static/play_training.html): data composition,
+                                  loss curves, GPU / timing, benchmarks per run (analysis/policy_runs.py)
+  GET  /api/play/training         data/game/policies/runs/index.json (every registered run's summary)
+  GET  /play-pipeline             the pipeline tutorial, for dummies (static/play_pipeline.html; live numbers from
+                                  /api/play/training, including its 'rl' block: bridge, robot seeds, PPO runs)
+  GET  /play-results              imitation-seed benchmarks + RL results tables with an AI overview (static/play_results.html)
+  GET  /api/play/robot/model.json | meshes.bin   the RL-SwordNet arm for the robot opponent (analysis/robot_export.py)
   GET  /play-calibrate            guided calibration (static/play_calib.js): distance scale, noise, Kalman tuning; recorded + uploaded
   GET  /play-record-data          the same page in exchange-recording mode (static/play_record.js): one player records
                                   both fencers tempo by tempo; exchanges -> POST /api/play/exchanges
@@ -450,6 +457,47 @@ def _handle_get(h, path, query):
             h._send(400, {'error': str(e)})
             return True
         h._send(200, png, 'image/png')
+        return True
+    if path == '/api/play/training':                     # (prompt 301) analysis/policy_runs.py index
+        f = os.path.join(ROOT, 'data', 'game', 'policies', 'runs', 'index.json')
+        if not os.path.exists(f):
+            h._send(404, {'error': 'no training runs: python analysis/policy_runs.py add ...'})
+        else:
+            with open(f, 'rb') as fh:
+                h._send(200, fh.read())
+        return True
+    m = re.match(r'^/api/play/training/video/([A-Za-z0-9_.-]+)/(free_bout\.mp4|poster\.jpg|prompted\.mp4|prompted_poster\.jpg)$', path)
+    if m:                                                # (prompt 304) a run's free-bout render (policy_runs.py video)
+        f = os.path.join(ROOT, 'data', 'game', 'policies', 'runs', m.group(1), m.group(2))
+        if '..' in m.group(1) or not os.path.isfile(f):
+            h._send(404, {'error': 'no video for this run'})
+        else:
+            h._file(f)
+        return True
+    m = re.match(r'^/api/play/training/rlvideo/([A-Za-z0-9_.-]+)/((?:self|static|replay_[A-Za-z0-9_]+)\.(?:mp4|jpg))$', path)
+    if m:                                                # (prompt 319) robot PPO bout render (policy/rl/render.py)
+        f = os.path.join(ROOT, 'data', 'game', 'rl', 'runs', m.group(1), 'videos', m.group(2))
+        if '..' in m.group(1) or not os.path.isfile(f):
+            h._send(404, {'error': 'no robot video for this run'})
+        else:
+            h._file(f)
+        return True
+    if path in ('/play-training', '/play-training/'):
+        h._static('play_training.html')
+        return True
+    if path in ('/play-results', '/play-results/'):          # (prompt 346) imitation + RL results tables
+        h._static('play_results.html')
+        return True
+    if path in ('/play-pipeline', '/play-pipeline/'):        # (prompt 311) the pipeline tutorial
+        h._static('play_pipeline.html')
+        return True
+    if path in ('/api/play/robot/model.json', '/api/play/robot/meshes.bin'):   # (prompt 298) analysis/robot_export.py
+        f = os.path.join(ROOT, 'data', 'game', 'robot', 'robot_model.json' if path.endswith('.json') else 'robot_meshes.bin')
+        if not os.path.exists(f):
+            h._send(404, {'error': 'no robot export: python analysis/robot_export.py (tools venv)'})
+        else:
+            with open(f, 'rb') as fh:
+                h._send(200, fh.read(), 'application/json' if path.endswith('.json') else 'application/octet-stream')
         return True
     if path == '/api/play/profiles':                     # sword profiles: fixed tag layouts (see sword_profiles)
         h._send(200, {'profiles': sword_profiles()})

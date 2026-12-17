@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Shinai Policy Scoreboard</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column, two wide scrolling tables, each with its findings underneath */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --fg: #1b2230; --muted: #5d6677; --line: #dde1e8;
+  --accent: #34558b; --accent-soft: #e6ecf6;
+  --good: #1f7a4d; --good-bg: #e3f3ea; --warn: #8a5a00; --warn-bg: #fbf0d9; --bad: #a3322b; --bad-bg: #f8e4e2;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12161d; --surface: #1a2029; --fg: #e4e8ef; --muted: #98a2b3; --line: #2c3440;
+  --accent: #8fb0e8; --accent-soft: #223149;
+  --good: #6fd3a0; --good-bg: #173326; --warn: #f0c46a; --warn-bg: #3a2e14; --bad: #f19a92; --bad-bg: #3d1f1d; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12161d; --surface: #1a2029; --fg: #e4e8ef; --muted: #98a2b3; --line: #2c3440;
+  --accent: #8fb0e8; --accent-soft: #223149;
+  --good: #6fd3a0; --good-bg: #173326; --warn: #f0c46a; --warn-bg: #3a2e14; --bad: #f19a92; --bad-bg: #3d1f1d; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.55; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 44px; }
+header { display: grid; gap: 10px; }
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+h1 { font-family: var(--display); font-weight: 700; font-size: clamp(30px, 5vw, 44px); line-height: 1.05; margin: 0; text-wrap: balance; }
+h2 { font-family: var(--display); font-weight: 600; font-size: 26px; margin: 0; text-wrap: balance; }
+p { margin: 0; max-width: 68ch; }
+.lede { color: var(--muted); font-size: 16px; }
+section { display: grid; gap: 16px; min-width: 0; }
+.note { font-size: 13.5px; color: var(--muted); }
+.tbl { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; min-width: 980px; font-size: 13.5px; }
+th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+thead th { font-family: var(--mono); font-weight: 500; font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--muted); background: var(--bg); position: sticky; top: 0; }
+tbody tr:last-child td { border-bottom: 0; }
+td.num, th.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.name { font-family: var(--mono); font-weight: 500; white-space: nowrap; }
+tr.hl td { background: var(--accent-soft); }
+.grp td { font-family: var(--mono); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent);
+  background: var(--bg); padding-top: 12px; }
+.chip { display: inline-block; font-family: var(--mono); font-size: 12px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+.good { color: var(--good); background: var(--good-bg); }
+.warn { color: var(--warn); background: var(--warn-bg); }
+.bad { color: var(--bad); background: var(--bad-bg); }
+.arrow { color: var(--muted); padding: 0 3px; }
+.tag { font-family: var(--mono); font-size: 11px; color: var(--accent); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
+ul.find { margin: 0; padding-left: 20px; display: grid; gap: 6px; max-width: 80ch; }
+dl.legend { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 13.5px; max-width: 90ch; }
+dl.legend dt { font-family: var(--mono); font-size: 12.5px; color: var(--accent); }
+dl.legend dd { margin: 0; color: var(--muted); }
+.clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 18px; }
+.clip { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: grid; min-width: 0; }
+.clip img { width: 100%; height: auto; aspect-ratio: 16 / 9; display: block; background: var(--bg); }
+.clip figcaption { padding: 10px 12px 12px; display: grid; gap: 6px; font-size: 13.5px; }
+.clip .ctop { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-items: baseline; }
+.clip .name { font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
+.clip p { color: var(--muted); }
+.ref { color: var(--accent); background: var(--accent-soft); }
+footer { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+@media (max-width: 760px) { ol.path { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { dl.legend { grid-template-columns: 1fr; } dl.legend dd { margin-bottom: 6px; } }
+/* Progression: numbered steps, each ending in the decision that led to the next */
+ol.path { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; counter-reset: st; }
+ol.path li { min-width: 0; overflow-wrap: anywhere; counter-increment: st; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 4px; align-content: start; }
+ol.path li::before { content: "Step " counter(st); font-family: var(--mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+ol.path li a { color: var(--fg); font-weight: 600; font-size: 14px; text-decoration: none; line-height: 1.3; }
+ol.path li a:hover { text-decoration: underline; }
+ol.path li span { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
+.step-h { display: grid; gap: 4px; }
+.step-n { font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+.why { font-size: 14.5px; max-width: 75ch; }
+.why b { font-weight: 600; }
+.decide { border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0; padding: 10px 14px; font-size: 14px; max-width: 80ch; }
+.decide::before { content: "Decision \2192  "; font-family: var(--mono); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.decide.open::before { content: "Now \2192  "; }
+</style>
+<style>*,*::before,*::after{box-sizing:border-box} body{margin:0} code{font-family:var(--mono);font-size:.92em}</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow"><a href="/play" style="color:inherit">/play</a> · Shinai robot duel · RL-SwordNet A2 match · updated 17 Dec 2026, 10:00 EST</div>
+    <h1>How we got here: from imitation to a GPU league</h1>
+    <p class="lede">Every policy starts from recorded human shinai bouts, retargeted onto the 7-joint robot arm, and is judged in the A2 match. Each step below says why we tried it, what happened, and the decision it led to. No policy scores clean hits yet; the best ones now stay on for most of a 30 s bout and win on the opponent's fouls.</p>
+  </header>
+
+  <section class="overview">
+    <h2>The path so far</h2>
+    <ol class="path">
+      <li><a href="#s1">Imitate every bout</a><span>Seeds stop after 3–6 s</span></li>
+      <li><a href="#s2">RL on the imitation seeds</a><span>One run scores, but still stops</span></li>
+      <li><a href="#s3">Slow bouts to the torque limits</a><span>Stays on, stops scoring</span></li>
+      <li><a href="#s4">Move training to the GPU</a><span>24× faster, didn't carry over to A2</span></li>
+      <li><a href="#s5">Memorise one bout, then RL</a><span>18.7 s vs 3.6 s on average</span></li>
+      <li><a href="#s6">Two networks and a league</a><span>Fewer fouls, CPU too slow</span></li>
+      <li><a href="#s7">GPU league, judged in A2</a><span>First GPU nets that work in A2</span></li>
+      <li class="now"><a href="#s8">Longer run on the best pair</a><span>4f9800, 6 h, running</span></li>
+      <li class="now"><a href="#s9">Reward parries, penalise idling</a><span>Shaped GPU run, 6 h, running</span></li>
+      <li><a href="#bench">Cross benchmark</a><span>A1 beats A2 and A3; A3 = A2</span></li>
+    </ol>
+    <p class="note">AI overview, written by Claude from the run logs, seed reports and round robins below.</p>
+  </section>
+
+  <section id="s1">
+    <div class="step-h"><div class="step-n">Step 1</div><h2>Imitate every human bout</h2></div>
+    <p class="why"><b>Why:</b> the fastest way to robot motion that looks like shinai is to copy the recorded fencers. Behaviour cloning on all retargeted bouts gives "seeds" for everything after.</p>
+    <p class="note">Val MSE is the action error on 8 held-out bouts. "÷ repeat-last" divides it by the error of simply repeating the previous action, so below 1 beats that baseline. The tw90 rows come from step 3. Closed loop is <code>seed_eval</code>: 9 deterministic self-play bouts per seed in the real A2 match.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Seed set</th><th class="num">Train bouts</th><th class="num">Decisions</th><th class="num">Val MSE mlp / gru / lstm</th><th class="num">÷ repeat-last mlp / gru / lstm</th><th>Stop rate mlp / gru / lstm</th><th class="num">Mean played (s)</th><th>Hits · fouls (9 bouts)</th></tr></thead>
+      <tbody>
+        <tr><td class="name">v3all</td><td class="num">127</td><td class="num">0.51 M</td><td class="num">.0062 / .0048 / .0042</td><td class="num">1.18 / 0.93 / 0.81</td><td><span class="chip bad">1.0</span> <span class="chip bad">1.0</span> <span class="chip bad">1.0</span></td><td class="num">5.0 / 3.5 / 3.6</td><td>hits 5 / 0 / 2 · fouls 19 / 18 / 20</td></tr>
+        <tr><td class="name">v3new</td><td class="num">159</td><td class="num">0.77 M</td><td class="num">.0061 / .0050 / .0035</td><td class="num">1.16 / 0.96 / 0.67</td><td><span class="chip bad">1.0</span> <span class="chip bad">1.0</span> <span class="chip bad">1.0</span></td><td class="num">4.5 / 3.0 / 3.5</td><td>hits 0 / 0 / 0 · fouls 22 / 11 / 14</td></tr>
+        <tr><td class="name">v3d16</td><td class="num">193</td><td class="num">0.87 M</td><td class="num">.0063 / .0046 / .0039</td><td class="num">1.20 / 0.88 / 0.74</td><td><span class="chip bad">1.0</span> <span class="chip bad">1.0</span> <span class="chip bad">1.0</span></td><td class="num">3.8 / 2.7 / 3.5</td><td>—</td></tr>
+        <tr class="hl"><td class="name">tw90<span class="tag">best imitator</span></td><td class="num">193</td><td class="num">1.27 M</td><td class="num">.0027 / .0017 / .0012</td><td class="num">1.15 / 0.72 / 0.53</td><td><span class="chip warn">0.89</span> <span class="chip bad">1.0</span> <span class="chip bad">1.0</span></td><td class="num">5.8 / 2.8 / 3.2</td><td>lstm 1 hit · gru / lstm 10–11 fouls</td></tr>
+        <tr><td class="name">tw90b</td><td class="num">211</td><td class="num">1.37 M</td><td class="num">.0027 / .0017 / .0015</td><td class="num">1.16 / 0.74 / 0.65</td><td><span class="chip bad">1.0</span> <span class="chip warn">0.89</span> <span class="chip bad">1.0</span></td><td class="num">3.2 / 5.8 / 4.0</td><td>—</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>LSTM is the best imitator. The tw90 LSTM is the best seed so far, at about half the baseline error.</li>
+      <li>The MLP seeds never beat repeating the last action.</li>
+      <li>Better imitation scores don't make the robots play longer: every seed still stops in at least 89 % of bouts.</li>
+      <li>tw90b adds 18 bouts to tw90 and shows no gain.</li>
+    </ul>
+    <p class="decide">Imitating well is not enough: even the best imitator (LSTM) stops in at least 89 % of bouts, after 3–6 s. Use the seeds as a starting point for RL, rewarding points in the real match.</p>
+  </section>
+
+  <section id="s2">
+    <div class="step-h"><div class="step-n">Step 2</div><h2>RL fine-tuning on the imitation seeds</h2></div>
+    <p class="why"><b>Why:</b> RL can learn what imitation can't: staying inside the safety limits and scoring under the match rules. PPO from the seeds, self-play mixed with frozen and static opponents, with a fading KL penalty to stay near the human style.</p>
+    <p class="note">Arrows compare the first and last 10 % of each run's training steps, in the A2 match on the CPU.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Run</th><th>Start seed</th><th class="num">Steps · wall</th><th>Stop rate</th><th class="num">Episode (s)</th><th class="num">Hits / min</th><th class="num">Own fouls / min</th><th class="num">Hits / min vs static</th><th class="num">Drift</th></tr></thead>
+      <tbody>
+        <tr class="grp"><td colspan="9">A2 CPU · v3 seeds</td></tr>
+        <tr class="hl"><td class="name">ppo_lstm_kl1w<span class="tag">best scorer</span></td><td>lstm_v3all, KL 1</td><td class="num">12.0 M · 4 h + ext.</td><td>1.00<span class="arrow">→</span><span class="chip bad">0.96</span></td><td class="num">5.8 → 6.2</td><td class="num">0.36 → 12.7</td><td class="num">20 → 11.5</td><td class="num">7.0</td><td class="num">.005</td></tr>
+        <tr><td class="name">ppo_lstm_full</td><td>lstm_v3all</td><td class="num">3.1 M · 4 h</td><td>1.00<span class="arrow">→</span><span class="chip bad">0.97</span></td><td class="num">4.7 → 8.5</td><td class="num">0.50 → 0.58</td><td class="num">24 → 14</td><td class="num">0.68</td><td class="num">.003</td></tr>
+        <tr><td class="name">ppo_lstm_v3new</td><td>lstm_v3new, KL 1</td><td class="num">2.8 M · 2.4 h</td><td>1.00<span class="arrow">→</span><span class="chip bad">0.99</span></td><td class="num">4.8 → 8.9</td><td class="num">0.42 → 0.27</td><td class="num">21 → 11</td><td class="num">0</td><td class="num">.003</td></tr>
+        <tr><td class="name">ppo_gru_v3new</td><td>gru_v3new, KL 1</td><td class="num">2.3 M · 2.4 h</td><td>0.99<span class="arrow">→</span><span class="chip bad">0.98</span></td><td class="num">5.2 → 8.2</td><td class="num">0.23 → 0.27</td><td class="num">27 → 16</td><td class="num">0.07</td><td class="num">.003</td></tr>
+        <tr><td class="name">ppo_mlp_v3phys</td><td>mlp_v3all</td><td class="num">12.2 M · 4.7 h</td><td>0.90<span class="arrow">→</span><span class="chip bad">1.00</span></td><td class="num">9.0 → 3.8</td><td class="num">0 → 3.0</td><td class="num">4.0 → 3.7</td><td class="num">0</td><td class="num">—</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>Only one run learned to score. <code>ppo_lstm_kl1w</code> reached 12.7 hits/min but still stops in 96 % of episodes. In the real A2 match test, its best snapshot (u3500) made 14 hits in 9 bouts, and all 9 ended in a stop.</li>
+      <li>Fouls fell by about half in every run, but the stop rate stayed near 1: the human motions push the arm past its torque limits, and RL can't escape that from these seeds.</li>
+    </ul>
+    <p class="decide">Fix the source motion instead: re-time the human bouts so the arm never exceeds its motor torque (tw90), then retrain the seeds and RL.</p>
+  </section>
+
+  <section id="s3">
+    <div class="step-h"><div class="step-n">Step 3</div><h2>Slow the bouts to the torque limits (tw90)</h2></div>
+    <p class="why"><b>Why:</b> if the target motions are physically possible for the arm, the seeds and RL should stop far less often.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Run</th><th>Start seed</th><th class="num">Steps · wall</th><th>Stop rate</th><th class="num">Episode (s)</th><th class="num">Hits / min</th><th class="num">Own fouls / min</th><th class="num">Hits / min vs static</th><th class="num">Drift</th></tr></thead>
+      <tbody>
+        <tr class="grp"><td colspan="9">A2 CPU · tw90 seeds (slowed for torque limits)</td></tr>
+        <tr><td class="name">ppo_lstm_tw90</td><td>lstm_tw90, KL 1</td><td class="num">4.4 M · 4 h</td><td>0.99<span class="arrow">→</span><span class="chip warn">0.86</span></td><td class="num">5.7 → 14.0</td><td class="num">0.19 → 0.05</td><td class="num">29 → 2.3</td><td class="num">0.06</td><td class="num">.004</td></tr>
+        <tr><td class="name">ppo_gru_tw90</td><td>gru_tw90, KL 1</td><td class="num">5.9 M · 4 h</td><td>0.99<span class="arrow">→</span><span class="chip bad">0.93</span></td><td class="num">6.7 → 12.5</td><td class="num">0.05 → 0.02</td><td class="num">26 → 2.7</td><td class="num">0</td><td class="num">.007</td></tr>
+        <tr><td class="name">ppo_mlp_tw90<span class="tag">fewest stops</span></td><td>mlp_tw90</td><td class="num">10.0 M · 4 h</td><td>0.90<span class="arrow">→</span><span class="chip good">0.23</span></td><td class="num">10.6 → 25.9</td><td class="num">0.01 → 0</td><td class="num">1.1 → 0.3</td><td class="num">0</td><td class="num">—</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>The tw90 runs learned to stay on, not to score. Episodes got 2–2.5× longer and fouls fell from 26–29 to 2–3 per minute, but scoring stopped. <code>ppo_mlp_tw90</code> runs the full 30 s in 77 % of episodes and never hits; it most likely learned to stand still.</li>
+    </ul>
+    <p class="decide">Staying on and scoring now pull against each other, and each 4 h CPU run only gathers 4–10 M steps. Move training to the GPU to get far more experience per hour.</p>
+  </section>
+
+  <section id="s4">
+    <div class="step-h"><div class="step-n">Step 4</div><h2>Move training to the GPU (A3)</h2></div>
+    <p class="why"><b>Why:</b> the A2 match runs one bout per CPU core. A3 batches 1,024 copies of it on the GPU with MuJoCo Warp.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Run</th><th>Start seed</th><th class="num">Steps · wall</th><th>Stop rate</th><th class="num">Episode (s)</th><th class="num">Hits / min</th><th class="num">Own fouls / min</th><th class="num">Hits / min vs static</th><th class="num">Drift</th></tr></thead>
+      <tbody>
+        <tr class="grp"><td colspan="9">A3 GPU · tw90 seeds · finished 18:40 EST</td></tr>
+        <tr><td class="name">a3_gru_tw90</td><td>gru_tw90, KL 1</td><td class="num">29.5 M · 2 h</td><td>1.00<span class="arrow">→</span><span class="chip bad">0.99</span></td><td class="num">4.9 → 8.7</td><td class="num">0.08 → 0</td><td class="num">1.8 → 0.2</td><td class="num">0</td><td class="num">.0022</td></tr>
+        <tr><td class="name">a3_lstm_tw90</td><td>lstm_tw90, KL 1</td><td class="num">29.6 M · 2 h</td><td>1.00<span class="arrow">→</span><span class="chip bad">1.00</span></td><td class="num">4.5 → 6.2</td><td class="num">0.21 → 1.17</td><td class="num">4.9 → 1.2</td><td class="num">0.01</td><td class="num">.0020</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>The A3 GPU runs collected about 29.5 M training steps each in 2 h, 5–7× more than the 4 h CPU runs, but still stop in almost every episode. In the real A2 match test (9 bouts per snapshot), every snapshot still stopped. The best played longer than its seed: a3_lstm update 110 averaged 9.4 s against the seed's 3.6 s, and a3_gru update 225 averaged 7.1 s against 4.3 s. Later snapshots fell back to 2.4–4.6 s, and none scored. A3 stops more often than A2 under identical motions (12.6 vs 9.75 stops/min), which may be part of the reason.</li>
+    </ul>
+    <p class="decide">More data alone didn't help, because A3 stopped more often than A2 for the same motion, so GPU policies learned the wrong limits. Park the GPU until A3 is calibrated, and try a better starting point on the CPU.</p>
+  </section>
+
+  <section id="s5">
+    <div class="step-h"><div class="step-n">Step 5</div><h2>Memorise one long bout, then RL</h2></div>
+    <p class="why"><b>Why:</b> seeds cloned from all bouts are a blur of styles and stop within seconds. A seed that memorises one long human bout that replays on the robots with no stop starts from motion that is known to work. RL then has to generalise it to the rules: points-only reward, opponents that are itself, earlier snapshots and a static guard, and half the episodes started from a random point in the bout.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Policy</th><th>Memorised bout</th><th>Stop rate</th><th class="num">Mean played (s)</th><th class="num">Median (s)</th><th class="num">Hits · fouls (9 bouts)</th><th>vs static guard (1 bout)</th></tr></thead>
+      <tbody>
+        <tr><td class="name">lstm_tw90<span class="tag">baseline</span></td><td>all 193 bouts</td><td><span class="chip bad">1.0</span></td><td class="num">3.6</td><td class="num">2.7</td><td class="num">1 · 15</td><td>—</td></tr>
+        <tr class="hl"><td class="name">lstm_n369ut3k</td><td>n369ut · 113 s · 5 tempos</td><td><span class="chip warn">0.78</span></td><td class="num">18.7</td><td class="num">25.0</td><td class="num">1 · 80</td><td><span class="chip good">30 s, no stop</span> 2 fouls</td></tr>
+        <tr><td class="name">lstm_nq8ffl3k</td><td>nq8ffl · 87 s · 5 tempos</td><td><span class="chip bad">1.0</span></td><td class="num">6.4</td><td class="num">6.4</td><td class="num">5 · 11</td><td><span class="chip bad">stop at 1.1 s</span></td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">RL runs, A2 CPU, started 19:43 and 19:50 EST, 4 h each. Numbers at 20:00 EST, first vs last 10 % of updates so far.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Run</th><th class="num">Steps so far</th><th>Stop rate</th><th class="num">Episode (s)</th><th class="num">Hits / min</th><th class="num">Own fouls / min</th><th class="num">vs static: episode · hits/min · fouls/min</th></tr></thead>
+      <tbody>
+        <tr><td class="name">ppo_lstm_n369ut</td><td class="num">0.25 M · 52 updates</td><td>0.98<span class="arrow">→</span><span class="chip bad">0.91</span></td><td class="num">10.7 → 13.4</td><td class="num">0.27 → 0.38</td><td class="num">40 → 30</td><td class="num">14.5 → 17.7 s · 0 → 1.13 · 27 → 11</td></tr>
+        <tr><td class="name">ppo_lstm_nq8ffl</td><td class="num">0.13 M · 36 updates</td><td>1.00<span class="arrow">→</span><span class="chip bad">1.00</span></td><td class="num">4.9 → 5.0</td><td class="num">0.35 → 1.53</td><td class="num">10 → 8</td><td class="num">3.6 → 5.4 s · 0.93 → 1.49 · 13 → 16</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>Memorising one clean bout keeps the robots on far longer than cloning every bout: 18.7 s against 3.6 s on average, with 2 of 9 bouts running the full 30 s. The cost is fouls, because the memorised swings land on an opponent that isn't where the recorded fencer was.</li>
+      <li>Which bout matters. The nq8ffl seed fit its bout less tightly and plays 6.4 s, about as long as the general seeds.</li>
+      <li>Against a static guard, the n369ut seed plays the whole 30 s with 2 fouls and no hits. Early in RL, the static-guard episodes got longer (14.5 → 17.7 s) while fouls dropped (27 → 11 per minute) and the first hits appeared (1.1 per minute). The rendered RL bout against the guard still stops at 2.1 s, so this is a trend over episodes, not yet a reliable policy.</li>
+    </ul>
+    <div class="clips">
+      <figure class="clip">
+        <img src="/static/play_results_of_n369_replay.gif" alt="Human bout n369ut · replayed on the robots: The bout the seed memorised: 114 s, no stop, 5 tempos, many contacts. First 90 s shown." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">Human bout n369ut · replayed on the robots</span><span class="chip ref">source</span></div><p>The bout the seed memorised: 114 s, no stop, 5 tempos, many contacts. First 90 s shown.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_of_n369_seed_static.gif" alt="Overfit seed n369ut · vs static guard: Full 30 s, no stop: the memorised bout carries on against a still opponent. 2 fouls (8.9, 27.9 s), no hits." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">Overfit seed n369ut · vs static guard</span><span class="chip good">completed</span></div><p>Full 30 s, no stop: the memorised bout carries on against a still opponent. 2 fouls (8.9, 27.9 s), no hits.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_of_n369_seed_self.gif" alt="Overfit seed n369ut · self-play: This deterministic bout ends at 6.3 s in a double foul and a penetration stop. Across 9 test bouts it averages 18.7 s." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">Overfit seed n369ut · self-play</span><span class="chip bad">stop at 6.3 s</span></div><p>This deterministic bout ends at 6.3 s in a double foul and a penetration stop. Across 9 test bouts it averages 18.7 s.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_of_n369_ppo_self.gif" alt="RL ppo_lstm_n369ut · update 40 · self-play: 10.8 s with one clean hit (8.4 s) and 0.4 s of blade contact, then fouls and a joint-limit stop (J5)." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">RL ppo_lstm_n369ut · update 40 · self-play</span><span class="chip bad">stop at 10.8 s</span></div><p>10.8 s with one clean hit (8.4 s) and 0.4 s of blade contact, then fouls and a joint-limit stop (J5).</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_of_n369_ppo_static.gif" alt="RL ppo_lstm_n369ut · update 40 · vs static guard: Early in RL: a foul on the still opponent at 2.1 s and a joint-limit stop. Worse than the seed on this one bout." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">RL ppo_lstm_n369ut · update 40 · vs static guard</span><span class="chip bad">stop at 2.1 s</span></div><p>Early in RL: a foul on the still opponent at 2.1 s and a joint-limit stop. Worse than the seed on this one bout.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_of_nq8_replay.gif" alt="Human bout nq8ffl · replayed on the robots: The second memorised bout: 88 s, no stop, 2 clean hits (19.3, 22.3 s). First 90 s shown." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">Human bout nq8ffl · replayed on the robots</span><span class="chip ref">source</span></div><p>The second memorised bout: 88 s, no stop, 2 clean hits (19.3, 22.3 s). First 90 s shown.</p></figcaption>
+      </figure>
+    </div>
+    <p class="decide">Watching self-play showed both robots were driven by the same network, so each was fencing itself. Give each robot its own network, trained from its own side of the bout, and train several pairs against each other in a league.</p>
+  </section>
+
+  <section id="s6">
+    <div class="step-h"><div class="step-n">Step 6</div><h2>Two networks per pair, and a league</h2></div>
+    <p class="why"><b>Why:</b> two networks can learn different roles, and a league (pairs training against each other's latest snapshots, their own earlier ones and a static guard) keeps them from overfitting to one partner.</p>
+    <ul class="find">
+      <li>Three CPU pairs (n369ut, nq8ffl, ueokno) trained together for 3–4 h. Their results are in the round robin in step 7.</li>
+      <li>RL mostly taught them to foul less: ueokno fell from 128 fouls as a seed to 29, n369ut from 309 to 195. Stop rates barely moved.</li>
+      <li>Throughput was the limit: 60–160 samples/s per pair on a shared CPU, about 1 % of what the GPU does.</li>
+    </ul>
+    <p class="decide">Bring the GPU back for the league. First calibrate A3 so it stops exactly as often as A2, then judge every GPU run by real A2 matches during training.</p>
+  </section>
+
+  <section id="s7">
+    <div class="step-h"><div class="step-n">Step 7</div><h2>GPU league, judged in the A2 match</h2></div>
+    <p class="why"><b>Why:</b> with a 6 mm penetration limit, A3 stops 9.36 times per minute on the same motions as A2 (also 9.36): identical. Each GPU two-agent run trains on 1,024 worlds and, every 20 updates, plays its snapshot in a few real A2 matches (the A2 gate) and keeps the best as <code>a3best</code>.</p>
+    <p class="note">Round robin on the A2 match, finished 17 Dec 05:11 EST: every pair's left robot against every pair's right robot, from the guard and 4 held-out human starts. 110 matches per pair. <b>a3_*</b> are GPU pairs (n369ut 4 h; ueokno and 4f9800 3 h sharing the GPU), plain names are the CPU league pairs from step 6, <b>seed_*</b> had no RL. W-D-L counts only matches that ran to time with no safety stop.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Pair</th><th>Trained on</th><th class="num">Points for · against</th><th class="num">W-D-L</th><th>Stop rate</th><th class="num">Mean played (s)</th><th class="num">Hits · fouls</th></tr></thead>
+      <tbody>
+        <tr class="hl"><td class="name">a3_4f9800<span class="tag">GPU</span></td><td>A3, 3 h</td><td class="num">255 · 55</td><td class="num">17-17-6</td><td><span class="chip warn">0.64</span></td><td class="num">18.9</td><td class="num">0 · 48</td></tr>
+        <tr><td class="name">seed_4f9800</td><td>no RL</td><td class="num">134 · 74</td><td class="num">14-18-7</td><td><span class="chip warn">0.65</span></td><td class="num">18.7</td><td class="num">1 · 72</td></tr>
+        <tr><td class="name">ueokno</td><td>A2 league, 4 h</td><td class="num">75 · 29</td><td class="num">4-6-2</td><td><span class="chip bad">0.89</span></td><td class="num">11.7</td><td class="num">0 · 29</td></tr>
+        <tr><td class="name">n369ut</td><td>A2 league, 4 h</td><td class="num">217 · 198</td><td class="num">5-10-8</td><td><span class="chip warn">0.79</span></td><td class="num">17.4</td><td class="num">5 · 195</td></tr>
+        <tr><td class="name">nq8ffl</td><td>A2 league, 3 h (stopped early)</td><td class="num">121 · 123</td><td class="num">11-9-10</td><td><span class="chip warn">0.73</span></td><td class="num">16.9</td><td class="num">6 · 123</td></tr>
+        <tr><td class="name">seed_ueokno</td><td>no RL</td><td class="num">127 · 133</td><td class="num">9-0-5</td><td><span class="chip bad">0.87</span></td><td class="num">11.8</td><td class="num">0 · 128</td></tr>
+        <tr class="hl"><td class="name">a3best_n369ut<span class="tag">GPU</span></td><td>A3, picked by A2 tests</td><td class="num">167 · 183</td><td class="num">7-20-20</td><td><span class="chip good">0.57</span></td><td class="num">21.6</td><td class="num">1 · 180</td></tr>
+        <tr><td class="name">a3_ueokno<span class="tag">GPU</span></td><td>A3, 3 h</td><td class="num">92 · 130</td><td class="num">6-3-14</td><td><span class="chip warn">0.79</span></td><td class="num">14.5</td><td class="num">5 · 127</td></tr>
+        <tr><td class="name">a3_n369ut<span class="tag">GPU</span></td><td>A3, 4 h</td><td class="num">175 · 235</td><td class="num">13-10-6</td><td><span class="chip warn">0.74</span></td><td class="num">18.4</td><td class="num">1 · 234</td></tr>
+        <tr><td class="name">seed_nq8ffl</td><td>no RL</td><td class="num">81 · 161</td><td class="num">3-4-7</td><td><span class="chip bad">0.87</span></td><td class="num">12.8</td><td class="num">0 · 160</td></tr>
+        <tr><td class="name">seed_n369ut</td><td>no RL</td><td class="num">190 · 313</td><td class="num">7-3-11</td><td><span class="chip bad">0.81</span></td><td class="num">15.5</td><td class="num">10 · 309</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>The GPU-trained 4f9800 pair leads by a wide margin, 255 points to 55, and fouls least of any pair that plays long matches. Its seed was already the strongest seed (stop rate 0.65), so the bout memorised matters as much as the training.</li>
+      <li>The GPU runs are the first A3 networks that work in the A2 match. a3best_n369ut avoids a safety stop in 43 % of matches and plays 21.6 s on average, the most of any policy so far.</li>
+      <li>Points come almost entirely from the opponent's fouls: each pair's points against is close to its own fouls. Clean hits are still rare (29 across 1,210 match-sides, 10 of them from the untrained n369ut seed), so no pair has learned to score yet.</li>
+      <li>RL mostly taught the pairs to foul less. Against their seeds: 4f9800 on the GPU 72 → 48, ueokno in the CPU league 128 → 29, n369ut in the CPU league 309 → 195. a3_ueokno is the exception: it got worse than its seed on stops.</li>
+    </ul>
+    <p class="note">Best renders: each pair's two networks against each other from the guard, A2 match, deterministic actions (the same start as the round robin's guard matches).</p>
+    <div class="clips">
+      <figure class="clip">
+        <img src="/static/play_results_a3_4f9800_self.gif" alt="a3_4f9800 update 540, its two networks against each other: full 30 s, no stop, 0 to 0. Both robots move and raise their swords but stay out of reach." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">a3_4f9800 · update 540 · pair vs itself</span><span class="chip good">30 s, no stop</span></div><p>The round-robin leader. Full 30 s with no stop, no fouls and no points: the robots keep moving and raise their swords, but stay out of each other's reach. It avoids stops by not engaging.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_a3best_n369ut_self.gif" alt="a3best_n369ut update 580, its two networks against each other: full 30 s, no stop, 0 to 0, wide sword swings without contact." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">a3best_n369ut · update 580 · pair vs itself</span><span class="chip good">30 s, no stop</span></div><p>The snapshot picked by the A2 gate (5 test matches, no stops). Wider, livelier swings than 4f9800, still with no blade contact and 0 : 0 at time.</p></figcaption>
+      </figure>
+    </div>
+    <p class="decide">The GPU pair from the best bout (4f9800) is clearly ahead. Give it the whole GPU for longer, and see whether more training brings clean hits.</p>
+  </section>
+
+  <section id="s8">
+    <div class="step-h"><div class="step-n">Step 8</div><h2>Longer GPU run on the best pair</h2></div>
+    <p class="why"><b>Why:</b> 4f9800 trained only 3 h, sharing the GPU with two other runs. Alone it collects about 13,400 samples/s, 3× faster.</p>
+    <ul class="find">
+      <li>a3_4f9800 resumed at update 543 for 6 more hours, 09:15–15:15 EST, 17 Dec, with the A2 gate every 20 updates.</li>
+      <li>When it ends, a third round robin plays its final and best snapshots against every pair above; the results will appear here.</li>
+    </ul>
+    <p class="decide open">Running, alongside the shaped run in step 9.</p>
+  </section>
+
+  <section id="s9">
+    <div class="step-h"><div class="step-n">Step 9</div><h2>Reward parries, penalise idling</h2></div>
+    <p class="why"><b>Why:</b> the reward was points only, so blade contact earned nothing, a foul cost a point and a safety stop cost nothing. The renders in step 7 show the result: the pairs avoid contact for 30 s. The shaping adds a reason to engage, and a reason to defend.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Term</th><th>When</th><th class="num">Reward</th></tr></thead>
+      <tbody>
+        <tr><td class="name">parry</td><td>A new blade-on-blade contact while the opponent was attacking (its blade closing on our targets at &gt; 0.3 m/s, within 0.3 m, in the last 0.3 s) and we were not</td><td class="num">+0.3</td></tr>
+        <tr><td class="name">press</td><td>Our attack was parried, and we keep attacking within the next 1 s (doubling down instead of defending)</td><td class="num">−0.2 per second</td></tr>
+        <tr><td class="name">punish</td><td>Hit by the defender within that 1 s window, on top of the lost point</td><td class="num">−0.5</td></tr>
+        <tr><td class="name">countdown</td><td>No point of our own in the last 5 s; grows towards the end of the bout</td><td class="num">−0.05 × (t / 30 s)² per second</td></tr>
+        <tr><td class="name">points</td><td>Unchanged: own point +1, opponent's point −1</td><td class="num">±1</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>Checked on the trained 4f9800 pair before training (345 episodes, 16 s average): the robots attack in about 1 % of decisions, parry 0.08 times per minute, and the countdown costs about 0.9 per minute. So the countdown is the main new pressure, as intended.</li>
+      <li><code>a3s_4f9800</code> runs for 6 h from the same imitation seeds as the unshaped 4f9800 run (17 Dec, from 09:50 EST), sharing the GPU. It is still checked in A2 every 20 updates on points and stops only, so the shaping can't make a snapshot look better than it plays.</li>
+    </ul>
+    <p class="decide open">Running. Compare it with the unshaped run at the same update: blade contacts, hits and stop rate in the A2 match.</p>
+  </section>
+
+  <section>
+    <h2>Renders: the longest, busiest bouts</h2>
+    <p class="note">From steps 2–3. Renders of the overfit seeds are in step 5, of the GPU league in step 7.</p>
+    <p class="note">MuJoCo renders from the A2 match, deterministic actions, picked for the most scoring and contact events, then the longest play. GIFs at about 8 fps, real time. Left and right are the two robots.</p>
+    <div class="clips">
+      <figure class="clip">
+        <img src="/static/play_results_kl1w_static.gif" alt="ppo_lstm_kl1w · update 5005 · vs static guard: Full 30 s with no stop. 4 hits for the learner (10.4, 14.1, 25.7, 29.7 s), no fouls." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">ppo_lstm_kl1w · update 5005 · vs static guard</span><span class="chip good">completed</span></div><p>Full 30 s with no stop. 4 hits for the learner (10.4, 14.1, 25.7, 29.7 s), no fouls.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_lstm_tw90_self.gif" alt="ppo_lstm_tw90 update 1836 self-play: full 30 s, 4 points from fouls" loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">ppo_lstm_tw90 · update 1836 · self-play</span><span class="chip good">completed</span></div><p>Full 30 s with no stop, trained on the torque-slowed bouts. 4 points to the left robot, all from the right robot's fouls, no clean hits.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_seed_mlp_self.gif" alt="seed_mlp_v3all · imitation only · self-play: 15.7 s, the busiest exchange: 6 events. Double hits at 2.2 s and 5.0 s and a double foul at 2.4 s (3 points each), then a joint-limit stop (J0)." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">seed_mlp_v3all · imitation only · self-play</span><span class="chip bad">stop at 15.7 s</span></div><p>15.7 s, the busiest exchange: 6 events. Double hits at 2.2 s and 5.0 s and a double foul at 2.4 s (3 points each), then a joint-limit stop (J0).</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_kl1w_self.gif" alt="ppo_lstm_kl1w · update 1549 · self-play: 14.9 s with 0.4 s of blade-on-blade contact. 3 fouls by the left robot (6.7, 6.9, 12.0 s), then a joint-limit stop (J0)." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">ppo_lstm_kl1w · update 1549 · self-play</span><span class="chip bad">stop at 14.9 s</span></div><p>14.9 s with 0.4 s of blade-on-blade contact. 3 fouls by the left robot (6.7, 6.9, 12.0 s), then a joint-limit stop (J0).</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_gru_kl02w_static.gif" alt="ppo_gru_kl02w · update 60 · vs static guard: Full 30 s with no stop. One foul at 2.0 s, then no scoring: the stay-on behaviour without attacks." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">ppo_gru_kl02w · update 60 · vs static guard</span><span class="chip good">completed</span></div><p>Full 30 s with no stop. One foul at 2.0 s, then no scoring: the stay-on behaviour without attacks.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_human_ref.gif" alt="Human reference · recorded bout replayed on the robots: 54 s of the real bout, 3.4 s of blade contact, 2 hits right at the end (52.3, 52.9 s). What the policies are imitating." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">Human reference · recorded bout replayed on the robots</span><span class="chip ref">completed</span></div><p>54 s of the real bout, 3.4 s of blade contact, 2 hits right at the end (52.3, 52.9 s). What the policies are imitating.</p></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="bench">
+    <h2>Cross benchmark: A1 vs A2 vs A3</h2>
+    <p class="why"><b>A1</b> is the A1 team's frozen release policy (A1 entry-25869641, RL-SwordNet <code>origin/A1</code>, a skill-based chooser). <b>A2</b> is our CPU league pairs from step 6 (n369ut, nq8ffl). <b>A3</b> is our GPU pairs from step 7 (4f9800 update 540, a3best n369ut).</p>
+    <p class="note">Played in A1's released 30 s environment, the only place the A1 policy runs, with its own referee and safety stops, which are stricter than our A2 match. Our networks connect through RL-SwordNet's A2-in-A1 adapter with A2's own reference governor and act deterministically. A1 samples its actions (deterministic A1 waits the whole round). Both side assignments are played. Against A1: 4 seeds per side, per pair. A3 vs A2: one deterministic bout per side, per pair. W-D-L is for the first-named side and counts completed bouts only. 17 Dec 2026, 09:45 EST.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Matchup</th><th class="num">Bouts</th><th class="num">30 s completed</th><th class="num">Mean played (s)</th><th class="num">Points</th><th class="num">Clean hits</th><th class="num">Fouls</th><th class="num">W-D-L</th></tr></thead>
+      <tbody>
+        <tr><td class="name">A1 vs A2</td><td class="num">16</td><td class="num">6 (38 %)</td><td class="num">22.5</td><td class="num">48 : 3</td><td class="num">21 : 0</td><td class="num">3 : 27</td><td class="num">6-0-0</td></tr>
+        <tr><td class="name">A1 vs A3</td><td class="num">16</td><td class="num">8 (50 %)</td><td class="num">20.4</td><td class="num">44 : 11</td><td class="num">18 : 0</td><td class="num">11 : 26</td><td class="num">7-1-0</td></tr>
+        <tr class="hl"><td class="name">A3 vs A2</td><td class="num">8</td><td class="num">2 (25 %)</td><td class="num">21.0</td><td class="num">9 : 9</td><td class="num">0 : 0</td><td class="num">9 : 9</td><td class="num">1-1-0</td></tr>
+      </tbody>
+    </table></div>
+    <div class="tbl"><table>
+      <thead><tr><th>Pair against A1</th><th class="num">30 s completed</th><th class="num">Mean played (s)</th><th class="num">Points (A1 : pair)</th><th class="num">A1 hits</th><th class="num">Pair fouls</th></tr></thead>
+      <tbody>
+        <tr><td class="name">A2 n369ut</td><td class="num">5 / 8</td><td class="num">24.7</td><td class="num">19 : 1</td><td class="num">11</td><td class="num">8</td></tr>
+        <tr><td class="name">A2 nq8ffl</td><td class="num">1 / 8</td><td class="num">20.3</td><td class="num">29 : 2</td><td class="num">10</td><td class="num">19</td></tr>
+        <tr><td class="name">A3 4f9800</td><td class="num">4 / 8</td><td class="num">20.2</td><td class="num">27 : 7</td><td class="num">10</td><td class="num">17</td></tr>
+        <tr><td class="name">A3best n369ut</td><td class="num">4 / 8</td><td class="num">20.5</td><td class="num">17 : 4</td><td class="num">8</td><td class="num">9</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li>A1 beats every one of our pairs. It won every completed bout but one draw (13-1-0) and scored 39 clean hits to our 0. Our pairs score only from A1's fouls.</li>
+      <li>A3-trained pairs hold up better against A1 than A2-trained ones: 11 points against A1 instead of 3, and half the bouts completed rather than 38 %. They still lose every completed bout.</li>
+      <li>A3 vs A2 is even: 9 points each, no clean hits, and 6 of 8 bouts stopped. The GPU pairs' lead in the A2 round robin (step 7) does not carry over to A1's environment.</li>
+      <li>Stops in A1's environment are mostly its unattributed mechanical safety cutoff (19 of 26), with the rest hard native faults. None are blamed on a specific robot, so the stop rate is shared by both sides.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Terms</h2>
+    <dl class="legend">
+      <dt>Stop rate</dt><dd>Share of episodes ended by a safety stop (joint-limit force, blade penetration over 5 mm, torque cap, range). A stop gives no result.</dd>
+      <dt>KL 1</dt><dd>A penalty that keeps the policy close to its imitation seed, fading over training.</dd>
+      <dt>Drift</dt><dd>Mean squared difference between the policy's and the seed's actions on the held-out human bouts.</dd>
+      <dt>tw90</dt><dd>The human bouts slowed along their path wherever the arm would exceed its motor torque limits.</dd>
+      <dt>League</dt><dd>Pairs that train against each other's latest snapshots, plus their own earlier ones and a static guard.</dd>
+      <dt>A2 gate</dt><dd>While a GPU run trains, its snapshots are played in a few real A2 matches every 20 updates; the best one is kept as <code>a3best</code>.</dd>
+      <dt>A1</dt><dd>The A1 team's frozen release policy and its own 30 s environment (RL-SwordNet <code>origin/A1</code>).</dd>
+      <dt>Parry</dt><dd>Blade-on-blade contact while the opponent was attacking and we were not (step 9).</dd>
+      <dt>A3</dt><dd>The A2 match batched on the GPU with MuJoCo Warp, for training that starts from the human-imitation seeds.</dd>
+    </dl>
+  </section>
+
+  <footer>League round robins: 17 Dec 2026, 03:50 and 05:11 EST (step 7 shows the second). Other sources: seed reports and run logs synced from the training box at 17:45 EST, 16 Dec 2026; closed-loop numbers from earlier <code>seed_eval</code> runs (9 bouts each, a small sample).</footer>
+</div>
+</body>
+</html>

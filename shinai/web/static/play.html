@@ -240,7 +240,8 @@
       <label for="procW">Processing width per eye</label>
       <select id="procW"><option value="auto" selected>auto (from the tag's size: faster when it is big)</option>
         <option>480</option><option>640</option><option>960</option><option>1280</option></select>
-      <label><input id="roiOn" type="checkbox" checked> Search only around the last tag position (faster; a full scan every 10 frames)</label>
+      <label><input id="roiOn" type="checkbox" checked> Search only around the last tag position (faster; a low-resolution background scan of one eye every 15 frames finds tags outside it)</label>
+      <label><input id="workersOn" type="checkbox" checked> Detect in worker threads (both eyes at once, off the page's main thread; takes effect at the next camera start)</label>
       </div>
       <div class="row"><button id="startCam" class="primary">Start camera</button><button id="stopCam" disabled>Stop</button></div>
       <div class="msg" id="camMsg"></div>
@@ -308,12 +309,9 @@
       <input id="smooth" type="range" min="0" max="0.95" step="0.05" value="0.5">
       <label for="ease">Sword easing (slerp toward each new pose): <span id="easeVal"></span> s</label>
       <input id="ease" type="range" min="0" max="0.15" step="0.01" value="0.04">
-      <label for="oppDist">Opponent distance: <span id="oppDistVal"></span> m
-        <span style="color:var(--dim)">(the mirror opponent and the recorded exchanges; 1.55 = a hit by extending the arms, 1.8 = a lunge)</span></label>
-      <input id="oppDist" type="range" min="1.3" max="2.2" step="0.05" value="1.55">
-      <label for="postDist">Training post distance: <span id="postDistVal"></span> m
-        <span style="color:var(--dim)">(1.35 = reached by a level thrust from the guard, no step)</span></label>
-      <input id="postDist" type="range" min="1.0" max="2.2" step="0.05" value="1.35">
+      <label for="oppDist">Opponent / post distance: <span id="oppDistVal"></span> m
+        <span style="color:var(--dim)">(the post and the mirror opponent stand here, and new exchanges are recorded at it; 1.35 = reached by a level thrust from the guard, 1.55 = needs a step)</span></label>
+      <input id="oppDist" type="range" min="1.0" max="2.2" step="0.05" value="1.35">
       <label><input id="mirrorCam" type="checkbox" checked> Mirror the camera view (like a selfie)</label>
       <label><input id="meyerOn" type="checkbox" checked> Meyer square (avatar + camera view)</label>
       <label for="meyerSize">Meyer square on the avatar: <span id="meyerSizeVal"></span> m (camera view: this / motion gain)</label>
@@ -376,7 +374,7 @@
     </div>
     <div id="topBtns">
       <button id="fpvBtn" title="first-person view from the fencer's eyes (V); off = the orbit view">FPV: ON</button>
-      <button id="oppBtn" title="a red mirror opponent, standing still: its shinai blocks yours">Opponent: OFF</button>
+      <button id="oppBtn" title="what you fence: the post, a red mirror opponent standing still, or the robot arm (its shinai circles; it blocks yours)">Target: post</button>
     </div>
     <div id="hud">loading OpenCV.js ...</div>
     <div id="rec">&#9679; REC</div>
@@ -399,5 +397,6 @@ flush</button><button id="mMenu">&#9776;</button></div>
 <script type="module" src="/static/play_record.js"></script>
 <script type="module" src="/static/play_tutorial.js"></script>
 <script type="module" src="/static/play_calib.js"></script>
+<script type="module" src="/static/play_robot.js"></script>
 </body>
 </html>

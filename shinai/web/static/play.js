@@ -29,7 +29,7 @@ const S = {
 window.__play = S;              // for tests / the console
 
 // ------------------------------------------------------------------------------------------------ settings
-const SETTINGS = ['modeSel', 'resSel', 'fov', 'procW', 'dictSel', 'tagId', 'tagMm', 'gain', 'rotGain', 'filterSel', 'plateModel', 'smooth', 'ease', 'oppDist', 'postDist', 'neutralMode', 'player', 'feedSel', 'avOpacity', 'armSel', 'meyerSize', 'mobScale', 'mobArm', 'mobRelease', 'mobRotGain'];
+const SETTINGS = ['modeSel', 'resSel', 'fov', 'procW', 'dictSel', 'tagId', 'tagMm', 'gain', 'rotGain', 'filterSel', 'plateModel', 'smooth', 'ease', 'oppDist', 'neutralMode', 'player', 'feedSel', 'avOpacity', 'armSel', 'meyerSize', 'mobScale', 'mobArm', 'mobRelease', 'mobRotGain'];
 function loadSettings() {
   try {
     const s = JSON.parse(localStorage.getItem('play.settings') || '{}');
@@ -81,6 +81,7 @@ function makeDetector() {
   params.perspectiveRemoveIgnoredMarginPerCell = CELL_MARGIN;
   const refine = new cv.aruco_RefineParameters(10, 3, true);
   S.detector = new cv.aruco_ArucoDetector(dict, params, refine);
+  if (S.dw) setTimeout(workerConfig, 0);                // the workers build the same detector (S.dictName is set below)
   const txt = String($('tagId').value || '0').trim();
   if (txt !== S.tagIdsText || S.dictName !== S.layoutDict) resetLayout();
   S.tagIdsText = txt; S.tagIds = parseIds(txt); S.layoutDict = S.dictName;
@@ -493,69 +494,221 @@ function solvePlate(ms, K, D, eye) {   // all tags with a known layout together,
 // motion margin, in full-resolution pixels, processed at the processing scale): a fraction of the frame's pixels.
 // (At full resolution the box had as many pixels as the frame at 640 px: no faster; headless 16.7 vs 18.9 ms.) A full-frame scan every ROI_FULL_EVERY frames and whenever the box comes up empty
 // finds new / re-entering tags. Corners are mapped back to processing-image coordinates, so the rest is unchanged.
-const ROI_FULL_EVERY = 10, ROI_MAX = 640;
-S.roi = [null, null]; S.frameNo = 0; S.roiUsed = 0;
-function detectEye(video, eye) {
-  const cv = S.cv;
+// (prompt 287) the FULL-image scans were the CPU spikes: 68-70 ms at 1280 px (both eyes) vs 12-13 ms for the ROI
+// (sessions s2ywij, zt83ne, ibq181), every ROI_FULL_EVERY = 10 frames for both eyes at once (3 hitches a second) and
+// on EVERY frame while the tag was lost (halving the frame rate exactly when it was needed). Now: the periodic scan
+// every 30 frames, one eye at a time; lost: a box growing around where the tag was (ROI_MAX keeps it cheap) for
+// ROI_LOST_S, a full scan only every ROI_LOST_FULL-th frame; stereo: an eye without a box searches near the other
+// eye's find; lost longer: full scans alternate between the eyes. Replay of s2ywij (page clock at the playback rate),
+// old vs new: detection p90 34.6 -> 23.2 ms, frames > 50 ms 1 -> 0, frames processed 1220 -> 1389 (posed ~1070 -> ~1180),
+// rendered steps > 20 cm 50 -> 28, tip hops > 30 cm 26 -> 11 (ROI_LOST_FULL 3: posed share 83 %, so 2).
+const ROI_FULL_EVERY = 30, ROI_MAX = 640, ROI_LOST_S = 0.5, ROI_LOST_FULL = 2, ROI_GROW = 1.5, ROI_STEREO_PAD = 0.15;
+S.roi = [null, null]; S.roiLost = [null, null]; S.frameNo = 0; S.roiUsed = 0;
+function scanPlan(eye, t) {                            // -> { R: box (full-res eye px) | null, kind }
   const roiOn = !$('roiOn') || $('roiOn').checked;
-  const R = roiOn && S.roi[eye] && S.frameNo % ROI_FULL_EVERY !== 0 ? S.roi[eye] : null;
-  let pw, ph, rs = 1;
-  if (R) {
-    rs = Math.min(S.scale, ROI_MAX / Math.max(R.w, R.h));   // the processing scale: same detail, a fraction of the pixels
-    pw = Math.max(16, Math.round(R.w * rs)); ph = Math.max(16, Math.round(R.h * rs));
-    work.width = pw; work.height = ph;
-    wctx.drawImage(video, eye * S.eyeW + R.x, R.y, R.w, R.h, 0, 0, pw, ph);
-  } else {
-    pw = S.procW; ph = Math.round(S.vh * S.scale);
-    work.width = pw; work.height = ph;
-    wctx.drawImage(video, eye * S.eyeW, 0, S.eyeW, S.vh, 0, 0, pw, ph);
+  if (!roiOn) return { R: null, kind: 'full' };
+  if (S.roi[eye]) return { R: S.roi[eye], kind: 'roi' };   // (prompt 290) the periodic full scan is now discovery()
+  const L = S.roiLost[eye];
+  if (L && t - L.t < ROI_LOST_S) {
+    if ((S.frameNo + eye) % ((S.kfTune || {}).lostFull || ROI_LOST_FULL) === 0) return { R: null, kind: 'full' };
+    const b = L.box, cx = b.x + b.w / 2, cy = b.y + b.h / 2, w = Math.min(S.eyeW, b.w * ROI_GROW), h = Math.min(S.vh, b.h * ROI_GROW);
+    const x = Math.max(0, Math.min(S.eyeW - w, cx - w / 2)), y = Math.max(0, Math.min(S.vh - h, cy - h / 2));
+    L.box = { x: Math.floor(x), y: Math.floor(y), w: Math.ceil(w), h: Math.ceil(h) };
+    return { R: L.box, kind: 'lostbox' };
   }
-  // detected pixel -> processing-image pixel (the coordinates K belongs to)
-  const toProc = R ? ([x, y]) => [(x / rs + R.x) * S.scale, (y / rs + R.y) * S.scale] : (p) => p;
-  const img = wctx.getImageData(0, 0, pw, ph);
+  const o = S.mode === 'sbs' ? S.roi[1 - eye] : null;   // the other eye found it (this frame or the last)
+  if (o) {
+    const pad = ROI_STEREO_PAD * S.eyeW, x = Math.max(0, Math.floor(o.x - pad));
+    return { R: { x, y: o.y, w: Math.min(S.eyeW, Math.ceil(o.x + o.w + pad)) - x, h: o.h }, kind: 'seed' };
+  }
+  if (S.mode === 'sbs' && (S.frameNo + eye) % 2 === 1) return { R: null, kind: 'skip' };   // lost long: eyes alternate
+  return { R: null, kind: 'full' };
+}
+// ------------------------------------------------------------------------------------------------ KLT gap filler
+// (prompt 285) when an eye finds NO tag (fast cuts blur them out for ~0.2 s), the corners of the tags it saw last are
+// followed into this frame by pyramidal Lucas-Kanade optical flow (cv.calcOpticalFlowPyrLK) on a small crop around
+// them, checked forward-backward, and handed to the normal plate solver as markers (marked klt). Both eyes do it, so
+// in stereo the depth comes from the same two-eye fusion. Only for KLT_MAX_S after the last real detection; the Kalman
+// filter trusts these KLT_R x less. Cost: one crop per eye per detected frame (kept for the next frame) + the flow on
+// dropout frames only. OFF by default: S.kfTune.klt = true turns it on (hooks kltR, kltMax, kltFB).
+// A/B on session s2ywij (feed replay, page clock at the playback rate): KLT filled 81-110 dropout frames (pose
+// coverage 85.3 -> 87-88 %) for ~2 ms more per frame, but the followed corners drift in the blur: the pose the
+// tag came back at was further from the rendered blade (median 46 cm off -> 64-75 cm on), and hops / turns were
+// no better (rendered steps > 20 cm 32 -> 32-42, tip hops > 30 cm 21 -> 21-26).
+const KLT_MAX_S = 0.3, KLT_PX = 320, KLT_FB = 1.0, KLT_R = 4;
+const kltCanvas = document.createElement('canvas'), kltCtx = kltCanvas.getContext('2d', { willReadFrequently: true });
+S.klt = [null, null];
+function kltGray(video, eye, box, s) {
+  const w = Math.max(16, Math.round(box.w * s)), h = Math.max(16, Math.round(box.h * s));
+  kltCanvas.width = w; kltCanvas.height = h;
+  kltCtx.drawImage(video, eye * S.eyeW + box.x, box.y, box.w, box.h, 0, 0, w, h);
+  const src = S.cv.matFromImageData(kltCtx.getImageData(0, 0, w, h)), g = new S.cv.Mat();
+  S.cv.cvtColor(src, g, S.cv.COLOR_RGBA2GRAY); src.delete();
+  return g;
+}
+function kltDrop(eye) { const k = S.klt[eye]; if (k && k.gray) k.gray.delete(); S.klt[eye] = null; }
+// a real detection: keep this eye's crop + tag corners (full-resolution eye pixels) for the next frame
+function kltStore(video, eye, markers, t) {
+  if ((S.kfTune || {}).klt !== true || !S.cv.calcOpticalFlowPyrLK) return;   // off by default (see the A/B above)
+  const full = markers.map((m) => ({ id: m.id, c: m.pts.map(([x, y]) => [x / S.scale, y / S.scale]) }));
+  const xs = full.flatMap((m) => m.c.map((p) => p[0])), ys = full.flatMap((m) => m.c.map((p) => p[1]));
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const mg = Math.max(60, 0.8 * Math.max(x1 - x0, y1 - y0));     // room for the next frames' motion
+  const bx = Math.max(0, Math.floor(x0 - mg)), by = Math.max(0, Math.floor(y0 - mg));
+  const box = { x: bx, y: by, w: Math.min(S.eyeW, Math.ceil(x1 + mg)) - bx, h: Math.min(S.vh, Math.ceil(y1 + mg)) - by };
+  if (box.w < 8 || box.h < 8) return;
+  const s = Math.min(1, KLT_PX / Math.max(box.w, box.h));
+  kltDrop(eye);
+  S.klt[eye] = { gray: kltGray(video, eye, box, s), box, s, tags: full, t };
+}
+// a dropout: the stored corners followed into this frame -> markers (processing pixels) for the plate solver, or null
+function kltTrack(video, eye, K, D, t) {
+  const k = S.klt[eye], cv = S.cv;
+  const tk = S.kfTune || {};
+  if (!k || tk.klt !== true || t - k.t > (tk.kltMax || KLT_MAX_S)) { if (k) kltDrop(eye); return null; }
+  const cur = kltGray(video, eye, k.box, k.s);
+  const flat = k.tags.flatMap((m) => m.c.flatMap(([x, y]) => [(x - k.box.x) * k.s, (y - k.box.y) * k.s]));
+  const p0 = cv.matFromArray(flat.length / 2, 1, cv.CV_32FC2, flat), p1 = new cv.Mat(), pb = new cv.Mat();
+  const st = new cv.Mat(), sb = new cv.Mat(), err = new cv.Mat(), eb = new cv.Mat();
+  const win = new cv.Size(21, 21), crit = new cv.TermCriteria(cv.TERM_CRITERIA_EPS | cv.TERM_CRITERIA_COUNT, 20, 0.03);
+  const markers = [], kept = [];
+  try {
+    cv.calcOpticalFlowPyrLK(k.gray, cur, p0, p1, st, err, win, 3, crit);
+    cv.calcOpticalFlowPyrLK(cur, k.gray, p1, pb, sb, eb, win, 3, crit);   // forward-backward check
+    const a = p0.data32F, b = p1.data32F, c = pb.data32F;
+    k.tags.forEach((m, ti) => {
+      const pts = [];
+      for (let j = 0; j < 4; j++) {
+        const i = ti * 4 + j;
+        if (!st.data[i] || !sb.data[i] || Math.hypot(c[2 * i] - a[2 * i], c[2 * i + 1] - a[2 * i + 1]) > (tk.kltFB || KLT_FB)) return;
+        pts.push([b[2 * i] / k.s + k.box.x, b[2 * i + 1] / k.s + k.box.y]);
+      }
+      const area = (q) => Math.abs(q.reduce((s_, p, i) => s_ + p[0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * p[1], 0)) / 2;
+      const r = area(pts) / Math.max(1e-6, area(m.c));
+      if (!(r > 0.6 && r < 1.6)) return;                    // the quad must stay a tag-sized quad
+      kept.push({ id: m.id, c: pts });
+      const pp = pts.map(([x, y]) => [x * S.scale, y * S.scale]);
+      const pose = ippe(pp, K, D, tagSizeOf(m.id));
+      if (pose) markers.push({ id: m.id, pts: pp, raw: pp, side: sideOf(pp), klt: true, ...pose });
+    });
+  } finally { [p0, p1, pb, st, sb, err, eb].forEach((x) => x.delete()); }
+  if (!kept.length) { cur.delete(); kltDrop(eye); return null; }
+  k.gray.delete(); k.gray = cur; k.tags = kept;             // chain: the next dropout frame starts from here (k.t stays)
+  S.kltFrames = (S.kltFrames || 0) + 1;
+  return markers;
+}
+
+// ---- detection in three steps (prompt 288): eyePlan (which crop, at what scale) -> raw corners (detectRaw on this
+// thread, or a Web Worker per eye: detectRawAsync) -> finishEye (poses, ROI, KLT, layout, plate: always this thread)
+// (prompt 290) DISCOVERY: the periodic full-image scan only has to find tags OUTSIDE the search box, so it no longer
+// runs inside the frame (session 4m6vw3: the frame after a full scan came 40 ms later at the median, p90 71 ms vs 30 /
+// 48 ms, and 5 of the 6 repeated frames of the recorded feed were next to one). Every ROI_FULL_EVERY frames, one eye
+// at a time, a low-resolution (DISC_W) scan of the whole eye widens that eye's box to the wanted tags it finds (or
+// gives a lost eye a box). With the workers it runs in a third worker and never holds up a frame; without them it is a
+// cheap pass on this thread.
+const DISC_W = 640;
+function discovery(video) {
+  if (!(!$('roiOn') || $('roiOn').checked) || S.frameNo % (ROI_FULL_EVERY >> 1) !== 0) return;
+  const eye = S.mode === 'sbs' ? (S.frameNo / (ROI_FULL_EVERY >> 1)) % 2 : 0;
+  if (!S.roi[eye]) return;                              // lost eyes get full scans in the frame (scanPlan)
+  const pw = Math.min(DISC_W, S.eyeW), sc = pw / S.eyeW, ph = Math.round(S.vh * sc);
+  const ep = { eye, pw, ph, src: [eye * S.eyeW, 0, S.eyeW, S.vh] };
+  const apply = (raw) => {
+    if (!raw || !raw.markers) return;
+    const want = raw.markers.filter((m) => !S.tagIds || S.tagIds.has(m.id));
+    if (!want.length || !S.roi[eye]) return;
+    const xs = [], ys = [];
+    for (const m of want) for (let j = 0; j < 4; j++) { xs.push(m.q[2 * j] / sc); ys.push(m.q[2 * j + 1] / sc); }
+    const r = S.roi[eye], x0 = Math.min(r.x, ...xs.map((x) => x - 60)), y0 = Math.min(r.y, ...ys.map((y) => y - 60));
+    const x1 = Math.max(r.x + r.w, ...xs.map((x) => x + 60)), y1 = Math.max(r.y + r.h, ...ys.map((y) => y + 60));
+    const bx = Math.max(0, Math.floor(x0)), by = Math.max(0, Math.floor(y0));
+    S.roi[eye] = { x: bx, y: by, w: Math.min(S.eyeW, Math.ceil(x1)) - bx, h: Math.min(S.vh, Math.ceil(y1)) - by };
+    S.discFound = (S.discFound || 0) + 1;
+  };
+  S.discRuns = (S.discRuns || 0) + 1;
+  if (workersWanted() && S.dw.ready[2] && !S.dw.discBusy) {
+    S.dw.discBusy = true;
+    detectRawAsync(video, ep, 2).then(apply).catch(() => {}).finally(() => { S.dw.discBusy = false; });
+  } else if (!workersWanted() || !S.dw.list[2]) apply(detectRaw(video, ep));
+}
+
+function eyePlan(eye) {
+  // (prompt 289: session 4m6vw3 lost frames ran a full scan AND a lost box, 44-48 ms vs 17 ms tracking, so the frame
+  // rate dropped in fast motion; onFrame now keeps one of them per frame on this thread, the workers run both at once)
+  const plan = scanPlan(eye, performance.now() / 1000);
+  const R = plan.R, { K, D } = intrinsics(eye);
+  let pw, ph, rs = 1;
+  if (R) { rs = Math.min(S.scale, ROI_MAX / Math.max(R.w, R.h)); pw = Math.max(16, Math.round(R.w * rs)); ph = Math.max(16, Math.round(R.h * rs)); }
+  else { pw = S.procW; ph = Math.round(S.vh * S.scale); }
+  const src = R ? [eye * S.eyeW + R.x, R.y, R.w, R.h] : [eye * S.eyeW, 0, S.eyeW, S.vh];   // video pixels
+  return { eye, plan, R, rs, pw, ph, src, K, D, skip: plan.kind === 'skip' };
+}
+function detectRaw(video, ep) {                         // this thread: -> { markers: [{id, q[8]}], light }
+  const cv = S.cv;
+  work.width = ep.pw; work.height = ep.ph;
+  wctx.drawImage(video, ...ep.src, 0, 0, ep.pw, ep.ph);
+  const img = wctx.getImageData(0, 0, ep.pw, ep.ph);
   const src = cv.matFromImageData(img), gray = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
   const corners = new cv.MatVector(), ids = new cv.Mat(), rej = new cv.MatVector();
-  const { K, D } = intrinsics(eye);
-  const out = { seen: false, eye, K, D, markers: [], visible: [] };
+  const out = { markers: [], light: null };
   try {
     S.detector.detectMarkers(gray, corners, ids, rej);
-    for (let i = 0; i < ids.rows; i++) {
-      const id = ids.data32S[i];
-      out.visible.push(id);
-      if (S.tagIds && !S.tagIds.has(id)) continue;
-      const c = corners.get(i), d = c.data32F;
-      const raw = [[d[0], d[1]], [d[2], d[3]], [d[4], d[5]], [d[6], d[7]]];
-      c.delete();
-      const pts = raw.map(toProc);
-      const pose = ippe(pts, K, D, tagSizeOf(id));
-      if (pose) out.markers.push({ id, pts, raw, side: sideOf(pts), ...pose });
+    for (let i = 0; i < ids.rows; i++) { const c = corners.get(i); out.markers.push({ id: ids.data32S[i], q: Array.from(c.data32F.slice(0, 8)) }); c.delete(); }
+    if (ep.eye === 0) {                                 // exposure feedback from the largest wanted tag
+      const cand = out.markers.filter((m) => !S.tagIds || S.tagIds.has(m.id));
+      const side = (q) => Math.hypot(q[2] - q[0], q[3] - q[1]);
+      if (cand.length) {
+        const q = cand.reduce((a, b) => (side(a.q) > side(b.q) ? a : b)).q;
+        out.light = tagLight(gray, [[q[0], q[1]], [q[2], q[3]], [q[4], q[5]], [q[6], q[7]]], 0);
+      }
     }
-    if (eye === 0 && out.markers.length) {             // exposure feedback from the largest tag (in this image)
-      const big = out.markers.reduce((a, b) => (a.side > b.side ? a : b));
-      S.tagLight = tagLight(gray, big.raw, performance.now() / 1000) || S.tagLight;
-    }
-    out.roi = !!R;
-    // the next frame's box: all the tags found + a margin of one box size (fast cuts), full-resolution pixels
-    if (out.markers.length) {
-      const xs = out.markers.flatMap((m) => m.pts.map((p) => p[0] / S.scale)), ys = out.markers.flatMap((m) => m.pts.map((p) => p[1] / S.scale));
-      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-      const mg = Math.max(80, Math.max(x1 - x0, y1 - y0));
-      const bx = Math.max(0, Math.floor(x0 - mg)), by = Math.max(0, Math.floor(y0 - mg));
-      S.roi[eye] = { x: bx, y: by, w: Math.min(S.eyeW, Math.ceil(x1 + mg)) - bx, h: Math.min(S.vh, Math.ceil(y1 + mg)) - by };
-    } else S.roi[eye] = null;                           // lost: the next frame scans the whole image
-    if (R) S.roiUsed++;
-  } finally {
-    [src, gray, corners, ids, rej].forEach((m) => m.delete());
+  } finally { [src, gray, corners, ids, rej].forEach((m) => m.delete()); }
+  return out;
+}
+function finishEye(video, ep, raw) {
+  const { eye, plan, R, rs, K, D } = ep;
+  if (ep.skip || !raw) return { seen: false, eye, K, D, markers: [], visible: [], scan: plan.kind };
+  // detected pixel -> processing-image pixel (the coordinates K belongs to)
+  const toProc = R ? ([x, y]) => [(x / rs + R.x) * S.scale, (y / rs + R.y) * S.scale] : (p) => p;
+  const out = { seen: false, eye, K, D, markers: [], visible: [], scan: plan.kind, worker: !!raw.worker };
+  for (const mk of raw.markers) {
+    out.visible.push(mk.id);
+    if (S.tagIds && !S.tagIds.has(mk.id)) continue;
+    const d = mk.q, rawPts = [[d[0], d[1]], [d[2], d[3]], [d[4], d[5]], [d[6], d[7]]];
+    const pts = rawPts.map(toProc);
+    const pose = ippe(pts, K, D, tagSizeOf(mk.id));
+    if (pose) out.markers.push({ id: mk.id, pts, raw: rawPts, side: sideOf(pts), ...pose });
   }
-  if (!out.markers.length) return out;
+  if (eye === 0 && raw.light) S.tagLight = { ...raw.light, t: performance.now() / 1000 };
+  out.roi = !!R;
+  // the next frame's box: all the tags found + a margin of one box size (fast cuts), full-resolution pixels
+  if (out.markers.length) {
+    const xs = out.markers.flatMap((m) => m.pts.map((p) => p[0] / S.scale)), ys = out.markers.flatMap((m) => m.pts.map((p) => p[1] / S.scale));
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const mg = Math.max(80, Math.max(x1 - x0, y1 - y0));
+    const bx = Math.max(0, Math.floor(x0 - mg)), by = Math.max(0, Math.floor(y0 - mg));
+    S.roi[eye] = { x: bx, y: by, w: Math.min(S.eyeW, Math.ceil(x1 + mg)) - bx, h: Math.min(S.vh, Math.ceil(y1 + mg)) - by };
+    S.roiLost[eye] = null;
+  } else {                                              // lost: remember where (scanPlan grows a box around it)
+    if (S.roi[eye]) S.roiLost[eye] = { box: { ...S.roi[eye] }, t: performance.now() / 1000 };
+    S.roi[eye] = null;
+  }
+  if (R) S.roiUsed++;
+  const tNow = performance.now() / 1000;
+  if (!out.markers.length) {                              // a dropout: the KLT gap filler (prompt 285)
+    const km = kltTrack(video, eye, K, D, tNow);
+    if (!km || !km.length) return out;
+    out.markers = km; out.klt = true;
+  }
   // Several printed copies of one id cannot be told apart: keep the largest copy of each id (else the copies would
   // be mixed into one plate position and corrupt the layout).
   const byId = new Map();
   for (const m of out.markers) if (!byId.has(m.id) || byId.get(m.id).side < m.side) byId.set(m.id, m);
   out.duplicates = out.markers.length - byId.size;
   out.markers = [...byId.values()];
-  if (eye === 0) learnLayout(out.markers, K, D);           // the layout is learned in the left / mono eye
+  if (!out.klt) kltStore(video, eye, out.markers, tNow);   // a real detection: keep it for the KLT gap filler
+  if (eye === 0 && !out.klt) learnLayout(out.markers, K, D);   // the layout is learned in the left / mono eye
   const pl = solvePlate(out.markers, K, D, eye);
   if (!pl) return out;
   const m4 = new THREE.Matrix4().makeRotationFromQuaternion(pl.q).elements;
@@ -564,6 +717,62 @@ function detectEye(video, eye) {
   const ref = out.markers.find((m) => m.id === S.layout.ref);
   out.pts = ref ? ref.pts : out.markers[0].pts;
   return out;
+}
+function detectEye(video, eye) { const ep = eyePlan(eye); return finishEye(video, ep, ep.skip ? null : detectRaw(video, ep)); }
+
+// ---- the detector WORKERS (prompt 288): one per eye (play_detect_worker.js, each with its own OpenCV.js). The frame's
+// crops go over as ImageBitmaps (createImageBitmap: cropped + scaled off this thread, transferred, no copy); both eyes
+// run at once and this thread stays free while they work. Off: the "Detect in worker threads" box, S.kfTune.workers =
+// false, or no Worker / OffscreenCanvas / createImageBitmap (then the same detection runs here, as before).
+const W_TIMEOUT_MS = 400;
+S.dw = { list: [null, null, null], ready: [false, false, false], seq: 0, pending: new Map(), failed: false, ms: [0, 0, 0] };   // [eye 0, eye 1, discovery]
+function workersWanted() {
+  return !S.dw.failed && (S.kfTune || {}).workers !== false && (!$('workersOn') || $('workersOn').checked) &&
+    typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function';
+}
+function startWorkers() {
+  if (!workersWanted() || !S.cvSource) return;
+  for (let e = 0; e < 3; e++) {
+    if (S.dw.list[e]) continue;
+    let w;
+    try { w = new Worker('/static/play_detect_worker.js'); } catch (err) { S.dw.failed = true; console.warn('detector worker:', err); return; }
+    S.dw.list[e] = w;
+    w.onmessage = (ev) => {
+      const m = ev.data;
+      if (m.type === 'ready') { S.dw.ready[e] = true; workerConfig(); }
+      else if (m.type === 'error') { console.warn('detector worker:', m.error); S.dw.failed = true; }
+      else if (m.type === 'det') {
+        const p = S.dw.pending.get(m.id); if (!p) return;
+        S.dw.pending.delete(m.id); clearTimeout(p.timer);
+        S.dw.ms[e] = S.dw.ms[e] ? 0.9 * S.dw.ms[e] + 0.1 * m.ms : m.ms;
+        S.dw.msRead = S.dw.msRead || [0, 0, 0]; S.dw.msRead[e] = S.dw.msRead[e] ? 0.9 * S.dw.msRead[e] + 0.1 * (m.msRead || 0) : (m.msRead || 0);
+        if (m.error) p.res(null); else p.res({ markers: m.markers, light: m.light, worker: true, ms: m.ms });
+      }
+    };
+    w.onerror = (err) => { console.warn('detector worker crashed:', err.message); S.dw.failed = true; };
+    w.postMessage({ type: 'init', url: new URL(S.cvSource, location.href).href });
+  }
+}
+function workerConfig() {
+  for (let e = 0; e < 3; e++) if (S.dw.list[e] && S.dw.ready[e]) S.dw.list[e].postMessage({ type: 'config', dict: S.dictName, cellMargin: CELL_MARGIN, subpix: true });
+}
+function workersReady(nEyes) { return workersWanted() && S.dw.ready[0] && (nEyes < 2 || S.dw.ready[1]); }
+async function detectRawAsync(video, ep, wi = ep.eye) {   // -> the same as detectRaw, or null on a timeout / error
+  // the crop's pixels: 'pixels' = drawn + read here (a CPU copy, transferred), 'bitmap' = an ImageBitmap read back in
+  // the worker (S.kfTune.wPixels false); headless Chromium: the bitmap readback was the slow part (prompt 288)
+  let bmp = null, pixels = null;
+  if ((S.kfTune || {}).wPixels !== false) {
+    const c = S.dw.canvas || (S.dw.canvas = document.createElement('canvas')), g = S.dw.ctx || (S.dw.ctx = c.getContext('2d', { willReadFrequently: true }));
+    c.width = ep.pw; c.height = ep.ph; g.drawImage(video, ...ep.src, 0, 0, ep.pw, ep.ph);
+    pixels = g.getImageData(0, 0, ep.pw, ep.ph).data.buffer;
+  } else bmp = await createImageBitmap(video, ...ep.src, { resizeWidth: ep.pw, resizeHeight: ep.ph, resizeQuality: 'medium' });
+  const id = ++S.dw.seq;
+  return new Promise((res) => {
+    const timer = setTimeout(() => { S.dw.pending.delete(id); S.dw.timeouts = (S.dw.timeouts || 0) + 1; res(null); }, W_TIMEOUT_MS);
+    S.dw.pending.set(id, { res, timer });
+    S.dw.list[wi].postMessage({ type: 'detect', id, bitmap: bmp, pixels, w: ep.pw, h: ep.ph, light: wi === 0,
+                                    allow: S.tagIds ? [...S.tagIds] : null }, [pixels || bmp]);
+  });
 }
 
 function fuse(eyes) {
@@ -594,12 +803,12 @@ function fuse(eyes) {
       const b = undistortPt(mR.pts.reduce((s, v) => s + v[0], 0) / 4, mR.pts.reduce((s, v) => s + v[1], 0) / 4, Rr.K, Rr.D);
       pTri = midpoint([0, 0, 0], [a[0], a[1], 1], c2, M3.mulv(Rt, [b[0], b[1], 1]));
     }
-    return { p, R: Rm, src, pTri, eyeAngleDeg: ang * 180 / Math.PI, err: L.err, ids: L.ids };
+    return { p, R: Rm, src, pTri, eyeAngleDeg: ang * 180 / Math.PI, err: L.err, ids: L.ids, side: Math.max(L.side, Rr.side) / S.scale, klt: !!(L.klt || Rr.klt) };
   }
-  if (L && L.seen) return { p: L.t, R: L.R, src: 'L', err: L.err, ids: L.ids };
+  if (L && L.seen) return { p: L.t, R: L.R, src: 'L', err: L.err, ids: L.ids, side: L.side / S.scale, klt: !!L.klt };
   if (Rr && Rr.seen && S.calib) {          // right eye only: into the left camera frame
     const R = S.calib.R.flat(), T = S.calib.T.flat(), Rt = M3.T(R);
-    return { p: M3.mulv(Rt, sub(Rr.t, T)), R: M3.mul(Rt, Rr.R), src: 'R', err: Rr.err, ids: Rr.ids };
+    return { p: M3.mulv(Rt, sub(Rr.t, T)), R: M3.mul(Rt, Rr.R), src: 'R', err: Rr.err, ids: Rr.ids, side: Rr.side / S.scale, klt: !!Rr.klt };
   }
   return null;
 }
@@ -809,7 +1018,7 @@ function imuCoast(t) {                                // the tag is not seen: ca
 // innovation fails the chi-square gate (a lighting glitch, an IPPE flip) is held back one frame: if the next one is
 // back on track it was a glitch and is dropped; if the next one fails too, the hand really moved (a fast cut) and the
 // filter re-locks on it at once, with the velocity of those two frames.
-const KF_GATE = 16, KF_VMAX = 8, KF_ERR0 = 1.0, KF_SET_CHANGE = 2, KF_QUAL_CAP = 4;   // ERR0: typical plate reprojection RMS (processing px)                  // gate: chi-square per dof; max hand speed (m/s)
+const KF_GATE = 16, KF_VMAX = 8, KF_ERR0 = 1.0, KF_SET_CHANGE = 2, KF_QUAL_CAP = 4, KF_SIDE0 = 70, KF_SIDE_CAP = 15;   // (prompt 277) see kalmanPose   // ERR0: typical plate reprojection RMS (processing px)                  // gate: chi-square per dof; max hand speed (m/s)
 function kfAxis(st, z, r2) {                          // one axis [x, v], P = [a, b; b, c]: update with z (variance r2)
   const S_ = st.P[0] + r2, y = z - st.x;
   const k0 = st.P[0] / S_, k1 = st.P[1] / S_;
@@ -846,6 +1055,14 @@ function kalmanPose(meas, t) {
   if (Number.isFinite(meas.err)) qual *= Math.max(1, meas.err / KF_ERR0) ** 2;
   if (meas.ids !== undefined && f.lastIds !== undefined && meas.ids !== f.lastIds) qual *= tq.setChange || KF_SET_CHANGE;
   qual = Math.min(qual, tq.qualCap || KF_QUAL_CAP);
+  // (prompt 277) a SMALL tag is noisy even when it fits well (session rznv3y, stereo shoto: tags < 41 px full-res
+  // jittered 8-10 deg median per frame, > 41 px 1-1.5 deg; the plate error did not see it, so the filter passed the
+  // noise straight through: the hand wobbled MORE than the raw plate x the gain). R grows as (KF_SIDE0 / side)^2,
+  // at most KF_SIDE_CAP x. Replay of rznv3y through the page: blade-direction wobble 100 -> 70 mm at 1 m (median),
+  // position 21 -> 14 mm (with the full-width processing below); 45 px / 6x gave 83 / 16; a softer maneuver boost
+  // (tune.nisPow 1 instead of 3) did not help.
+  if (Number.isFinite(meas.side) && meas.side > 0) qual *= Math.min(tq.sideCap || KF_SIDE_CAP, Math.max(1, ((tq.side0 || KF_SIDE0) / meas.side) ** 2));
+  if (meas.klt) qual *= tq.kltR || KLT_R;                 // (prompt 285) KLT-followed corners: trusted less
   f.lastIds = meas.ids; f.qual = qual;
   const r2P = rP.map((r) => r * r * qual), r2R = (stereo ? 0.02 : 0.035) ** 2 * qual;   // m^2, rad^2
   const tune = S.kfTune || {};                          // offline tuning hook (analysis replays): scale factors
@@ -866,7 +1083,7 @@ function kalmanPose(meas, t) {
   if (!f.kp || t - f.tPrev > 0.5) return init(null);
   const dt = Math.max(1e-3, t - f.tKf); f.tKf = t;
   // maneuver: the normalised innovation (1 = noise only) of the last frames scales the process noise, up to 1e4 x
-  const qP = qP0 * Math.min(1e4, Math.max(1, f.nisP) ** 3), qR = qR0 * Math.min(1e4, Math.max(1, f.nisR) ** 3);
+  const np_ = tune.nisPow || 3, qP = qP0 * Math.min(1e4, Math.max(1, f.nisP) ** np_), qR = qR0 * Math.min(1e4, Math.max(1, f.nisR) ** np_);
   for (const st of f.kp) kfPredict(st, dt, qP);
   for (const st of f.kr) kfPredict(st, dt, qR);
   const wn = Math.hypot(...f.kr.map((st) => st.v));
@@ -893,6 +1110,28 @@ function kalmanPose(meas, t) {
   const vn = norm(f.kp.map((st) => st.v));
   if (vn > KF_VMAX) for (const st of f.kp) st.v *= KF_VMAX / vn;
   f.p = f.kp.map((st) => st.x); f.q = f.qBase.clone();
+}
+// (prompt 282) VELOCITY COASTING: through a dropout (fast cuts blur the tags out for ~0.2 s), the shown pose goes on
+// with the Kalman filter's last linear / angular velocity instead of freezing, fading with COAST_TAU (so it travels at
+// most v x COAST_TAU), for at most COAST_MAX s; after that it holds where it got to until the 0.5 s timeout. Only the
+// OUTPUT (S.filt.p / q) moves: the filter's state is untouched, so the next measurement updates it as before (and the
+// re-acquisition catch-up in easePose starts from the coasted pose, closer to the real one).
+// OFF by default (S.kfTune.coast = true turns it on): on session s2ywij (feed replay, page clock at the playback rate)
+// it brought the shown blade closer to where the tag came back (51 -> 41 cm median) but the filter's velocity is too
+// noisy to extrapolate: tip hops > 30 cm 13 -> 21, turns > 20 deg/frame 13 -> 29, tip lag p90 11 -> 17 cm;
+// position only (coastRot false) 17 / 21 / 14, COAST_TAU 0.05 15 / 20 / 13: none better than not coasting.
+const COAST_TAU = 0.1, COAST_MAX = 0.3;
+function velCoast(t) {
+  const f = S.filt, tu = S.kfTune || {};
+  if (!tu.coast || $('filterSel').value === 'euro' || !f.kp || !f.kr || !f.qBase) { f.velCoast = false; return false; }
+  const gap = t - f.tPrev;
+  if (!(gap > 0) || gap > 0.5) { f.velCoast = false; return false; }
+  const tau = tu.coastTau || COAST_TAU, g = Math.min(gap, tu.coastMax || COAST_MAX);
+  const d = tau * (1 - Math.exp(-g / tau));            // integral of the fading velocity
+  f.p = f.kp.map((st) => st.x + st.v * d);
+  f.q = tu.coastRot === false ? f.qBase.clone() : f.qBase.clone().multiply(quatExp(f.kr.map((st) => st.v * (tu.coastRotTau ? (tu.coastRotTau * (1 - Math.exp(-g / tu.coastRotTau))) : d))));
+  f.velCoast = true;
+  return true;
 }
 function filterPose(meas, t) {
   if ($('filterSel').value !== 'euro') return kalmanPose(meas, t);
@@ -1036,19 +1275,32 @@ const M_CAM_TO_AV = (v) => new THREE.Vector3(-v[0], -v[1], v[2]);
 // The shown sword eases toward each new controller pose: lerp of the hand, slerp of the orientation, with time constant
 // `ease` (s). The step is capped (EASE_V m/s, EASE_W rad/s), so a jump of the tracked pose (a re-lock, a wrong
 // solve) becomes a quick glide instead of a teleport. 0 = off.
-const EASE_V = 6, EASE_W = 25;
+// (prompt 278) 4 m/s and 10 rad/s per frame (were 6 / 25: a 48 deg turn per frame passed; replay of s2ywij with
+// 8 rad/s: turns > 20 deg/frame 48 -> 14, tip hops > 30 cm 41 -> 26, tip lag median 2.2 -> 2.3 cm; 10 keeps a fast
+// real shoto cut (~13 rad/s) closer)
+const EASE_V = 4, EASE_W = 10;
+// (prompt 278) RE-ACQUISITION: after a dropout of REACQ_GAP s (fast cuts blur the tags out for ~0.2 s: session s2ywij,
+// 35 dropouts), the shown sword was frozen and then jumped to the new pose in one frame (55-58 deg, tip 0.3-1.1 m).
+// For REACQ_S s after the tag comes back it catches up at most REACQ_W rad/s and REACQ_V m/s: a fast swing over 3-4
+// frames instead of a teleport; normal tracking keeps EASE_V / EASE_W. The easing keeps its last pose through a loss of
+// up to EASE_KEEP s (it was dropped at once / after 0.5 s, and the sword then appeared at the new pose: up to 2 m hops).
+const REACQ_GAP = 0.1, REACQ_S = 0.4, REACQ_V = 2, REACQ_W = 5, EASE_KEEP = 1.5;   // REACQ_S: at most; ends once caught up
 function easePose(pose, t) {
-  if (!pose) { S.ease = null; return null; }
+  if (!pose) return null;                               // keep S.ease: the sword comes back from where it was shown
   const tau = parseFloat($('ease').value), e = S.ease;
-  if (!e || t - e.t > 0.5 || !(tau > 0)) { S.ease = { hand: pose.hand.clone(), q: pose.q.clone(), t }; return pose; }
-  const dt = Math.max(1e-3, t - e.t), a = 1 - Math.exp(-dt / tau); e.t = t;
+  if (!e || t - e.t > EASE_KEEP || !(tau > 0)) { S.ease = { hand: pose.hand.clone(), q: pose.q.clone(), t }; return pose; }
+  if (t - e.t > REACQ_GAP && !(S.reacqUntil > t)) S.reacqUntil = t + REACQ_S;   // back from a loss: catch up
+  const tk = S.kfTune || {}, re = S.reacqUntil && t < S.reacqUntil;
+  const VMAX = re ? (tk.reacqV || REACQ_V) : (tk.easeV || EASE_V), WMAX = re ? (tk.reacqW || REACQ_W) : (tk.easeW || EASE_W);
+  const dt = Math.max(1e-3, t - e.t), a = re ? 1 : 1 - Math.exp(-dt / tau); e.t = t;   // re-acquiring: the caps decide
   const d = pose.hand.clone().sub(e.hand).multiplyScalar(a);
-  if (d.length() > EASE_V * dt) { d.setLength(EASE_V * dt); S.easeCapped = (S.easeCapped || 0) + 1; }
+  if (d.length() > VMAX * dt) { d.setLength(VMAX * dt); S.easeCapped = (S.easeCapped || 0) + 1; }
   e.hand.add(d);
   const ang = e.q.angleTo(pose.q);
   let f = a;
-  if (ang * a > EASE_W * dt) { f = EASE_W * dt / ang; S.easeCapped = (S.easeCapped || 0) + 1; }
+  if (ang * a > WMAX * dt) { f = WMAX * dt / ang; S.easeCapped = (S.easeCapped || 0) + 1; }
   e.q.slerp(pose.q, Math.min(1, f));
+  if (re && e.q.angleTo(pose.q) < 0.03 && e.hand.distanceTo(pose.hand) < 0.01) S.reacqUntil = 0;   // caught up
   return { ...pose, hand: e.hand.clone(), q: e.q.clone() };
 }
 // The neutral ORIENTATION (= the avatar's middle guard): by default fixed at "tag upright, facing the camera squarely"
@@ -1127,18 +1379,14 @@ let OPP_D = 1.55;
 function setOppDistance(d) {
   if (!(d > 0.5 && d < 5)) return;
   OPP_D = d; opp.position.z = -d;
+  POST.z = -d; post.position.z = -d;                    // (prompt 280) the post stands where the opponent stands
   if ($('oppDistVal')) $('oppDistVal').textContent = d.toFixed(2);
 }
-// (prompt 274) the training post has its OWN distance: from the guard (hands 0.24 m forward) a level blade reaches
-// 1.29 m, so a post at the 1.55 m fencing distance (front face 1.42 m) needed a step a desk player cannot make
-// (sessions 5nj7zp / xbwrby: the tip got 1.26 / 1.34 m, with the hands only 4-5 cm out of the guard). 1.35 m puts the
-// front face at 1.22 m. The opponent (mirror, the record pages, the exchanges) stays at the opponent distance.
+// (prompt 274 -> 280) the post and the opponent share ONE distance again (#oppDist). Its default is 1.35 m: from the
+// guard a level blade reaches 1.29 m, so at 1.55 m (front face 1.42 m) a desk player needed a step (sessions 5nj7zp /
+// xbwrby); 1.35 m puts the post's face at 1.22 m. Exchanges store their distance (meta.fencers.B.origin).
 const POST_D_DEFAULT = 1.35;
-function setPostDistance(d) {
-  if (!(d > 0.5 && d < 5)) return;
-  POST.z = -d; post.position.z = -d;
-  if ($('postDistVal')) $('postDistVal').textContent = d.toFixed(2);
-}
+const setPostDistance = (d) => { $('oppDist').value = d; setOppDistance(d); };
 const opp = new THREE.Group(); opp.position.set(0, 0, -OPP_D); opp.rotation.y = Math.PI; opp.visible = false; scene.add(opp);
 const oppMat = new THREE.MeshStandardMaterial({ color: 0xd83a3a, roughness: 0.7, transparent: true, opacity: 0.45, depthWrite: false,
                                                emissive: 0x20ff50, emissiveIntensity: 0 });
@@ -1208,7 +1456,7 @@ function knockAt(k, t) {                               // the knock's displaceme
 // `releasing` (the exchange engine scores nothing then: a snapped blade read as a 42 m/s hit). A ghost shows the
 // real pose while limited / held / releasing. (Prompt 245: the spring had slowed a cut before the head, so it
 // touched at < 1 m/s and scored nothing.)
-const SPRING_W = 28, SWING_MAX = 12;
+const SPRING_W = 28, SWING_MAX = 12, RELEASE_V = 4;
 const rotVecOf = (q) => { const w = Math.min(1, Math.abs(q.w)), s = Math.sqrt(1 - w * w), a = 2 * Math.acos(w), sg = q.w < 0 ? -1 : 1;
   return s < 1e-6 ? new THREE.Vector3() : new THREE.Vector3(q.x, q.y, q.z).multiplyScalar(sg * a / s); };
 const quatOfVec = (v) => { const a = v.length(); return a < 1e-9 ? new THREE.Quaternion() : new THREE.Quaternion().setFromAxisAngle(v.clone().divideScalar(a), a); };
@@ -1244,18 +1492,30 @@ function swordFollow(st, want, t, collideFn, penFn) {
   if (raw.stuck || !last || dt <= 0) { st.springOn = !!raw.stuck; fresh(); return out(raw, {}); }
   if (last.stuck) st.springOn = true;                  // just let go of a block: spring toward the free pose
   if (!st.springOn) { fresh(); return out(raw, {}); }
+  // (prompt 284) SUB-STEPPED: one explicit step per frame is unstable once SPRING_W x dt > ~1 (a 50 ms frame: 1.4).
+  // The spring then overshot every frame, a limit cycle held at the SWING_MAX cap (exchange nf3htx, tempo 5, 29.3-30.5 s:
+  // the shown tip swung +-30 cm about a still tracked blade, 41 steps > 30 cm). Steps of SPRING_W x h <= 0.25 are stable.
   const W = SPRING_W, v = last.v.clone(), w = last.w.clone();
-  v.add(raw.hand.clone().sub(last.hand).multiplyScalar(W * W).sub(v.clone().multiplyScalar(2 * W)).multiplyScalar(dt));
-  w.add(rotVecOf(raw.q.clone().multiply(last.q.clone().invert())).multiplyScalar(W * W).sub(w.clone().multiplyScalar(2 * W)).multiplyScalar(dt));
-  let hand = last.hand.clone().addScaledVector(v, dt), q = quatOfVec(w.clone().multiplyScalar(dt)).multiply(last.q).normalize();
-  const step = tipOf({ hand, q }).distanceTo(tipOf(last)), cap = SWING_MAX * dt;
+  let hand = last.hand.clone(), q = last.q.clone();
+  const nSub = Math.max(1, Math.ceil(W * dt / 0.25)), h = dt / nSub;
+  for (let i = 0; i < nSub; i++) {
+    v.add(raw.hand.clone().sub(hand).multiplyScalar(W * W).sub(v.clone().multiplyScalar(2 * W)).multiplyScalar(h));
+    w.add(rotVecOf(raw.q.clone().multiply(q.clone().invert())).multiplyScalar(W * W).sub(w.clone().multiplyScalar(2 * W)).multiplyScalar(h));
+    hand.addScaledVector(v, h); q = quatOfVec(w.clone().multiplyScalar(h)).multiply(q).normalize();
+  }
+  // (prompt 279) the way back after a release moves the tip at most RELEASE_V (was SWING_MAX 12 m/s: ~50 cm per frame,
+  // a snap); the exchange engine scores nothing while releasing, so this only changes how it looks
+  const step = tipOf({ hand, q }).distanceTo(tipOf(last)), cap = ((S.kfTune && S.kfTune.releaseV) || st.releaseV || SWING_MAX) * dt;   // sandbox: RELEASE_V; record page: SWING_MAX (prompt 245)
   if (step > cap) { const k = cap / step; hand = last.hand.clone().lerp(hand, k); q = last.q.clone().slerp(q, k); v.multiplyScalar(k); w.multiplyScalar(k); }
   if (tipOf({ hand, q }).distanceTo(tipOf(raw)) < 0.01 && hand.distanceTo(raw.hand) < 0.01) { st.springOn = false; fresh(); return out(raw, {}); }
+  // (prompt 279) the way back would cut THROUGH a body / the post (the hands swept past it, the tracked sword is on
+  // the far side): go straight to the tracked pose instead of drawing the blade inside it
+  if (penFn && penFn({ hand, q })) { st.springOn = false; fresh(); return out(raw, {}); }
   st.lastOut = { hand, q, t, v, w, stuck: false };
   return { hand: hand.clone(), q: q.clone(), stuck: false, releasing: true, limited };
 }
 function colliders() {
-  if (opp.visible) return oppColliders();
+  if (opp.visible) return oppColliders();              // the mirror opponent, or the robot (the same opponent, prompt 300)
   return [{ name: 'post', kind: 'target', owner: 'post', part: 'post', a: new THREE.Vector3(POST.x, 0, POST.z),
             b: new THREE.Vector3(POST.x, POST.h, POST.z), r: POST.r, hands: true }];
 }
@@ -1434,6 +1694,10 @@ S.debug = { checkHit, THREE, get collide() { return collide; }, get updateAvatar
 let freePose = null;
 function penetrates(hand, q) { return !!contactOf(hand, q, colliders()); }
 const SWEEP_N = 12, RELEASE_S = 0.5;          // a held sword lets go once the tracked one has been clear this long
+// (prompt 279) the training post lets go sooner: held 0.46-0.85 s in session zt83ne while the ghost (the tracked
+// sword) moved on, 5-159 cm away at the release, which then snapped back (the rendered blade looked less stable than
+// the ghost). The mirror opponent's body keeps RELEASE_S.
+const RELEASE_POST_S = 0.25;
 let clearSince = null;
 function firstBlocked(from, to) {                 // the first sample along from -> to that penetrates (fraction), or null
   for (let k = 1; k <= SWEEP_N; k++) {
@@ -1459,7 +1723,7 @@ function sandboxWall(pose) {                          // which side of the oppon
   } else wall.inside = true;
   wall.last = { hand: pose.hand.clone(), q: pose.q.clone() };
 }
-const sandboxSpring = {};
+const sandboxSpring = { releaseV: RELEASE_V };   // (prompt 279) the sandbox's way back after a release
 function pushOutPose(p0) {                                // the smallest move of the hands that clears the colliders
   const hand = p0.hand.clone(), q = p0.q.clone();
   for (let k = 0; k < 8; k++) {
@@ -1483,7 +1747,8 @@ function collide(pose, t = performance.now() / 1000) {
   if (freePose && penetrates(freePose.hand, freePose.q)) freePose = pushOutPose(freePose);
   if (!penetrates(pose.hand, pose.q)) {
     if (clearSince === null) clearSince = t;
-    const m = freePose && (t - clearSince < RELEASE_S || wall.crossed) ? firstBlocked(freePose, pose) : null;   // the sweep (bodies / post: timed release; the blade: the wall)
+    const relS = opp.visible ? RELEASE_S : RELEASE_POST_S;
+    const m = freePose && (t - clearSince < relS || wall.crossed) ? firstBlocked(freePose, pose) : null;   // the sweep (bodies / post: timed release; the blade: the wall)
     if (m === null) { wall.crossed = false; freePose = { hand: pose.hand.clone(), q: pose.q.clone() }; return { ...pose, stuck: false }; }
     let lo = m - 1 / SWEEP_N, hi = m;
     for (let k = 0; k < 10; k++) {
@@ -1778,6 +2043,7 @@ async function startCamera() {
     }
   } else S.calib = null;
   makeDetector();
+  startWorkers();                                       // (prompt 288) the detector workers (no-op if off / unsupported)
   if (S.pendingProfile || S.profile) applyProfile(S.pendingProfile || S.profile);   // a sword profile chosen earlier
   sizeOverlay();
   note += S.sbsAuto || '';
@@ -1807,10 +2073,16 @@ function scheduleFrame() {
 // A big tag (a phone close by: 150-260 px) does not need 960 px; small printed tags do. The width follows the largest
 // tag's FULL-resolution size with hysteresis: >= 220 px -> 480, >= 110 -> 640, else 960 (lost: back to 960).
 function autoProcWidth(e) {
-  if (!S.procAuto || S.mode !== 'mono') return;
+  if (!S.procAuto || (S.mode !== 'mono' && S.mode !== 'sbs')) return;
   const side = e && e.seen ? e.side / S.scale : 0, now = performance.now() / 1000;
-  let want = side >= 220 ? 480 : side >= 110 ? 640 : 960;
-  if (want > S.procW && side > 0 && side >= (S.procW === 480 ? 198 : 99)) want = S.procW;    // hysteresis (10 %)
+  // (prompt 277) small tags (< 50 px full-res: the shoto's 18.5 mm tags beyond ~0.5 m) get the FULL eye width:
+  // at 960 of 1280 they lost a quarter of their pixels, and size is what drives the jitter (session rznv3y); stereo too
+  // (prompt 283) stereo uses the full width too (prompt 281 had capped it at 960: frames > 66 ms apart 4-7 % ->
+  // 16-22 %, 24-27 -> 20-24 fps). The user prefers the resolution: the tag is found in 86-93 % of frames at full width
+  // (hi5w9b, s2ywij, zt83ne, ibq181) vs 79 % at 960 (rznv3y). Processing width 960 in the Camera panel caps it.
+  const full = S.eyeW;
+  let want = side >= 220 ? 480 : side >= 110 ? 640 : side >= 50 ? 960 : full;
+  if (want > S.procW && side > 0 && side >= (S.procW === 480 ? 198 : S.procW === 640 ? 99 : 45)) want = S.procW;    // hysteresis (10 %)
   if (!e || !e.seen) want = now - (S.lastSeenT || 0) > 0.5 ? 960 : S.procW;
   else S.lastSeenT = now;
   want = Math.min(want, S.eyeW);
@@ -1832,15 +2104,45 @@ function onFrame(mediaTime) {
   const t = performance.now() / 1000;
   const v = $('video');
   const t0 = performance.now();
-  const eyes = [detectEye(v, 0)];
-  if (S.mode === 'sbs') eyes.push(detectEye(v, 1));
-  const det = (performance.now() - t0);
+  const nEyes = S.mode === 'sbs' ? 2 : 1;
+  // (prompt 288) both eyes in parallel, off this thread; STEREO only (prompt 290: mono has nothing to run in parallel and
+  // only paid the copy + messages: 8 vs 11 fps headless); the discovery worker is used in both modes
+  if (nEyes === 2 && workersReady(nEyes)) {
+    const eps = [0, 1].slice(0, nEyes).map((e) => eyePlan(e));
+    Promise.all(eps.map((ep) => (ep.skip ? null : detectRawAsync(v, ep).catch(() => null))))
+      .then((raws) => {
+        if (!S.running) return;
+        // a worker that missed its deadline: that eye is done here this frame (it is never left out)
+        const eyes = eps.map((ep, i) => finishEye(v, ep, raws[i] || (ep.skip ? null : detectRaw(v, ep))));
+        frameRest(mediaTime, t, v, eyes, performance.now() - t0, true);
+      });
+    return;
+  }
+  // (prompt 289) on this thread at most ONE expensive search per frame: both eyes lost -> the eye whose turn it is for
+  // a full scan does it, the other waits (else eye 0's lost box always went first and eye 1 never got its full scan)
+  let eps = [eyePlan(0)].concat(S.mode === 'sbs' ? [eyePlan(1)] : []);
+  const heavy = (ep) => ep.plan.kind === 'full' || ep.plan.kind === 'lostbox';
+  if (eps.length === 2 && heavy(eps[0]) && heavy(eps[1])) {
+    const drop = eps[1].plan.kind === 'full' && eps[0].plan.kind !== 'full' ? 0 : 1;
+    eps[drop] = { ...eps[drop], skip: true, plan: { R: null, kind: 'skip' } };
+  }
+  const eyes = eps.map((ep) => finishEye(v, ep, ep.skip ? null : detectRaw(v, ep)));
+  frameRest(mediaTime, t, v, eyes, performance.now() - t0, false);
+}
+function frameRest(mediaTime, t, v, eyes, det, inWorkers) {
+  S.detInWorkers = inWorkers;
+  discovery(v);                                         // (prompt 290) the background full scan
   S.detMs = S.detMs ? 0.9 * S.detMs + 0.1 * det : det;
   autoProcWidth(eyes[0]);
   S.visibleIds = [...new Set(eyes.flatMap((e) => e.visible || []))];
   const meas = fuse(eyes);
+  if (meas) {                                           // back after a dropout: the shown sword catches up (easePose)
+    if (S.lastMeasT && t - S.lastMeasT > REACQ_GAP && t - S.lastMeasT < EASE_KEEP) S.reacqUntil = t + REACQ_S;
+    S.lastMeasT = t;
+  }
   if (meas) filterPose(meas, t);
   else if (imuCoast(t)) { /* the phone's gyro carries the orientation */ }
+  else if (velCoast(t)) { /* the filter's last velocity carries the shown pose through a short dropout */ }
   else if (S.filt.p && t - S.filt.tPrev > 0.5) S.filt.p = null;
   S.last = { t, mediaTime, eyes, meas, detMs: det };
   S.frameTimes.push(t); while (S.frameTimes.length > 30) S.frameTimes.shift();
@@ -1937,7 +2239,7 @@ function drawOverlay(v, eyes) {
     for (const m of e.markers || []) {
       const r = S.layout.rel[m.id], learned = r && r.n >= LEARNED;
       const P = m.pts.map(([x, y]) => [ox + x * s, y * s]);
-      g.lineWidth = lw; g.strokeStyle = learned ? '#4caf50' : '#f2c94c';
+      g.lineWidth = lw; g.strokeStyle = m.klt ? '#c080ff' : learned ? '#4caf50' : '#f2c94c';   // purple: KLT-followed (prompt 285)
       g.beginPath(); P.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.stroke();
       g.fillStyle = '#e05252'; g.beginPath(); g.arc(P[0][0], P[0][1], lw * 1.6, 0, 7); g.fill();
       g.font = `${Math.round(lw * 7)}px monospace`; g.fillStyle = learned ? '#4caf50' : '#f2c94c';
@@ -2129,6 +2431,8 @@ function record(t, mt, eyes, meas, pose, tip, det) {
   if (meas && S.tagLight && performance.now() / 1000 - S.tagLight.t < 0.2) f.tag_light = [S.tagLight.p5, S.tagLight.p95];   // black / white level
   f.proc_w = S.procW;
   if (eyes[0] && eyes[0].roi) f.roi = 1;
+  f.scan = eyes.map((e) => e.scan || '');
+  if (S.detInWorkers) f.workers = 1;                           // (prompt 288) detection ran in the worker threads                    // (prompt 287) roi | full | lostbox | seed | skip per eye
   if (S.phone && typeof S.phoneDim === 'number') f.phone_dim = S.phoneDim;
   if (S.imu && S.phone) { f.imu = { w: S.imu.w.map(r6), age_ms: Math.round((performance.now() / 1000 - S.imu.tRecv) * 1000), fused: S.link.ok ? 1 : 0 }; if (S.filt.coasting) f.imu_coast = 1; }
   if (S.phone) f.link_via = rtcOpen() ? 'direct' : 'relay';
@@ -2136,6 +2440,8 @@ function record(t, mt, eyes, meas, pose, tip, det) {
   else if (S.rtc && S.frameNo % 30 === 0) f.rtc_try = { state: S.rtc.state, ice: S.rtc.ice.slice(), local: S.rtc.local, remote: S.rtc.remote };
   if (S.phone && S.link.median !== undefined) f.link_ms = [Math.round(S.link.median), Math.round(S.link.p90), S.link.phoneMedian !== undefined ? Math.round(S.link.phoneMedian) : null];
   if (S.filt.qual !== undefined && $('filterSel').value !== 'euro') f.kf_quality = r2(S.filt.qual);
+  if (!meas && S.filt.velCoast) f.vel_coast = 1;              // (prompt 282) the shown pose is coasting on the filter's velocity
+  if (meas && meas.klt) f.klt = 1;                           // (prompt 285) the pose came from KLT-followed corners
   if (meas) { f.p_cam = meas.p.map(r6); f.q_cam = matToQuat(meas.R).toArray().map(r6); if (meas.pTri) f.p_tri = meas.pTri.map(r6); }
   if (pose && tip) { f.hand = pose.hand.toArray().map(r6); f.q_sword = pose.q.toArray().map(r6); f.tip = tip.toArray().map(r6); }
   else f.no_pose = 1;                                   // the tag lost longer than the filter / gyro can carry
@@ -2695,7 +3001,7 @@ function mobInit() {
     document.querySelector('#side .sub').textContent = 'Practice cuts and thrusts on the post (or the still opponent) with the phone as the hilt.';
     for (const id of ['mStart', 'mTempo', 'mEnd', 'mPlay']) $(id).style.display = 'none';
     $('mOpp').style.display = '';
-    const syncOpp = () => { $('mOpp').textContent = opp.visible ? 'Opponent' : 'Post'; };
+    const syncOpp = () => { $('mOpp').textContent = { opponent: 'Opponent', robot: 'Robot' }[S.oppMode] || 'Post'; };
     $('mOpp').onclick = () => { $('oppBtn').click(); syncOpp(); }; syncOpp();
     $('mRec').style.display = ''; $('mRec').onclick = mobRecToggle;
     const rf = $('recBtn').closest('fieldset');            // the sessions list (Upload / Download) in the drawer
@@ -2710,8 +3016,6 @@ function mobInit() {
   // the target distance belongs in the phone drawer (the controller panel is hidden here)
   const od = $('oppDist'), odl = document.querySelector('label[for="oppDist"]');
   if (od && odl) { $('mobilePanel').insertBefore(od, $('mobMsg')); $('mobilePanel').insertBefore(odl, od); }
-  const pd = $('postDist'), pdl = document.querySelector('label[for="postDist"]');
-  if (sandbox && pd && pdl) { $('mobilePanel').insertBefore(pd, $('mobMsg')); $('mobilePanel').insertBefore(pdl, pd); }
   const keepRec = sandbox ? $('recBtn').closest('fieldset') : null;   // the sandbox's sessions list stays
   for (const fs of document.querySelectorAll('#side fieldset')) if (!['recordPanel', 'mobilePanel'].includes(fs.id) && fs !== keepRec) fs.style.display = 'none';
   $('mobilePanel').style.display = '';
@@ -2757,8 +3061,9 @@ function init() {
       if (!Object.keys(depthCals()).length) { $('fov').value = FOV_DEFAULT; $('fovVal').textContent = FOV_DEFAULT; }
       $('procW').value = 'auto'; saveSettings(); localStorage.setItem('play.v4', '1');
     }
-    if (!localStorage.getItem('play.v5')) {             // (prompt 276) the training post back to its 1.35 m default once
-      $('postDist').value = POST_D_DEFAULT; saveSettings(); localStorage.setItem('play.v5', '1');
+    if (!localStorage.getItem('play.v6')) {             // (prompt 280) one distance: the post's (1.35 m unless changed)
+      const st = JSON.parse(localStorage.getItem('play.settings') || '{}');
+      $('oppDist').value = st.postDist !== undefined ? st.postDist : POST_D_DEFAULT; saveSettings(); localStorage.setItem('play.v6', '1');
     }
   } catch (e) { /* ignore */ }
   $('startCam').onclick = startCamera; $('stopCam').onclick = stopCamera;
@@ -2782,13 +3087,25 @@ function init() {
   };
   $('resetLayout').onclick = () => { resetLayout(); msg('tagMsg', 'plate layout cleared: it is learned again from the next frames', 'ok'); };
   $('resetView').onclick = resetView;
-  const setOpp = (on) => {
-    opp.visible = on; post.visible = !on; freePose = null;
-    $('oppBtn').textContent = on ? 'Opponent: ON' : 'Opponent: OFF'; $('oppBtn').classList.toggle('on', on);
-    if (S.recording && on) { S.recording.meta.synthetic_opponent = true; S.recording.meta.opponent = 'mirror avatar (still)'; }
-    try { localStorage.setItem('play.opp', on ? '1' : '0'); } catch (e) { /* ignore */ }
+  // (prompt 298) three targets: the post, the still mirror opponent, the ROBOT (play_robot.js: the RL-SwordNet arm
+  // holding a shinai, its grip point IK-following a target that circles in front of it)
+  const OPP_LABEL = { post: 'Target: post', opponent: 'Target: opponent', robot: 'Target: robot' };
+  const setOppMode = (mode) => {
+    if (!OPP_LABEL[mode]) mode = 'post';
+    // (prompt 300) the robot is the OPPONENT with another body: the same mechanics (its sword pose, blocks, binds, knocks,
+    // the head target, recording); only the drawing changes: play_robot.js draws the arm holding a shinai IK-matched to
+    // the opponent's (hidden) sword and a translucent sphere on the eye-level head target
+    const robot = mode === 'robot';
+    S.oppMode = mode; opp.visible = mode === 'opponent' || robot; post.visible = mode === 'post'; freePose = null;
+    oppBody.visible = !robot; oppSword.visible = !robot; for (const h of oppHands) h.visible = !robot;
+    $('oppBtn').textContent = OPP_LABEL[mode]; $('oppBtn').classList.toggle('on', mode !== 'post');
+    if (S.recording && mode !== 'post') { S.recording.meta.synthetic_opponent = true; S.recording.meta.opponent = mode === 'robot' ? 'robot arm (RL-SwordNet, IK circle)' : 'mirror avatar (still)'; }
+    try { localStorage.setItem('play.opp', mode); } catch (e) { /* ignore */ }
+    dispatchEvent(new CustomEvent('play-opp-mode', { detail: { mode } }));
   };
-  $('oppBtn').onclick = () => setOpp(!opp.visible);
+  const setOpp = (on) => setOppMode(on ? 'opponent' : 'post');   // the record page's on / off
+  S.setOppMode = setOppMode;
+  $('oppBtn').onclick = () => setOppMode({ post: 'opponent', opponent: 'robot', robot: 'post' }[S.oppMode || 'post']);
   // Simple (default): camera, Auto-detect, Set neutral, Record / the exchange buttons; Advanced: every control
   const setUiMode = (m) => {
     document.body.classList.toggle('simple', m !== 'advanced');
@@ -2800,13 +3117,11 @@ function init() {
   $('expMode').addEventListener('change', applyExposure);
   $('oppDist').addEventListener('input', () => { setOppDistance(parseFloat($('oppDist').value)); saveSettings(); });
   setOppDistance(parseFloat($('oppDist').value));
-  $('postDist').addEventListener('input', () => { setPostDistance(parseFloat($('postDist').value)); saveSettings(); });
-  setPostDistance(parseFloat($('postDist').value));
   $('expVal').addEventListener('input', () => { if ($('expMode').value === 'auto') $('expMode').value = 'manual'; applyExposure(); });
   $('filterSel').addEventListener('change', () => { S.filt = { p: null, q: null, tPrev: 0, dp: null }; S.kfRejects = 0; saveSettings(); });
   $('fpvBtn').onclick = () => setFpv(!FPV.on);
   try { setFpv(localStorage.getItem('play.fpv') !== '0'); } catch (e) { setFpv(true); }   // default: on
-  try { setOpp(localStorage.getItem('play.opp') === '1'); } catch (e) { setOpp(false); }
+  try { const v = localStorage.getItem('play.opp'); setOppMode(v === '1' ? 'opponent' : v || 'post'); } catch (e) { setOppMode('post'); }
   bindRange('meyerSize', 'meyerSizeVal', (v) => parseFloat(v).toFixed(2));
   try { $('mirrorCam').checked = localStorage.getItem('play.mirror') !== '0'; } catch (e) { /* ignore */ }
   $('mirrorCam').addEventListener('change', () => { try { localStorage.setItem('play.mirror', $('mirrorCam').checked ? '1' : '0'); } catch (e) { /* ignore */ } });
@@ -2868,7 +3183,8 @@ window.__playAPI = { S, THREE, scene, camera, orbit, avatar, body, sword, ghost,
   oppMat, post, filterPose, easePose, gripHint, connectPhone, rtcState: () => (S.rtc ? S.rtc.state : null), imuCoast, learnLayout, resetLayout, layout: () => S.layout, HAND_REST, Q_NEUTRAL, HANDLE, BLADE, TIP_LOCAL, BLADE_R, get OPP_D() { return OPP_D; }, setOppDistance, setPostDistance, POST, userOppDistance: () => parseFloat($('oppDist').value), controllerPose, setNeutral: () => setNeutral(),
   vignette, msg, $, resetView, VIEW0, FPV, setFpv, MOBILE, MOBILE_MODE, MOB, mobNote, stepSword,
   kalmanPose, startRecording, stopRecording, upload, runDepthCal, camKey, saveSettings, intrinsics, saveKfTune, kfTunes, depthCals,
-  setOpp: (on) => { if (opp.visible !== on) $('oppBtn').click(); }, mobStart,
+  setOpp: (on) => { if (S.setOppMode) S.setOppMode(on ? 'opponent' : 'post'); }, mobStart, oppMode: () => S.oppMode,
+  setOppMode: (m) => { if (S.setOppMode) S.setOppMode(m); },
   SWORD_KG, KNOCK_T, effMass, bladeImpulse, blockHolds, knockOf, knockAt, bladePoint, swordFollow, SWING_MAX, NEUT_V, NEUT_W, mobPose, mobNeutral, mobElevSet, mobGuard, mobShift, inputMeta };
 init();
 window.dispatchEvent(new Event('play-api-ready'));

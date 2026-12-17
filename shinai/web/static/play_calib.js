@@ -44,7 +44,7 @@ function setup(API) {
     <div id="clResult" style="font-size:12px"></div>
     <div class="row"><button id="clApply" style="display:none" class="primary">Use the tuned filter</button>
       <button id="clReset" title="back to the built-in filter settings for this camera">Default filter</button></div>
-    <button id="clReach" style="display:none;width:100%">Put the training post at the suggested distance</button>`;
+    <button id="clReach" style="display:none;width:100%">Move the post and opponent within your reach</button>`;
   const side = document.getElementById('side');
   side.insertBefore(fs, side.querySelector('fieldset'));
   document.title = 'Calibrate shinai';
@@ -182,7 +182,9 @@ function setup(API) {
 
   // (prompt 273) how far forward the avatar's tip got in the cuts step (the recorded frames' tip, avatar frame: -z =
   // forward) -> a target distance whose post front face sits REACH_IN inside it (the post radius is POST_R)
-  const POST_R = 0.13, REACH_IN = 0.05;
+  // (prompt 277) 10 cm inside the reach, rounded DOWN to 5 cm (was 5 cm, rounded to the nearest: 51zuc4 suggested
+  // 1.45 m, leaving the tip 2-4 cm past the post's face), and never past the 1.35 m default unless the reach allows it
+  const POST_R = 0.13, REACH_IN = 0.10;
   function reach() {
     const rec = S.recording; if (!rec) return null;
     const m = C.marks.find((x) => x.step === 'cuts' && x.start !== undefined), e = C.marks.find((x) => x.step === 'cuts' && x.end !== undefined);
@@ -190,8 +192,8 @@ function setup(API) {
     const zs = rec.frames.filter((f) => f.tip && f.t >= m.start && (!e || f.t <= e.end)).map((f) => -f.tip[2]).sort((a, b) => a - b);
     if (zs.length < 10) return null;
     const far = zs[Math.floor(zs.length * 0.98)];          // the 98th percentile: a real reach, not one glitch frame
-    const now = parseFloat($('postDist').value);
-    const want = Math.min(2.2, Math.max(1.0, Math.round((far + POST_R - REACH_IN) * 20) / 20));
+    const now = parseFloat($('oppDist').value);
+    const want = Math.min(2.2, Math.max(1.0, Math.floor((far + POST_R - REACH_IN) * 20 + 1e-6) / 20));
     return { tip_forward_m: +far.toFixed(3), target_now_m: now, post_front_now_m: +(now - POST_R).toFixed(3),
              short_by_m: +Math.max(0, now - POST_R - far).toFixed(3), suggested_target_m: want };
   }
@@ -232,13 +234,15 @@ function setup(API) {
       `<p>Tag seen: turns ${Math.round((r.turns.seen_share || 0) * 100)}%, cuts ${Math.round((r.cuts.seen_share || 0) * 100)}%</p>` +
       (r.reach ? `<p><b>Reach</b>: your tip got ${r.reach.tip_forward_m.toFixed(2)} m forward; the post's front is at ${r.reach.post_front_now_m.toFixed(2)} m` +
                  (r.reach.short_by_m > 0 ? ` (${(r.reach.short_by_m * 100).toFixed(0)} cm out of reach)` : '') +
-                 `. Suggested training post distance: ${r.reach.suggested_target_m.toFixed(2)} m (now ${r.reach.target_now_m.toFixed(2)}).</p>` : '') +
+                 `. A post at ${r.reach.suggested_target_m.toFixed(2)} m (now ${r.reach.target_now_m.toFixed(2)} m) puts its face 10 cm inside your reach.</p>` : '') +
       (k ? `<table style="width:100%;font-size:12px"><tr><th></th><th>still jitter</th><th>cut lag</th><th>cost</th></tr>` +
            line(`tuned qP ${k.best.qP}, qR ${k.best.qR}`, k.best) + line('built-in', k.builtin) +
            (S.kfTune ? line(`current qP ${k.current.qP}, qR ${k.current.qR}`, k.current) : '') + '</table>'
          : '<p>Kalman tuning needs the still and cut steps with the tag seen.</p>');
     $('clApply').style.display = k ? '' : 'none';
-    $('clReach').style.display = r.reach && Math.abs(r.reach.suggested_target_m - r.reach.target_now_m) > 0.01 ? '' : 'none';
+    const showReach = r.reach && Math.abs(r.reach.suggested_target_m - r.reach.target_now_m) > 0.01;
+    $('clReach').style.display = showReach ? '' : 'none';
+    if (showReach) $('clReach').textContent = `Move the post and opponent to ${r.reach.suggested_target_m.toFixed(2)} m (within your reach)`;
   }
   $('clStart').onclick = start;
   $('clMeasure').onclick = measure;
@@ -250,8 +254,8 @@ function setup(API) {
   };
   $('clReach').onclick = () => {
     const r = C.results.reach; if (!r) return;
-    $('postDist').value = r.suggested_target_m; $('postDist').dispatchEvent(new Event('input'));
-    msg('clMsg', `training post at ${r.suggested_target_m.toFixed(2)} m`, 'ok');
+    $('oppDist').value = r.suggested_target_m; $('oppDist').dispatchEvent(new Event('input'));
+    msg('clMsg', `post and opponent at ${r.suggested_target_m.toFixed(2)} m`, 'ok');
   };
   $('clReset').onclick = () => { API.saveKfTune(null); msg('clMsg', 'built-in filter settings for this camera', 'ok'); };
   window.__playCalib = C;                                // for tests / the console

@@ -406,6 +406,9 @@ function setup(API, MODE) {
     }
     for (const [n, p, sp] of [['A', pa, sA], ['B', pb, sB]]) {
       if (p.releasing) continue;                          // a held blade gliding back to its wanted pose scores nothing
+      // (prompt 286) nor does the start-pose glide (entryGlide: up to ENTRY_W 150 deg/s = ~2.7 m/s at the tip with the
+      // player's hands still): exchange 4gys8c, tempo 2 'hold', B "hit" A's head at 0.05 s, 2.18 m/s, the tracked hand still
+      if (F[n].entry) continue;
       // only the HEAD scores (prompt 231); the torso ('body') still stops the blade in collide()
       const ct = contact(p, bodyColliders(F[other(n)]).filter((c) => c.kind === 'target'), CONTACT_TOL);
       const key = `hit_${n}`;

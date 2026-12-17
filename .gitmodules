@@ -1,3 +1,6 @@
 [submodule "MeshCalibrate"]
 	path = MeshCalibrate
 	url = git@github.com:dogketchup/MeshCalibrate.git
+[submodule "external/RL-SwordNet"]
+	path = external/RL-SwordNet
+	url = git@github.com:Wea3el/RL-SwordNet.git

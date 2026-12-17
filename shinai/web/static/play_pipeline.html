@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy Pipeline Tutorial</title>
+<style>
+  :root { --bg: #15171a; --panel: #1f2226; --line: #33373d; --text: #e6e6e6; --dim: #9aa0a6; --acc: #f2a516;
+          --ok: #4caf50; --bad: #e05252; --blue: #4f8ff0; --gold: #f2a516; --code: #2a2e33; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.65 system-ui, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 36px 16px 80px; }
+  h1 { margin: 0 0 4px; font-size: 28px; } h1 span { color: var(--acc); }
+  h2 { margin: 44px 0 10px; font-size: 22px; padding-top: 8px; border-top: 1px solid var(--line); }
+  h2 .n { color: var(--acc); margin-right: 8px; }
+  h3 { margin: 22px 0 6px; font-size: 17px; }
+  p, li { color: #d4d6d9; } a { color: var(--acc); }
+  .sub { color: var(--dim); margin: 0 0 18px; }
+  .toc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 18px; }
+  .toc ol { margin: 4px 0; padding-left: 20px; } .toc li { margin: 2px 0; }
+  .plain { background: #1d2a1f; border-left: 4px solid var(--ok); padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+  .plain b:first-child { color: var(--ok); }
+  .warn { background: #2d2119; border-left: 4px solid var(--acc); padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+  .bad { background: #2c1b1b; border-left: 4px solid var(--bad); padding: 10px 14px; border-radius: 6px; margin: 14px 0; }
+  code { background: var(--code); padding: 1px 5px; border-radius: 4px; font-size: 14px; }
+  pre { background: var(--code); padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13.5px; line-height: 1.5; }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; margin: 10px 0; font-variant-numeric: tabular-nums; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  .good { color: var(--ok); } .meh { color: var(--acc); } .no { color: var(--bad); }
+  .live { color: var(--acc); font-weight: 650; }
+  figure { margin: 16px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { color: var(--dim); font-size: 13.5px; margin-top: 6px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi .v { font-size: 22px; font-weight: 650; color: var(--text); } .kpi .l { color: var(--dim); font-size: 12.5px; }
+  dl.gl dt { font-weight: 650; margin-top: 8px; } dl.gl dd { margin: 0 0 4px 16px; color: #d4d6d9; }
+  svg text { font-family: system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Policy pipeline, <span>for dummies</span></h1>
+  <p class="sub">How a phone full of sword swings becomes two virtual fencers, and then two robot arms that learn on
+    their own. Every number marked <span class="live">orange</span> is read live from the training dashboard
+    (<a href="/play-training">/play-training</a>). Back to <a href="/play">Play</a>.</p>
+
+  <div class="kpis" id="kpis"></div>
+
+  <nav class="toc"><b>Contents</b><ol>
+    <li><a href="#big">The big picture</a></li>
+    <li><a href="#acq">Getting the data (acquisition)</a></li>
+    <li><a href="#imit">Imitation: copying what you did</a></li>
+    <li><a href="#weight">Weighting: telling the model what matters</a></li>
+    <li><a href="#clf">Do the classifiers (SVM, parry labels) help?</a></li>
+    <li><a href="#data">Data problems: how much more, and phone pitfalls</a></li>
+    <li><a href="#geo">Geometry matching: from your phone to a robot arm</a></li>
+    <li><a href="#rl">RL on top: PPO, and memory (RNN / LSTM) seeds</a></li>
+    <li><a href="#speed">Why is the robot simulator slow? CPU, GPU and MuJoCo Warp</a></li>
+    <li><a href="#new">When new recordings come in</a></li>
+    <li><a href="#gloss">Glossary</a></li>
+  </ol></nav>
+
+  <!-- 1 -->
+  <h2 id="big"><span class="n">1</span>The big picture</h2>
+  <p>There are two different "students" in this project, and both learn from the same recordings:</p>
+  <figure>
+    <svg viewBox="0 0 860 250" role="img" aria-label="Pipeline: recordings to dataset to imitation policy, and to robot RL">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L10,5 L0,10 z" fill="#9aa0a6"/></marker></defs>
+      <g font-size="13" fill="#e6e6e6">
+        <rect x="10" y="95" width="130" height="60" rx="8" fill="#2a2e33" stroke="#f2a516"/>
+        <text x="75" y="120" text-anchor="middle">Recordings</text><text x="75" y="139" text-anchor="middle" fill="#9aa0a6">phone + camera</text>
+        <rect x="180" y="95" width="130" height="60" rx="8" fill="#2a2e33" stroke="#33373d"/>
+        <text x="245" y="120" text-anchor="middle">Dataset</text><text x="245" y="139" text-anchor="middle" fill="#9aa0a6">60 Hz frames</text>
+        <rect x="360" y="20" width="200" height="60" rx="8" fill="#2a2e33" stroke="#4caf50"/>
+        <text x="460" y="45" text-anchor="middle">Imitation policy (A / B)</text><text x="460" y="64" text-anchor="middle" fill="#9aa0a6">copies your sword</text>
+        <rect x="610" y="20" width="230" height="60" rx="8" fill="#2a2e33" stroke="#33373d"/>
+        <text x="725" y="45" text-anchor="middle">Virtual sparring</text><text x="725" y="64" text-anchor="middle" fill="#9aa0a6">duel videos, gallery, dashboard</text>
+        <rect x="360" y="170" width="200" height="60" rx="8" fill="#2a2e33" stroke="#4f8ff0"/>
+        <text x="460" y="195" text-anchor="middle">Geometry matching</text><text x="460" y="214" text-anchor="middle" fill="#9aa0a6">you → 7-joint robot arm</text>
+        <rect x="610" y="170" width="230" height="60" rx="8" fill="#2a2e33" stroke="#4f8ff0"/>
+        <text x="725" y="195" text-anchor="middle">Robot seed → PPO (RL)</text><text x="725" y="214" text-anchor="middle" fill="#9aa0a6">RL-SwordNet's MuJoCo duel</text>
+      </g>
+      <g stroke="#9aa0a6" stroke-width="1.6" fill="none" marker-end="url(#ar)">
+        <path d="M140 125 H178"/><path d="M310 115 C335 115 335 50 358 50"/><path d="M560 50 H608"/>
+        <path d="M310 135 C335 135 335 200 358 200"/><path d="M560 200 H608"/>
+      </g>
+    </svg>
+    <figcaption>Top row: the imitation policies that spar on this site. Bottom row: the same recordings retargeted onto
+      RL-SwordNet's robot arms, then improved by reinforcement learning.</figcaption>
+  </figure>
+  <div class="plain"><b>In plain words:</b> first the computer learns to <i>move like you</i> (imitation). That gives it a
+    sensible starting point. Then, on the robot, it plays thousands of games against copies of itself and keeps whatever
+    wins points (reinforcement learning). Imitation teaches style; RL teaches winning.</div>
+
+  <!-- 2 -->
+  <h2 id="acq"><span class="n">2</span>Getting the data (acquisition)</h2>
+  <p>Every recording is an <b>exchange</b>: tempo by tempo, one fencer attacks, the other parries and ripostes,
+    until a hit or a double. Two ways to record:</p>
+  <div class="scroll"><table>
+    <tr><th></th><th>Phone (<a href="/play-record-mobile">/play-record-mobile</a>)</th><th>Camera + tags (<a href="/play-record-data">/play-record-data</a>)</th></tr>
+    <tr><td>What moves the sword</td><td>The phone's gyro turns it; fingers slide the hands forward / back / sideways / up / down</td><td>ArUco tags on a real shinai, tracked by a stereo camera</td></tr>
+    <tr><td>Who is the opponent</td><td>You, switching sides each tempo (your earlier tempo is replayed against you)</td><td>The same, with a real tracked sword</td></tr>
+    <tr><td>Bouts so far</td><td><span class="live" id="nPhone">…</span></td><td><span class="live" id="nCam">…</span></td></tr>
+    <tr><td>Cost per bout</td><td>Seconds, anywhere</td><td>Set-up, lighting, calibration</td></tr>
+  </table></div>
+  <p>Each bout becomes rows in a table at 60 rows per second, two "perspectives" per bout: everything as seen from
+    fencer A, and everything as seen from fencer B. A row holds both swords' <b>hilt</b> and <b>tip</b> positions
+    and velocities, where the opponent's body is, and labels the recorder knows for sure: the tempo number, the action
+    (attack, parry + riposte, …), the cut's name, and events (blade contact, <b>parry</b>, hit).</p>
+  <div class="plain"><b>In plain words:</b> a recording is a flip-book of where both swords were, 60 pages a second,
+    with sticky notes saying "here A parried" or "here B hit".</div>
+
+  <!-- 3 -->
+  <h2 id="imit"><span class="n">3</span>Imitation: copying what you did</h2>
+  <p>The imitation policy (one per fencer, A and B) answers one question, 60 times a second:</p>
+  <p style="text-align:center;font-size:17px"><b>"Given the last 0.13 s, where will my hilt and tip be over the next 0.2 s?"</b></p>
+  <ul>
+    <li><b>Input:</b> the last 8 frames of both swords, the opponent's body and the blade-to-blade distance (32 numbers per frame).</li>
+    <li><b>Output:</b> the next 12 frames of your own hilt and tip, as offsets from where they are now.</li>
+    <li><b>Model:</b> a plain neural network (3 layers of 512, about 700 000 numbers to tune). It predicts the
+      <i>difference</i> from "keep moving at the same speed", so it only has to learn the surprises.</li>
+    <li><b>Training tricks:</b> small random noise on the inputs, so it learns to recover from its own mistakes;
+      left / right mirroring doubles the data.</li>
+    <li><b>Honest testing:</b> 8 bouts (4 phone, 4 camera) are <i>never</i> trained on. All scores are on those.</li>
+  </ul>
+  <p>Two scores matter. The <b>tip error at 0.2 s</b> (short-term prediction, lower is better) and the
+    <b>two-agent drift</b>: both policies spar each other from the start of a held-out bout, and we measure how far
+    they wander from what really happened. The first is easy to improve; the second is the hard, honest one.</p>
+  <div class="warn"><b>The beginner's trap:</b> a model can be great at short-term prediction and still spar badly.
+    Small errors snowball when the policy feeds on its own output. That is why every run on the dashboard shows both.</div>
+
+  <!-- 4 -->
+  <h2 id="weight"><span class="n">4</span>Weighting: telling the model what matters</h2>
+  <p>By default every frame counts the same. But most frames are someone standing in guard, and the moments you care
+    about (a parry) are about 3 % of them. <b>Weighting</b> multiplies the error on chosen frames, so the model tries
+    harder there. <b>Augmentation</b> invents extra, harmless variations of the data.</p>
+  <div class="scroll"><table>
+    <tr><th>What we tried</th><th>What it does</th><th>Result (held-out)</th><th>Verdict</th></tr>
+    <tr><td>Mirror (always on)</td><td>Flip left / right</td><td>Doubles the data for free</td><td class="good">keep</td></tr>
+    <tr><td>Body shift ±0.2 m</td><td>Moves the opponent's body forward / back in the input; swords untouched</td><td>Phone tip error 3.08 → 2.71 cm</td><td class="good">keep</td></tr>
+    <tr><td>Parry weight ×5 / ×15 / ×40</td><td>Frames in the 0.5–0.7 s before each recorded parry count ×k</td><td>Prompted Zwerchhau hits taken 18 → 19 / 16 / <b>12</b> of 70; parries 25 → 43; defender moves 2.5× more</td><td class="good">×40 deployed</td></tr>
+    <tr><td>Riposte weight ×10 / ×30</td><td>The 2 s after each parry count more (ripostes land ~1.9 s after the parry)</td><td>0–1 ripostes in 60 cuts: no change</td><td class="no">doesn't work</td></tr>
+    <tr><td>Synthetic exchanges</td><td>600 scripted bouts mixed in</td><td>Helped with little real data; with 50+ real bouts it made sparring drift (100 cm)</td><td class="meh">real data only now</td></tr>
+  </table></div>
+  <div class="plain"><b>In plain words:</b> weighting is like a teacher saying "this part will be on the exam".
+    It worked for <i>blocking</i> (the block is right there in the recordings, frame by frame). It did not create
+    <i>ripostes</i>: a riposte is a decision ("now I counter"), and copying frames cannot learn a decision that only
+    pays off two seconds later. That is exactly the gap reinforcement learning is for (section 8).</div>
+  <p>The honest cost: the ×40 parry model is ~0.5 cm worse at short-term prediction. You trade a little accuracy for
+    a defender that actually defends.</p>
+
+  <!-- 5 -->
+  <h2 id="clf"><span class="n">5</span>Do the classifiers (SVM, parry labels) help?</h2>
+  <p>"Classifiers" here are three different things, and they help in different ways:</p>
+  <div class="scroll"><table>
+    <tr><th>Classifier</th><th>What it labels</th><th>Used for</th><th>Does it help the policy?</th></tr>
+    <tr><td><b>Parry / contact labels</b> (exchange engine, rule-based)</td><td>"This frame: A's blade stopped B's attack"</td><td>Parry weighting</td>
+      <td class="good"><b>Yes, measured.</b> Without them we could not have weighted the 3 % of frames that are blocks: hits taken 18 → 12 of 70.</td></tr>
+    <tr><td><b>Cut classifier</b> (rule-based, <code>analysis/cut_classifier.py</code>)</td><td>Zornhau, Zwerchhau, Scheitelhau, thrust, …</td><td>The prompted-cut test library</td>
+      <td class="meh"><b>Helps testing, not training (yet).</b> It found 14 usable Zwerchhau cuts, but none of them actually reaches the head (they stop 9–66 cm short), so the label says "Zwerchhau" while the motion is a feint. Labels are only as good as the motion behind them.</td></tr>
+    <tr><td><b>Guard SVM</b> (<code>analysis/train_guard_svm.py</code>)</td><td>Which guard you hold (Ochs, Pflug, Langort, …) from the camera tracker</td><td>The camera tracker's live guard readout</td>
+      <td class="no"><b>Not used by the policies today.</b> It needs a calibrated camera session, so the phone bouts (most of the data) have no guard labels. It could help later as an extra input or to balance the data across guards, but that has not been tested.</td></tr>
+  </table></div>
+  <div class="plain"><b>In plain words:</b> a label helps when it marks something the model should care about <i>and</i>
+    exists on most of the data. Parry labels do both. The guard SVM does neither yet.</div>
+
+  <!-- 6 -->
+  <h2 id="data"><span class="n">6</span>Data problems: how much more, and phone pitfalls</h2>
+  <h3>How much more data?</h3>
+  <p>We trained on more and more data and measured the phone tip error at 0.2 s on the same 8 held-out bouts:</p>
+  <div class="scroll"><table>
+    <tr><th>Run</th><th>Data per player</th><th>Phone tip error</th><th>Camera tip error</th></tr>
+    <tr><td>v3</td><td>4 min (18 bouts)</td><td>3.61 cm</td><td>6.45 cm</td></tr>
+    <tr><td>v5</td><td>16 min (50 bouts)</td><td>2.99 cm</td><td>5.44 cm</td></tr>
+    <tr><td>v7 + shift</td><td>34 min (127 bouts)</td><td>2.71 cm</td><td>4.65 cm</td></tr>
+    <tr><td>"keep moving" baseline</td><td>no training</td><td>2.16 cm</td><td>4.15 cm</td></tr>
+  </table></div>
+  <p>The error falls roughly like <b>data<sup>−0.14</sup></b>: doubling the data cuts it by only ~9 %. Extrapolating,
+    the phone model needs about <b>3 hours per player (≈ 5× today)</b> just to match the "keep moving at the same speed"
+    baseline at 0.2 s; the camera model about 70 minutes, but almost all data is phone. Today: <span class="live" id="nData">…</span>.</p>
+  <div class="warn"><b>More is not automatically better.</b> Going from 69 to 80 bouts made sparring drift <i>worse</i> once,
+    because the new bouts were recorded with a different setting (below). Consistency beats volume.</div>
+
+  <h3>Phone training: benefits</h3>
+  <ul>
+    <li><b>Cheap and fast</b>: <span class="live" id="nPhone2">…</span> bouts so far, almost all of the data.</li>
+    <li><b>Perfect labels</b>: the app knows the tempo, who attacks, every contact and hit, with no tracking errors.</li>
+    <li><b>Clean geometry</b>: everything is already in one frame (your head at the origin), no camera calibration.</li>
+    <li><b>Fast iteration</b>: a new idea can be recorded, uploaded and trained on the same evening.</li>
+  </ul>
+  <h3>Phone training: pitfalls</h3>
+  <ul>
+    <li><b>It is not your arm.</b> The gyro turns the sword, but fingers on a screen move the hands. The hand paths are
+      "thumb-shaped", not body-shaped, and can be faster or smoother than a real swing.</li>
+    <li><b>You fence yourself.</b> The opponent is your own earlier tempo. Real opponents react; your past self cannot,
+      so the data under-represents real reactions (a big reason ripostes are rare and late in the data).</li>
+    <li><b>Settings leak into the data.</b> The recorder places the opponent at a fixed distance: 1.55 m until
+      2026-12-09, 1.35 m since. A model trained only on new bouts broke on old ones (40 cm errors). The body-shift
+      augmentation now covers this; keep app settings stable, or record them.</li>
+    <li><b>Gyro drift and sensitivity.</b> Long bouts can slowly rotate; different sensitivity settings change speeds.</li>
+    <li><b>Feints look like cuts.</b> Without a body to hit, cuts often stop short (all 14 recorded Zwerchhau cuts did).</li>
+  </ul>
+  <div class="plain"><b>Recording checklist:</b> keep the app settings fixed · finish cuts through the target · vary the
+    attacks (Zwerchhau and thrusts are rare) · record more defending tempos · add a few camera bouts now and then, as the
+    reality check · never mix test or simulated data into real recordings.</div>
+
+  <!-- 7 -->
+  <h2 id="geo"><span class="n">7</span>Geometry matching: from your phone to a robot arm</h2>
+  <p>The robot side is <b>RL-SwordNet</b> (the git submodule <code>external/RL-SwordNet</code>, branch <code>a2</code>):
+    two floor-mounted 7-joint arms holding 1.08 m shinai, 1.75 m apart, in MuJoCo, with a shared referee. Your
+    recordings live in a totally different world, so they must be <i>matched</i> first.</p>
+  <figure>
+    <svg viewBox="0 0 860 345" role="img" aria-label="Human frame and robot frame, and the mapping between them">
+      <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L10,5 L0,10 z" fill="#9aa0a6"/></marker>
+        <marker id="axg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2a516"/></marker>
+        <marker id="axb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#4f8ff0"/></marker></defs>
+      <g font-size="12.5" fill="#e6e6e6">
+        <text x="20" y="22" font-size="14" font-weight="600">Your recording (side view)</text>
+        <line x1="20" y1="280" x2="400" y2="280" stroke="#33373d"/>
+        <circle cx="70" cy="110" r="16" fill="none" stroke="#f2a516"/><text x="96" y="80" fill="#f2a516">your head = origin</text>
+        <line x1="70" y1="126" x2="70" y2="250" stroke="#f2a516" stroke-width="10" opacity=".35"/>
+        <line x1="70" y1="110" x2="130" y2="110" stroke="#f2a516" stroke-width="1.5" marker-end="url(#axg)"/><text x="100" y="104" fill="#f2a516">y fwd</text>
+        <line x1="70" y1="110" x2="70" y2="40" stroke="#f2a516" stroke-width="1.5" marker-end="url(#axg)"/><text x="76" y="44" fill="#f2a516">z up</text>
+        <line x1="95" y1="185" x2="225" y2="105" stroke="#e6e6e6" stroke-width="3"/><circle cx="95" cy="185" r="4" fill="#e6e6e6"/>
+        <text x="100" y="205">hilt (point) + blade (direction)</text>
+        <circle cx="330" cy="110" r="16" fill="none" stroke="#9aa0a6" stroke-dasharray="3 3"/>
+        <line x1="330" y1="126" x2="330" y2="250" stroke="#9aa0a6" stroke-width="10" opacity=".25"/>
+        <text x="290" y="86" fill="#9aa0a6">opponent's head</text>
+        <line x1="70" y1="312" x2="330" y2="312" stroke="#9aa0a6" marker-end="url(#ar2)"/><text x="130" y="332" fill="#9aa0a6">1.35 m (1.55 m before Dec 9)</text>
+
+        <text x="460" y="22" font-size="14" font-weight="600">RL-SwordNet robot (side view)</text>
+        <line x1="460" y1="280" x2="850" y2="280" stroke="#33373d"/>
+        <rect x="472" y="262" width="26" height="18" fill="#4f8ff0" opacity=".6"/><text x="505" y="276">mount = origin</text>
+        <path d="M485 262 L520 190 L560 160" stroke="#4f8ff0" stroke-width="7" fill="none" opacity=".6" stroke-linecap="round"/>
+        <line x1="560" y1="160" x2="680" y2="95" stroke="#e6e6e6" stroke-width="3"/><circle cx="560" cy="160" r="4" fill="#e6e6e6"/>
+        <circle cx="540" cy="110" r="13" fill="none" stroke="#4f8ff0"/><text x="494" y="88" fill="#4f8ff0">own "upper" region (0.32, 0, 1.22)</text>
+        <circle cx="770" cy="110" r="13" fill="none" stroke="#9aa0a6" stroke-dasharray="3 3"/><text x="715" y="88" fill="#9aa0a6">opponent's upper (1.43)</text>
+        <rect x="812" y="262" width="26" height="18" fill="#9aa0a6" opacity=".4"/>
+        <line x1="485" y1="235" x2="560" y2="235" stroke="#4f8ff0" stroke-width="1.5" marker-end="url(#axb)"/><text x="563" y="239" fill="#4f8ff0">x to opponent</text>
+        <line x1="540" y1="312" x2="770" y2="312" stroke="#9aa0a6" marker-end="url(#ar2)"/><text x="570" y="332" fill="#9aa0a6">1.11 m between the head targets</text>
+      </g>
+    </svg>
+    <figcaption>Your head maps onto the robot's own "upper" scoring region; the opponent's head 1.35 m away maps onto the
+      opponent robot's upper region 1.11 m away. That fixes the scale: 1.11 / 1.35 = 0.82.</figcaption>
+  </figure>
+  <ol>
+    <li><b>Swap the axes.</b> Your frame is (x right, y forward, z up); the robot's is (x toward the opponent, y left,
+      z up). So robot x = your y, robot y = −your x, robot z = your z.</li>
+    <li><b>Pick an anchor and a scale.</b> Your head → the robot's own upper region (0.32, 0, 1.22). Scale 0.82, so that
+      your opponent's head lands exactly on the opponent robot's upper region. A bout recorded at 1.55 m uses 1.11 / 1.55
+      instead, so every bout's target lands in the same place.</li>
+    <li><b>Hilt as a point, blade as a direction.</b> Your hilt position is mapped and scaled; your blade only gives a
+      direction (the robot keeps its own 1.08 m shinai).</li>
+    <li><b>Inverse kinematics (IK).</b> For every 20 ms the computer searches the 7 joint angles that put the robot's grip
+      on the mapped hilt and its blade along your direction. It stays 6–12° away from the joint limits.
+      <span class="live" id="ikErr">…</span></li>
+    <li><b>Slow motion where needed.</b> The robot's joints are capped at 2 rad/s; your phone swings are faster. Each bout
+      is slowed down until its joints fit (typically <span class="live" id="stretch">…</span> slower). The robot learns the
+      <i>shape</i> of your fencing; RL later decides how fast to go.</li>
+    <li><b>Start where the robot is.</b> The first second blends from the robot's guard (blade up and back) into your guard
+      (blade forward), so it does not jerk.</li>
+    <li><b>Replay both arms together</b> in the robot duel with the referee running. This records exactly what a robot
+      policy sees (91 numbers) and does (7 joint commands), plus the points scored.</li>
+  </ol>
+  <div class="warn"><b>What goes wrong, and what we did about it.</b>
+    <ul style="margin:4px 0">
+      <li><b>Blades sinking into each other.</b> When the two robots' blades meet fast, the default MuJoCo contact lets them
+        sink more than 5 mm and the referee stops the bout. That is RL-SwordNet's own known blocker. We use their proposed
+        stiffer blade contact ("c2") for both the replay and RL.</li>
+      <li><b>Wrists at their limits.</b> Human wrists bend further than the robot's J5. The IK keeps a 6° margin now.</li>
+      <li><b>Stops still happen.</b> Then the replay resets and continues half a second later; the first second after a
+        resume (the arm catching up) is left out of the imitation. <span class="live" id="stops">…</span></li>
+      <li><b>Bodies do not match.</b> A human blade may pass where the other robot's arm is. The referee calls that a foul;
+        RL learns to avoid it.</li>
+    </ul></div>
+  <div class="plain"><b>In plain words:</b> it is like teaching a dance to someone with shorter arms and stiffer wrists.
+    You keep the positions relative to the partner, shrink the distances, slow the tempo down, and accept that some moves
+    need adjusting.</div>
+
+  <!-- 8 -->
+  <h2 id="rl"><span class="n">8</span>RL on top: PPO, and memory (RNN / LSTM) seeds</h2>
+  <h3>The seed: imitation on the robot</h3>
+  <p>From the replays we train a robot <b>seed policy</b> on the 3070 Ti, exactly like section 3 but in robot space:
+    91 numbers in, 7 joint commands out. We also fit a <b>critic</b> (it guesses "how many points will I end up with
+    from here"), so RL does not start blind. Three kinds of seed:</p>
+  <div class="scroll"><table>
+    <tr><th>Seed</th><th>Memory?</th><th>Why try it</th></tr>
+    <tr><td><b>MLP</b></td><td>No: it only sees "now" (plus the joint velocities)</td><td>RL-SwordNet's own network, so their trainer uses it as is</td></tr>
+    <tr><td><b>GRU</b> (an RNN)</td><td>Yes, a running summary of the episode</td><td>Can remember "they just attacked high", which a snapshot cannot</td></tr>
+    <tr><td><b>LSTM</b> (an RNN with gates)</td><td>Yes, with long-term gates</td><td>Can hold on to things for longer, e.g. "my parry landed, riposte now"</td></tr>
+  </table></div>
+  <div id="seedTable" class="scroll"></div>
+
+  <h3>PPO with the shared reward</h3>
+  <p>PPO (Proximal Policy Optimization) is the RL method RL-SwordNet uses. Each round, several CPU workers play 30 s
+    robot matches, the policy collects ~600 decisions each, and the network is nudged toward actions that led to more
+    points than expected, but never too far in one step (that is the "proximal" part). We follow their
+    <b>shared-reward</b> rules exactly:</p>
+  <ul>
+    <li><b>Reward</b> = only the referee's points: +1 for your valid hit or the opponent's foul, −1 the other way. No
+      hand-made bonuses.</li>
+    <li><b>Stops are not results</b>: a bout stopped by a physics fault is cut and estimated, never scored as a loss.</li>
+    <li><b>Self-play</b>: the opponent is a frozen copy of the current policy, an older snapshot, or a robot standing in guard.</li>
+    <li>The MLP runs use RL-SwordNet's own trainer, unchanged (<code>python -m sim.a2_train --stage match --init seed.pt</code>);
+      the GRU / LSTM runs use <code>policy/rl/ppo_rnn.py</code>, the same rules with a memory network.</li>
+  </ul>
+  <h3>What PPO does to an imitation seed</h3>
+  <ul>
+    <li><b>Good:</b> it starts from human-like motion instead of random flailing, so the first minutes are not wasted,
+      and it can learn what imitation cannot: timing, counters (ripostes), avoiding fouls.</li>
+    <li><b>Risk: forgetting.</b> PPO only cares about points, so it can drift away from human style. We track this as
+      <b>imitation drift</b>: how far the policy's actions move from the seed's on held-out bouts.</li>
+    <li><b>Memory seeds</b> are slower to train (each update re-runs the sequences) and RL with memory is less stable,
+      but they are the ones that can, in principle, learn "parry, then riposte".</li>
+  </ul>
+  <div id="rlLive"></div>
+  <p>Live charts for every RL run (points per 30 s against each opponent, stops, KL, explained variance, drift) are on the
+    <a href="/play-training#rl">training dashboard</a>.</p>
+
+  <!-- 9 -->
+  <h2 id="speed"><span class="n">9</span>Why is the robot simulator slow? CPU, GPU and MuJoCo Warp</h2>
+  <p>RL learns by playing an enormous number of matches, so <b>how many simulated seconds per real second</b> the physics
+    engine (MuJoCo) delivers decides how much the robots can learn overnight. Two ways to get more:</p>
+  <div class="scroll"><table>
+    <tr><th></th><th>CPU MuJoCo (what RL-SwordNet uses)</th><th>MuJoCo Warp (GPU)</th></tr>
+    <tr><td>How it works</td><td>One match per CPU core, step by step, in double precision</td><td>Thousands of matches at once on the graphics card, in single precision</td></tr>
+    <tr><td>Each single match</td><td>Fast</td><td>Slow (a GPU core is weak)</td></tr>
+    <tr><td>All matches together</td><td>Limited by the 20 cores</td><td>Can be far more, if the scene suits it</td></tr>
+    <tr><td>The referee code</td><td>Runs as is (Python, one match at a time)</td><td>Would have to be rewritten to work on all worlds at once</td></tr>
+  </table></div>
+
+  <h3>Finding 1: the robot was mostly busy with its own paint job</h3>
+  <p>The scene carries very detailed 3D models of the arms <b>for the videos</b>: 286 display-only meshes with 2.4 million
+    triangles. Nothing ever collides with them, but MuJoCo still walked their 4.75 million bounding boxes on every
+    physics step: about 13 of the 14 ms a step took. We made a <b>physics-only copy</b> of the scene: display meshes
+    removed, every mass, inertia, joint, motor and collision shape copied bit-for-bit from the original.</p>
+  <div id="stripTable" class="scroll"></div>
+  <div class="plain"><b>In plain words:</b> same robots, same physics, same referee, to the last bit (we checked by
+    running the real match environment on both scenes with the same random actions: identical observations, rewards
+    and outcomes). It just skips work that only mattered for drawing. All PPO runs now use it
+    (<code>outputs/a2_scene_phys</code>); the original stays for rendering videos.</div>
+
+  <h3>Finding 2: MuJoCo Warp on the 3070 Ti</h3>
+  <p>The benchmark: both arms follow the same random, smooth swings around the guard for 10 s; each 20 ms decision is
+    20 physics steps of 1 ms (RK4), as in a real match. Physics only: no referee, no policy. We vary how many matches
+    ("worlds") run on the GPU at once.</p>
+  <div id="warpTable" class="scroll"></div>
+  <div id="warpBars"></div>
+  <div id="warpParity"></div>
+  <div class="plain" id="warpVerdict"><b>Verdict (13 Dec):</b> not worth porting now.
+    <ul>
+      <li><b>The GPU wins, but not by much:</b> at its best (4,096 matches at once, 6.8 of the card's 8 GB) Warp computes
+        about 180× real time, roughly <b>2–3×</b> what the 18 CPU cores manage on the physics-only scene, and that is
+        physics only; the referee would still have to be rewritten to run on the GPU (days of work).</li>
+      <li><b>Each single match is far slower on the GPU</b> (with 4,096 at once, each runs at 0.04× real time; a CPU core
+        runs one at about 4×), so it only pays when
+        thousands of matches run in lockstep, which PPO with a memory network (GRU/LSTM) handles awkwardly.</li>
+      <li><b>Changing the physics version changes the rules</b> (see the box above): the shared A1/A2 setup pins MuJoCo 3.4.</li>
+      <li><b>The cheap fix was the big one:</b> dropping the display meshes made the real PPO runs <b>15–33× faster</b>
+        with zero change to the physics. Revisit Warp if the CPU becomes the limit again, e.g. many runs at once or a much
+        bigger league, and only after both teams agree on a MuJoCo 4 physics version.</li>
+    </ul></div>
+
+  <!-- 10 -->
+  <h2 id="new"><span class="n">10</span>When new recordings come in</h2>
+  <p>Everything is set up so new data only adds work for itself:</p>
+<pre># imitation policies (this site's sparring)
+python analysis/play_policies.py --remote jupyter --body-shift 0.2 --parry-weight 40 --parry-pre 0.7 ...
+
+# robot RL: rebuild seeds from all bouts, then fine-tune with PPO
+python -m policy.rl.pipeline refresh --ppo-hours 1     # prepare + bridge (new bouts only) + MLP/GRU/LSTM seeds + PPO
+python -m policy.rl.pipeline sync                      # pull the logs -> dashboard</pre>
+  <p>The bridge keeps one file per bout, so 10 new bouts cost seconds, not a full rerun. Seeds retrain on everything
+    (a few minutes on the GPU). Old seeds and runs stay in their own folders for comparison.</p>
+
+  <!-- 11 -->
+  <h2 id="gloss"><span class="n">11</span>Glossary</h2>
+  <dl class="gl">
+    <dt>Behaviour cloning / imitation</dt><dd>Supervised learning: show the model situations and what you did, it learns to do the same.</dd>
+    <dt>Held-out bouts</dt><dd>Recordings never used for training, kept only to test. Without them, every score is wishful thinking.</dd>
+    <dt>Constant velocity baseline</dt><dd>"The sword keeps moving the way it is moving." The bar a model has to beat.</dd>
+    <dt>Weighting</dt><dd>Making some training frames count more than others.</dd>
+    <dt>Augmentation</dt><dd>Creating harmless variations of the data (mirror, body shift).</dd>
+    <dt>IK (inverse kinematics)</dt><dd>Finding the joint angles that put the robot's hand and blade where you want them.</dd>
+    <dt>MLP / RNN / GRU / LSTM</dt><dd>Network types. MLP: no memory. RNN: has memory; GRU and LSTM are the popular kinds.</dd>
+    <dt>PPO</dt><dd>Proximal Policy Optimization: RL that improves the policy in small, safe steps.</dd>
+    <dt>Critic / value</dt><dd>A second network that predicts the points to come; PPO uses it to judge whether an action was better than expected.</dd>
+    <dt>KL, explained variance</dt><dd>Health checks: KL = how much the policy changed in one update (small is good); explained variance = how well the critic predicts (closer to 1 is better).</dd>
+    <dt>Self-play</dt><dd>Training against copies of yourself, old and new.</dd>
+    <dt>MuJoCo / MuJoCo Warp</dt><dd>The physics engine of the robot simulator; Warp is its GPU version that runs thousands of copies ("worlds") in parallel.</dd>
+    <dt>BVH (bounding volume hierarchy)</dt><dd>A tree of boxes around a 3D model so the engine can quickly rule out collisions; huge for detailed meshes.</dd>
+    <dt>Steps per second / × real time</dt><dd>Physics steps (1 ms each) computed per wall-clock second; 1000 steps/s = real time.</dd>
+    <dt>Shared reward</dt><dd>RL-SwordNet's rule that both robot families get only the referee's points, under the same physics and referee.</dd>
+  </dl>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const f = (x, d = 1) => (x == null || Number.isNaN(x)) ? '–' : Number(x).toFixed(d);
+  const K = (x) => (x == null || Number.isNaN(x)) ? '–' : Math.round(x).toLocaleString();
+  function warp(rl) {
+    const W = rl.warp || {}, st = W.strip, c0 = W.cpu, c1 = W.cpuphys, ec = W.envcheck, g = W.gpuphys;
+    // PPO env steps/s, same seeds and settings: the runs before (v3all) and after (v3phys) the switch
+    const sps = (n) => { const r = (rl.runs || []).find((x) => x.name === n); const l = r && r.log && r.log.length && r.log[r.log.length - 1]; return l ? l.sps : null; };
+    if (st || c1 || ec) {
+      const rows = [];
+      if (st) {
+        rows.push(['Scene file', `${f(st.mjb_mb[0], 0)} MB`, `${f(st.mjb_mb[1], 0)} MB`, '']);
+        rows.push(['Shapes (geoms) / meshes', `${st.ngeom[0]} / ${st.nmesh[0]}`, `${st.ngeom[1]} / ${st.nmesh[1]}`, `${st.geoms_removed} display-only shapes removed`]);
+        rows.push(['Bounding boxes walked per step', K(st.nbvh[0]), K(st.nbvh[1]), '']);
+      }
+      if (c0 && c1) rows.push(['Raw physics, 1 CPU core (steps/s)', K(c0.steps_per_s_single_core), K(c1.steps_per_s_single_core),
+        `<b class="good">${f(c1.steps_per_s_single_core / c0.steps_per_s_single_core, 0)}×</b> (box under load, so ±30 %)`]);
+      if (ec) rows.push(['Real match env, 1 core, random actions (decisions/s)', f(ec.full.decisions_per_s, 0), f(ec.phys.decisions_per_s, 0),
+        `<b class="good">${f(ec.speedup, 1)}×</b> (the referee's own work is not sped up)`]);
+      for (const k of ['mlp', 'gru', 'lstm']) {
+        const a = sps(`ppo_${k}_v3all`), b = sps(`ppo_${k}_v3phys`);
+        if (a && b) rows.push([`PPO ${k.toUpperCase()}, 6 workers (env steps/s)`, f(a, 0), f(b, 0), `<b class="good">${f(b / a, 0)}×</b> more practice per hour`]);
+      }
+      if (ec) rows.push(['Identical results?', '', ec.identical ? '<b class="good">yes, bit for bit</b>' : '<b class="no">NO</b>',
+        `${ec.full.decisions} decisions of the real match env, max observation difference ${ec.max_obs_diff}`]);
+      $('stripTable').innerHTML = '<table><tr><th></th><th>Original scene</th><th>Physics-only scene</th><th>Change</th></tr>' +
+        rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join('') + '</table>' +
+        '<p>Why is the real PPO gain bigger than the single-core one? With 18 workers each holding the 519 MB scene, the box was also ' +
+        'fighting over memory and caches; the 10 MB scene fits comfortably.</p>';
+    }
+    if (!g || !g.runs) return;
+    const G = g.runs.filter((r) => r.steps_per_s);
+    const cpu1 = c1 ? c1.steps_per_s_single_core : null;
+    const over = (r) => r.nefc_overflow_samples ? `<span class="no">overflow (${r.nefc_overflow_samples})</span>` : (r.njmax ? `<span class="good">${r.nefc_max_per_world} / ${r.njmax}</span>` : '–');
+    let t = '<table><tr><th>Where</th><th>Matches at once</th><th>Physics steps/s (all matches)</th><th>× real time, all</th><th>× real time, each match</th><th>GPU memory</th><th>Peak constraint rows / room</th></tr>';
+    if (cpu1) {
+      t += `<tr><td>CPU, 1 core</td><td>1</td><td>${K(cpu1)}</td><td>${f(cpu1 / 1000, 1)}</td><td>${f(cpu1 / 1000, 1)}</td><td>–</td><td>–</td></tr>`;
+      t += `<tr><td>CPU, 18 cores (ideal)</td><td>18</td><td>${K(cpu1 * 18)}</td><td>${f(cpu1 * 18 / 1000, 0)}</td><td>${f(cpu1 / 1000, 1)}</td><td>–</td><td>–</td></tr>`;
+    }
+    t += G.map((r) => `<tr><td>GPU (Warp)</td><td>${K(r.worlds)}</td><td>${K(r.steps_per_s)}</td><td>${f(r.realtime_x_total, 0)}</td><td>${f(r.realtime_x_per_world, 2)}</td><td>${K(r.gpu_mem_mib)} MB</td><td>${over(r)}</td></tr>`).join('');
+    $('warpTable').innerHTML = t + '</table>';
+    const bars = (cpu1 ? [['CPU 1 core', cpu1, 'var(--dim)'], ['CPU 18 cores (ideal)', cpu1 * 18, 'var(--blue)']] : [])
+      .concat(G.map((r) => [`GPU ${K(r.worlds)} worlds`, r.steps_per_s, 'var(--acc)']));
+    const mx = Math.max(...bars.map((b) => b[1]));
+    $('warpBars').innerHTML = '<figure>' + bars.map(([l, v, c]) => `<div style="display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13.5px">` +
+      `<div style="flex:0 0 150px;color:var(--dim)">${l}</div><div style="flex:1;min-width:0"><div style="height:16px;border-radius:4px;background:${c};width:${(100 * v / mx).toFixed(1)}%"></div></div>` +
+      `<div style="flex:0 0 70px;text-align:right">${K(v / 1000)}k</div></div>`).join('') +
+      '<figcaption>Physics steps per second, all matches together (1 ms steps, so 1k = real time). Physics only: the referee would add its own cost on top.</figcaption></figure>';
+    const a = c1 && c1.contacts, b = G.find((r) => r.contacts), p = g.parity;
+    if (a && b) {
+      const bc = b.contacts, row = (l, x, y, d = 2) => `<tr><td>${l}</td><td>${f(x, d)}</td><td>${f(y, d)}</td></tr>`;
+      $('warpParity').innerHTML = '<h3>Does the GPU give the same physics?</h3><table><tr><th>Same 4 matches, same commands</th><th>CPU (double)</th><th>GPU Warp (single)</th></tr>' +
+        row('Share of decisions with any contact', a.share_with_contact, bc.share_with_contact) +
+        row('Penetration, 99th percentile (mm)', a.penetration_mm_p99, bc.penetration_mm_p99, 1) +
+        row('Penetration, worst (mm)', a.penetration_mm_max, bc.penetration_mm_max, 1) +
+        row('Share with blade-on-blade contact', a.share_blade_blade, bc.share_blade_blade, 4) +
+        row('Blade-on-blade penetration, worst (mm)', a.blade_blade_penetration_mm_max, bc.blade_blade_penetration_mm_max, 2) +
+        row('Share with a joint at its limit', a.share_with_joint_limit, bc.share_with_joint_limit, 3) + '</table>' +
+        (p ? `<p>Joint angles, GPU vs CPU: at most <b>${f(p.max_rad_at_1s * 57.3, 2)}°</b> apart after 1 s, ${f(p.max_rad_at_5s * 57.3, 0)}° after 5 s. ` +
+          'Two simulators never stay identical for long (tiny differences grow, fastest when the arms touch something), so what ' +
+          'matters most is whether contacts, penetration and limits behave alike. They are in the same range, but the GPU hits ' +
+          'joint limits about twice as often here, which would show up as more safety stops.</p>' : '') + versionNote(W.versioncheck);
+    }
+  }
+  function versionNote(v) {
+    if (!v) return '';
+    const a = v.cpu41_vs_cpu34, b = v.gpu_vs_cpu41, fg = (x) => Math.min(...x.first_1deg_gap_s.filter((t) => t != null));
+    return `<div class="warn"><b>Where does that gap come from?</b> Not mostly from the GPU. Warp needs MuJoCo ${v.mujoco}; RL-SwordNet pins 3.4. ` +
+      `The same commands on the <b>CPU</b> with MuJoCo ${v.mujoco} already drift ${f(a.max_rad_at_1s * 57.3, 1)}° from 3.4 after 1 s (first 1° gap after ${f(fg(a), 2)} s), ` +
+      `while the GPU and CPU on the same ${v.mujoco} stay within ${f(b.max_rad_at_1s * 57.3, 1)}° after 1 s (first 1° gap after ${f(fg(b), 2)} s). ` +
+      'So moving to Warp means moving both robot teams to a new MuJoCo version, which changes the shared physics and has to be agreed with the A1 side first.</div>';
+  }
+  fetch('/api/play/training').then((r) => r.ok ? r.json() : null).then((D) => {
+    if (!D) return;
+    const B = (D.bouts || []).filter((b) => !b.example);
+    const ph = B.filter((b) => b.source === 'phone').length, cam = B.filter((b) => b.source === 'camera').length;
+    $('nPhone').textContent = ph; $('nPhone2').textContent = ph; $('nCam').textContent = cam;
+    const dep = D.deployed || {};
+    const mins = dep.seconds ? (dep.seconds / 60).toFixed(0) : '–';
+    $('nData').textContent = `${B.length} bouts on the server, the deployed ${dep.version || ''} trained on ${dep.bouts || '–'} (${mins} min per player)`;
+    const rl = D.rl || {};
+    const kp = [['bouts recorded', B.length], ['phone / camera', `${ph} / ${cam}`], ['tempos', B.reduce((s, b) => s + (b.tempos || 0), 0)],
+                ['deployed policies', dep.version || '–'], ['RL runs', (rl.runs || []).length], ['robot seeds', (rl.seeds || []).length]];
+    $('kpis').innerHTML = kp.map(([l, v]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+    const br = rl.bridge;
+    if (br) {
+      $('ikErr').textContent = `Median grip error today: ${f(br.ik_grip_cm_p50)} cm (95th percentile ${f(br.ik_grip_cm_p95)} cm).`;
+      $('stretch').textContent = `${f(br.stretch_p50)}×`;
+      $('stops').textContent = `Today: ${f(br.stops_per_bout)} stops per bout on average; ${Math.round((br.imitation_share || 0) * 100)} % of the replayed decisions are used for imitation (${br.decisions} decisions from ${br.ok} of ${br.bouts_total || br.ok} bouts so far).`;
+    }
+    const S = rl.seeds || [];
+    if (S.length) {
+      $('seedTable').innerHTML = '<table><tr><th>Seed</th><th>Kind</th><th>Train / val bouts</th><th>Val action error (MSE)</th><th>Baselines: zero / repeat last</th><th>Params</th><th>Train time</th></tr>' +
+        S.map((s) => `<tr><td>${s.name}</td><td>${s.kind}</td><td>${s.bouts_train} / ${s.bouts_val}</td><td>${f(s.final_val_mse, 4)}</td>` +
+          `<td>${f(s.val_baselines && s.val_baselines.zero_action_mse, 4)} / ${f(s.val_baselines && s.val_baselines.repeat_last_mse, 4)}</td><td>${(s.params || 0).toLocaleString()}</td><td>${f(s.train_seconds, 0)} s on ${s.gpu || 'cpu'}</td></tr>`).join('') + '</table>';
+    }
+    warp(rl);
+    const R = (rl.runs || []).filter((r) => r.log && r.log.length);
+    if (R.length) {
+      const last = (r) => r.log[r.log.length - 1];
+      $('rlLive').innerHTML = '<table><tr><th>Run</th><th>Start</th><th>Updates</th><th>Env steps</th><th>Points for / against per 30 s (self-play)</th><th>vs static guard</th><th>Stops / episode</th></tr>' +
+        R.map((r) => { const l = last(r); const st = l.episodes ? ((l.invalid || 0) + (l.safety_stop || 0)) / l.episodes : null;
+          return `<tr><td>${r.name}</td><td>${r.kind}</td><td>${r.updates}</td><td>${(r.env_steps || 0).toLocaleString()}</td>` +
+          `<td>${f(l.for_latest, 2)} / ${f(l.against_latest, 2)}</td><td>${f(l.for_static, 2)} / ${f(l.against_static, 2)}</td><td>${f(st, 2)}</td></tr>`; }).join('') + '</table>';
+    }
+  });
+</script>
+</body>
+</html>
