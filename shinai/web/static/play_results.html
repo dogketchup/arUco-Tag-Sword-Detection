@@ -62,6 +62,11 @@ dl.legend dd { margin: 0; color: var(--muted); }
 .clip figcaption { padding: 10px 12px 12px; display: grid; gap: 6px; font-size: 13.5px; }
 .clip .ctop { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-items: baseline; }
 .clip .name { font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
+.clip .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.clip .acts button, .clip .acts a { font: 500 12px var(--mono); color: var(--accent); background: var(--accent-soft); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 10px; cursor: pointer; text-decoration: none; min-height: 28px; display: inline-flex; align-items: center; }
+.clip .acts button:hover, .clip .acts a:hover { border-color: var(--accent); }
+.clip .acts .msg { font-size: 12px; color: var(--muted); }
 .clip p { color: var(--muted); }
 .ref { color: var(--accent); background: var(--accent-soft); }
 footer { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
@@ -420,5 +425,46 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
 
   <footer>League round robins: 17 Dec 2026, 03:50 and 05:11 EST (step 7 shows the second). Other sources: seed reports and run logs synced from the training box at 17:45 EST, 16 Dec 2026; closed-loop numbers from earlier <code>seed_eval</code> runs (9 bouts each, a small sample).</footer>
 </div>
+<script>
+/* Copy GIF: the animated GIF itself where the browser allows it, else the image as HTML + its link (pastes as the
+   animated image in Slack / Discord / Docs / mail), else a plain selection copy. Download saves the file. */
+(function () {
+  function say(el, t) { el.textContent = t; clearTimeout(el._t); el._t = setTimeout(function () { el.textContent = ''; }, 2500); }
+  function selectCopy(img) {
+    try {
+      var r = document.createRange(); r.selectNode(img);
+      var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      var ok = document.execCommand('copy'); sel.removeAllRanges(); return ok;
+    } catch (e) { return false; }
+  }
+  async function copyGif(img, msg) {
+    var url = img.currentSrc || img.src;
+    try {
+      var blob = await (await fetch(url)).blob();
+      var gif = blob.type === 'image/gif' ? blob : new Blob([blob], { type: 'image/gif' });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/gif': gif })]);
+      return say(msg, 'Copied GIF');
+    } catch (e) {}
+    try {
+      var html = '<img src="' + url + '" alt="' + (img.alt || '').replace(/"/g, '&quot;') + '">';
+      await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }),
+                                                           'text/plain': new Blob([url], { type: 'text/plain' }) })]);
+      return say(msg, 'Copied image + link (paste keeps it animated)');
+    } catch (e) {}
+    say(msg, selectCopy(img) ? 'Copied image' : 'Copy blocked here: use Download');
+  }
+  document.querySelectorAll('figure.clip').forEach(function (fig) {
+    var img = fig.querySelector('img'), cap = fig.querySelector('figcaption');
+    if (!img || !cap) return;
+    var bar = document.createElement('div'); bar.className = 'acts';
+    var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Copy GIF';
+    var d = document.createElement('a'); d.textContent = 'Download';
+    d.href = img.getAttribute('src'); d.download = (img.getAttribute('src') || 'clip.gif').split('/').pop();
+    var m = document.createElement('span'); m.className = 'msg'; m.setAttribute('role', 'status');
+    b.addEventListener('click', function () { copyGif(img, m); });
+    bar.append(b, d, m); cap.appendChild(bar);
+  });
+})();
+</script>
 </body>
 </html>
