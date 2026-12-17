@@ -305,8 +305,15 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
     <p class="why"><b>Why:</b> 4f9800 trained only 3 h, sharing the GPU with two other runs. Alone it collects about 13,400 samples/s, 3× faster.</p>
     <ul class="find">
       <li>a3_4f9800 resumed at update 543 for 6 more hours, 09:15–15:15 EST, 17 Dec, with the A2 gate every 20 updates.</li>
+      <li>Best snapshot so far is update 760: in its A2 gate check (5 matches) it played every match the full 30 s with no stop, 5 clean hits and 1 foul, the first snapshot of ours with clean hits and no stops.</li>
       <li>When it ends, a third round robin plays its final and best snapshots against every pair above; the results will appear here.</li>
     </ul>
+    <div class="clips">
+      <figure class="clip">
+        <img src="/static/play_results_a3_4f9800_u760_self.gif" alt="a3_4f9800 update 760, its two networks against each other from the guard: full 30 s, no stop, 0 to 0. Both robots keep their swords up and shift, without blade contact." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">a3_4f9800 · update 760 · pair vs itself</span><span class="chip good">30 s, no stop</span></div><p>The gate's best snapshot, from the guard with deterministic actions (seed 2 of 4; all four play 30 s at 0 : 0 with no fouls). More sword movement than update 540 in step 7, but its gate hits don't show from this start: the robots still stay out of reach.</p></figcaption>
+      </figure>
+    </div>
     <p class="decide open">Running, alongside the shaped run in step 9.</p>
   </section>
 
