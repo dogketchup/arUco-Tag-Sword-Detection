@@ -89,7 +89,7 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
 
 <div class="wrap">
   <header>
-    <div class="eyebrow"><a href="/play" style="color:inherit">/play</a> · Shinai robot duel · RL-SwordNet A2 match · updated 17 Dec 2026, 10:00 EST</div>
+    <div class="eyebrow"><a href="/play" style="color:inherit">/play</a> · Shinai robot duel · RL-SwordNet A2 match · updated 17 Dec 2026, 10:15 EST</div>
     <h1>How we got here: from imitation to a GPU league</h1>
     <p class="lede">Every policy starts from recorded human shinai bouts, retargeted onto the 7-joint robot arm, and is judged in the A2 match. Each step below says why we tried it, what happened, and the decision it led to. No policy scores clean hits yet; the best ones now stay on for most of a 30 s bout and win on the opponent's fouls.</p>
   </header>
@@ -360,30 +360,47 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
   <section id="bench">
     <h2>Cross benchmark: A1 vs A2 vs A3</h2>
     <p class="why"><b>A1</b> is the A1 team's frozen release policy (A1 entry-25869641, RL-SwordNet <code>origin/A1</code>, a skill-based chooser). <b>A2</b> is our CPU league pairs from step 6 (n369ut, nq8ffl). <b>A3</b> is our GPU pairs from step 7 (4f9800 update 540, a3best n369ut).</p>
-    <p class="note">Played in A1's released 30 s environment, the only place the A1 policy runs, with its own referee and safety stops, which are stricter than our A2 match. Our networks connect through RL-SwordNet's A2-in-A1 adapter with A2's own reference governor and act deterministically. A1 samples its actions (deterministic A1 waits the whole round). Both side assignments are played. Against A1: 4 seeds per side, per pair. A3 vs A2: one deterministic bout per side, per pair. W-D-L is for the first-named side and counts completed bouts only. 17 Dec 2026, 09:45 EST.</p>
+    <p class="note">Played in A1's released 30 s environment, the only place the A1 policy runs, with its own referee and safety stops, which are stricter than our A2 match. Our networks connect through RL-SwordNet's A2-in-A1 adapter with A2's own reference governor and act deterministically. A1 samples its actions (deterministic A1 waits the whole round). Both side assignments are played. Against A1: 4 seeds per side, per pair. A3 vs A2: one deterministic bout per side, per pair. W-D-L is for the first-named side and counts completed bouts only. Blocks (same rule as step 9's parry): a new sword-on-sword contact while the opponent was attacking (blade closing on the target faster than 0.3 m/s within 0.3 m, in the last 0.3 s) and the blocker was not; "pressed on" counts the 20 ms decisions a blocked robot kept attacking within 1 s. The release records no blade contact, so these are counted after every 20 ms decision and very short contacts can be missed. 17 Dec 2026, 10:08 EST (rerun with blocks; scores identical to the first run).</p>
     <div class="tbl"><table>
-      <thead><tr><th>Matchup</th><th class="num">Bouts</th><th class="num">30 s completed</th><th class="num">Mean played (s)</th><th class="num">Points</th><th class="num">Clean hits</th><th class="num">Fouls</th><th class="num">W-D-L</th></tr></thead>
+      <thead><tr><th>Matchup</th><th class="num">Bouts</th><th class="num">30 s completed</th><th class="num">Mean played (s)</th><th class="num">Points</th><th class="num">Clean hits</th><th class="num">Fouls</th><th class="num">Sword contacts</th><th class="num">Blocks</th><th class="num">Pressed on after blocked</th><th class="num">W-D-L</th></tr></thead>
       <tbody>
-        <tr><td class="name">A1 vs A2</td><td class="num">16</td><td class="num">6 (38 %)</td><td class="num">22.5</td><td class="num">48 : 3</td><td class="num">21 : 0</td><td class="num">3 : 27</td><td class="num">6-0-0</td></tr>
-        <tr><td class="name">A1 vs A3</td><td class="num">16</td><td class="num">8 (50 %)</td><td class="num">20.4</td><td class="num">44 : 11</td><td class="num">18 : 0</td><td class="num">11 : 26</td><td class="num">7-1-0</td></tr>
-        <tr class="hl"><td class="name">A3 vs A2</td><td class="num">8</td><td class="num">2 (25 %)</td><td class="num">21.0</td><td class="num">9 : 9</td><td class="num">0 : 0</td><td class="num">9 : 9</td><td class="num">1-1-0</td></tr>
+        <tr><td class="name">A1 vs A2</td><td class="num">16</td><td class="num">6 (38 %)</td><td class="num">22.5</td><td class="num">48 : 3</td><td class="num">21 : 0</td><td class="num">3 : 27</td><td class="num">120</td><td class="num">4 : 30</td><td class="num">44 : 13</td><td class="num">6-0-0</td></tr>
+        <tr><td class="name">A1 vs A3</td><td class="num">16</td><td class="num">8 (50 %)</td><td class="num">20.4</td><td class="num">44 : 11</td><td class="num">18 : 0</td><td class="num">11 : 26</td><td class="num">201</td><td class="num">0 : 9</td><td class="num">4 : 0</td><td class="num">7-1-0</td></tr>
+        <tr class="hl"><td class="name">A3 vs A2</td><td class="num">8</td><td class="num">2 (25 %)</td><td class="num">21.0</td><td class="num">9 : 9</td><td class="num">0 : 0</td><td class="num">9 : 9</td><td class="num">4</td><td class="num">0 : 0</td><td class="num">0 : 0</td><td class="num">1-1-0</td></tr>
       </tbody>
     </table></div>
     <div class="tbl"><table>
-      <thead><tr><th>Pair against A1</th><th class="num">30 s completed</th><th class="num">Mean played (s)</th><th class="num">Points (A1 : pair)</th><th class="num">A1 hits</th><th class="num">Pair fouls</th></tr></thead>
+      <thead><tr><th>Pair against A1</th><th class="num">30 s completed</th><th class="num">Mean played (s)</th><th class="num">Points (A1 : pair)</th><th class="num">A1 hits</th><th class="num">Pair fouls</th><th class="num">Sword contacts</th><th class="num">Blocks (A1 : pair)</th></tr></thead>
       <tbody>
-        <tr><td class="name">A2 n369ut</td><td class="num">5 / 8</td><td class="num">24.7</td><td class="num">19 : 1</td><td class="num">11</td><td class="num">8</td></tr>
-        <tr><td class="name">A2 nq8ffl</td><td class="num">1 / 8</td><td class="num">20.3</td><td class="num">29 : 2</td><td class="num">10</td><td class="num">19</td></tr>
-        <tr><td class="name">A3 4f9800</td><td class="num">4 / 8</td><td class="num">20.2</td><td class="num">27 : 7</td><td class="num">10</td><td class="num">17</td></tr>
-        <tr><td class="name">A3best n369ut</td><td class="num">4 / 8</td><td class="num">20.5</td><td class="num">17 : 4</td><td class="num">8</td><td class="num">9</td></tr>
+        <tr><td class="name">A2 n369ut</td><td class="num">5 / 8</td><td class="num">24.7</td><td class="num">19 : 1</td><td class="num">11</td><td class="num">8</td><td class="num">48</td><td class="num">3 : 23</td></tr>
+        <tr><td class="name">A2 nq8ffl</td><td class="num">1 / 8</td><td class="num">20.3</td><td class="num">29 : 2</td><td class="num">10</td><td class="num">19</td><td class="num">72</td><td class="num">1 : 7</td></tr>
+        <tr><td class="name">A3 4f9800</td><td class="num">4 / 8</td><td class="num">20.2</td><td class="num">27 : 7</td><td class="num">10</td><td class="num">17</td><td class="num">6</td><td class="num">0 : 1</td></tr>
+        <tr><td class="name">A3best n369ut</td><td class="num">4 / 8</td><td class="num">20.5</td><td class="num">17 : 4</td><td class="num">8</td><td class="num">9</td><td class="num">195</td><td class="num">0 : 8</td></tr>
       </tbody>
     </table></div>
     <ul class="find">
       <li>A1 beats every one of our pairs. It won every completed bout but one draw (13-1-0) and scored 39 clean hits to our 0. Our pairs score only from A1's fouls.</li>
       <li>A3-trained pairs hold up better against A1 than A2-trained ones: 11 points against A1 instead of 3, and half the bouts completed rather than 38 %. They still lose every completed bout.</li>
       <li>A3 vs A2 is even: 9 points each, no clean hits, and 6 of 8 bouts stopped. The GPU pairs' lead in the A2 round robin (step 7) does not carry over to A1's environment.</li>
+      <li>Our pairs block, A1 attacks. Against A1 our robots blocked 39 times and A1 only 4, but our robots almost never attack (A1 attacks; they wait). A1 keeps pressing after being blocked (48 decisions) without being punished: no robot was hit right after a block.</li>
+      <li>A3 vs A2 has almost no blade contact (4 in 8 bouts): neither side attacks, which matches the step 7 renders.</li>
       <li>Stops in A1's environment are mostly its unattributed mechanical safety cutoff (19 of 26), with the rest hard native faults. None are blamed on a specific robot, so the stop rate is shared by both sides.</li>
     </ul>
+    <p class="note">The liveliest bout of each matchup, replayed from its trace: 4 × clean hits + 2 × blocks + sword contacts (at most 10, so a long blade bind doesn't count as fencing) + attacking time, minus fouls, plus a bonus for the full 30 s. Hits and fouls are the release referee's; BLOCK labels are recomputed from the trace.</p>
+    <div class="clips">
+      <figure class="clip">
+        <img src="/static/play_results_bench_a1_vs_a2.gif" alt="A2 n369ut (left) against A1 (right), A1 release environment: full 30 s, A1 wins 2 to 0 with two clean hits; our robot blocks six times in the last second." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">A1 vs A2 · A2 n369ut (left) vs A1 (right)</span><span class="chip good">30 s, A1 2 : 0</span></div><p>A1 lands clean hits at about 18.9 and 28.9 s. In the last second A1 attacks again and again, and our robot blocks it six times. Our robot never attacks.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_bench_a1_vs_a3.gif" alt="A1 (left) against A3best n369ut (right): full 30 s, A1 wins 2 to 0; our robot blocks twice." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">A1 vs A3 · A1 (left) vs A3best n369ut (right)</span><span class="chip good">30 s, A1 2 : 0</span></div><p>Two clean hits by A1, two blocks by our robot (6.5 and 22.6 s), and 14 other blade contacts. Again only A1 attacks.</p></figcaption>
+      </figure>
+      <figure class="clip">
+        <img src="/static/play_results_bench_a3_vs_a2.gif" alt="A2 nq8ffl (left) against A3best n369ut (right): full 30 s, 0 to 0, no contact." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">A3 vs A2 · A2 nq8ffl (left) vs A3best n369ut (right)</span><span class="chip warn">30 s, 0 : 0</span></div><p>The only kind of A3 vs A2 bout that lasts: both robots move and hold their swords up, but never engage. No contact, no points.</p></figcaption>
+      </figure>
+    </div>
   </section>
 
   <section>
