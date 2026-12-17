@@ -109,8 +109,8 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
       <li><a href="#s5">Memorise one bout, then RL</a><span>18.7 s vs 3.6 s on average</span></li>
       <li><a href="#s6">Two networks and a league</a><span>Fewer fouls, CPU too slow</span></li>
       <li><a href="#s7">GPU league, judged in A2</a><span>First GPU nets that work in A2</span></li>
-      <li class="now"><a href="#s8">Longer run on the best pair</a><span>4f9800, 6 h, running</span></li>
-      <li class="now"><a href="#s9">Reward parries, penalise idling</a><span>Shaped GPU run, 6 h, running</span></li>
+      <li><a href="#s8">Longer run on the best pair</a><span>144 clean hits, leads 416 : 74</span></li>
+      <li class="now"><a href="#s9">Reward parries, penalise idling</a><span>Scores by update 180, 7× sooner</span></li>
       <li><a href="#bench">Cross benchmark</a><span>A1 beats A2 and A3; A3 = A2</span></li>
     </ol>
     <p class="note">AI overview, written by Claude from the run logs, seed reports and round robins below.</p>
@@ -303,18 +303,42 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
   <section id="s8">
     <div class="step-h"><div class="step-n">Step 8</div><h2>Longer GPU run on the best pair</h2></div>
     <p class="why"><b>Why:</b> 4f9800 trained only 3 h, sharing the GPU with two other runs. Alone it collects about 13,400 samples/s, 3× faster.</p>
+    <p class="note">Round robin v3 on the A2 match, finished 17 Dec 16:31 EST, same format as step 7 (guard + 4 held-out human starts, 120 matches per pair). W-D-L counts only matches that ran to time with no safety stop.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Pair</th><th>Trained on</th><th class="num">Points for · against</th><th class="num">W-D-L</th><th>Stop rate</th><th class="num">Mean played (s)</th><th class="num">Hits · fouls</th></tr></thead>
+      <tbody>
+        <tr class="hl"><td class="name">a3best_4f9800<span class="tag">GPU</span></td><td>A3, picked by A2 tests (update 1280)</td><td class="num">416 · 74</td><td class="num">28-25-10</td><td><span class="chip good">0.47</span></td><td class="num">21.7</td><td class="num">144 · 45</td></tr>
+        <tr class="hl"><td class="name">a3_4f9800_9h<span class="tag">GPU</span></td><td>A3, 9 h (final, update 1969)</td><td class="num">319 · 117</td><td class="num">22-21-8</td><td><span class="chip good">0.57</span></td><td class="num">21.5</td><td class="num">83 · 58</td></tr>
+        <tr><td class="name">ueokno</td><td>A2 league, 4 h</td><td class="num">78 · 38</td><td class="num">4-14-3</td><td><span class="chip bad">0.82</span></td><td class="num">12.9</td><td class="num">0 · 30</td></tr>
+        <tr><td class="name">seed_4f9800</td><td>no RL</td><td class="num">140 · 149</td><td class="num">15-22-8</td><td><span class="chip warn">0.62</span></td><td class="num">19.2</td><td class="num">1 · 66</td></tr>
+        <tr><td class="name">n369ut</td><td>A2 league, 4 h</td><td class="num">216 · 230</td><td class="num">6-13-13</td><td><span class="chip warn">0.73</span></td><td class="num">18.4</td><td class="num">6 · 218</td></tr>
+        <tr><td class="name">a3_n369ut<span class="tag">GPU</span></td><td>A3, 4 h</td><td class="num">174 · 197</td><td class="num">12-10-12</td><td><span class="chip warn">0.72</span></td><td class="num">19.1</td><td class="num">1 · 188</td></tr>
+        <tr><td class="name">a3best_n369ut<span class="tag">GPU</span></td><td>A3, picked by A2 tests</td><td class="num">168 · 196</td><td class="num">9-20-23</td><td><span class="chip good">0.57</span></td><td class="num">21.9</td><td class="num">0 · 193</td></tr>
+        <tr><td class="name">nq8ffl</td><td>A2 league, 3 h (stopped early)</td><td class="num">124 · 156</td><td class="num">11-12-14</td><td><span class="chip warn">0.69</span></td><td class="num">17.9</td><td class="num">6 · 144</td></tr>
+        <tr><td class="name">a3_ueokno<span class="tag">GPU</span></td><td>A3, 3 h</td><td class="num">89 · 128</td><td class="num">5-8-12</td><td><span class="chip warn">0.79</span></td><td class="num">14.6</td><td class="num">2 · 118</td></tr>
+        <tr><td class="name">seed_nq8ffl</td><td>no RL</td><td class="num">88 · 197</td><td class="num">3-8-9</td><td><span class="chip bad">0.83</span></td><td class="num">13.5</td><td class="num">0 · 193</td></tr>
+        <tr><td class="name">seed_ueokno</td><td>no RL</td><td class="num">136 · 300</td><td class="num">9-0-8</td><td><span class="chip bad">0.86</span></td><td class="num">12.2</td><td class="num">1 · 287</td></tr>
+        <tr><td class="name">seed_n369ut</td><td>no RL</td><td class="num">192 · 358</td><td class="num">7-3-11</td><td><span class="chip bad">0.82</span></td><td class="num">15.1</td><td class="num">10 · 346</td></tr>
+      </tbody>
+    </table></div>
     <ul class="find">
-      <li>a3_4f9800 resumed at update 543 for 6 more hours, 09:15–15:15 EST, 17 Dec, with the A2 gate every 20 updates.</li>
-      <li>Best snapshot so far is update 760: in its A2 gate check (5 matches) it played every match the full 30 s with no stop, 5 clean hits and 1 foul, the first snapshot of ours with clean hits and no stops.</li>
-      <li>When it ends, a third round robin plays its final and best snapshots against every pair above; the results will appear here.</li>
+      <li>The robots learned to score. The A2 gate's best snapshot, update 1280 (5 test matches, no stops, 25 clean hits, 3 fouls), leads with 416 points to 74 and <b>144 clean hits</b>, against 29 clean hits for every pair together in step 7.</li>
+      <li>Points now come from hits, not the opponent's fouls: 144 of its 416 points are its own clean hits, and it fouls less than before (45, against 48 at 3 h).</li>
+      <li>Training longer is not monotonic. The final snapshot (update 1969, 9 h in all) is second, with 83 hits and stop rate 0.57: the A2 gate's pick beats the last checkpoint, so keeping the gate matters.</li>
+      <li>Hits come in bursts: in the render below, 9 hits land between 21.5 and 25 s as the left robot taps the same target repeatedly while the right robot holds still.</li>
     </ul>
+    <p class="note">Renders: each snapshot's two networks against each other from the guard, A2 match, deterministic actions.</p>
     <div class="clips">
       <figure class="clip">
+        <img src="/static/play_results_a3_4f9800_u1280_self.gif" alt="a3_4f9800 update 1280, its two networks against each other from the guard: full 30 s, no stop, 10 to 1, with 9 clean hits by the left robot between 21.5 and 25 s." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">a3_4f9800 · update 1280 · pair vs itself</span><span class="chip good">30 s, 10 : 1</span></div><p>The A2 gate's best and the round-robin leader. 20 s of cautious play, then the left robot lands 9 clean hits in 3.5 s; one double foul at 26.4 s. No stop.</p></figcaption>
+      </figure>
+      <figure class="clip">
         <img src="/static/play_results_a3_4f9800_u760_self.gif" alt="a3_4f9800 update 760, its two networks against each other from the guard: full 30 s, no stop, 0 to 0. Both robots keep their swords up and shift, without blade contact." loading="lazy" width="480" height="270">
-        <figcaption><div class="ctop"><span class="name">a3_4f9800 · update 760 · pair vs itself</span><span class="chip good">30 s, no stop</span></div><p>The gate's best snapshot, from the guard with deterministic actions (seed 2 of 4; all four play 30 s at 0 : 0 with no fouls). More sword movement than update 540 in step 7, but its gate hits don't show from this start: the robots still stay out of reach.</p></figcaption>
+        <figcaption><div class="ctop"><span class="name">a3_4f9800 · update 760 · pair vs itself</span><span class="chip warn">30 s, 0 : 0</span></div><p>The earlier gate best (5 test matches, no stops, 5 hits). From the guard it still plays 0 : 0 with no contact, like update 540 in step 7: scoring from the guard came between updates 760 and 1280.</p></figcaption>
       </figure>
     </div>
-    <p class="decide open">Running, alongside the shaped run in step 9.</p>
+    <p class="decide">Longer training on the best pair works once the A2 gate picks the snapshot. Next: check whether the shaped run (step 9) gets there faster, and whether these hits hold up against A1.</p>
   </section>
 
   <section id="s9">
@@ -333,8 +357,16 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
     <ul class="find">
       <li>Checked on the trained 4f9800 pair before training (345 episodes, 16 s average): the robots attack in about 1 % of decisions, parry 0.08 times per minute, and the countdown costs about 0.9 per minute. So the countdown is the main new pressure, as intended.</li>
       <li><code>a3s_4f9800</code> runs for 6 h from the same imitation seeds as the unshaped 4f9800 run (17 Dec, from 09:50 EST), sharing the GPU. It is still checked in A2 every 20 updates on points and stops only, so the shaping can't make a snapshot look better than it plays.</li>
+      <li>Finished. Its A2 gate's best came early, at update 180: 5 test matches, no stops, <b>26 clean hits</b>, 13 fouls. The unshaped run needed update 1280 for 25 hits; at update 180 it scored none.</li>
+      <li>From the guard it wins 15 : 0 against itself, 11 clean hits spread from 7.5 s to the end instead of one late burst. Its later gate checks swing between 0 stops with few hits and many hits with stops (e.g. update 1360: 13 hits, 5 of 5 stopped).</li>
     </ul>
-    <p class="decide open">Running. Compare it with the unshaped run at the same update: blade contacts, hits and stop rate in the A2 match.</p>
+    <div class="clips">
+      <figure class="clip">
+        <img src="/static/play_results_a3s_4f9800_u180_self.gif" alt="a3s_4f9800 (shaped) update 180, its two networks against each other from the guard: full 30 s, no stop, 15 to 0, 11 clean hits by the left robot from 7.5 s on." loading="lazy" width="480" height="270">
+        <figcaption><div class="ctop"><span class="name">a3s_4f9800 (shaped) · update 180 · pair vs itself</span><span class="chip good">30 s, 15 : 0</span></div><p>The shaped run's gate best. The left robot attacks from 7.5 s and keeps scoring; the right robot gives 4 fouls and never answers. No stop.</p></figcaption>
+      </figure>
+    </div>
+    <p class="decide open">The shaping reached the unshaped run's scoring in 7× fewer updates (180 against 1280). Not yet in a round robin or the A1 benchmark; that is the next comparison.</p>
   </section>
 
   <section>
