@@ -61,6 +61,8 @@ dl.legend dd { margin: 0; color: var(--muted); }
 .clip img { width: 100%; height: auto; aspect-ratio: 16 / 9; display: block; background: var(--bg); }
 .clip.wide { grid-column: 1 / -1; }
 .clip.wide img { aspect-ratio: 16 / 5; }
+.clip.phone { max-width: 520px; }
+.clip.phone img { aspect-ratio: 420 / 472; }
 .clip figcaption { padding: 10px 12px 12px; display: grid; gap: 6px; font-size: 13.5px; }
 .clip .ctop { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-items: baseline; }
 .clip .name { font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
@@ -140,9 +142,9 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
     </ul>
     <p class="note">How the bouts are recorded. Every human bout here was played on a phone in <code>/play-record-mobile</code>: one player records both fencers, tempo by tempo, and each tempo is replayed against the other. The bout below, n369ut (recorded on an iPhone on 15 Dec: 9 tempos, 5 parries, 21 s on the exchange clock), is the one the overfit seed n369ut memorises in step 5.</p>
     <div class="clips">
-      <figure class="clip wide">
-        <img src="/static/play_results_n369ut_phone_fpv.gif" alt="Bout n369ut side by side. Left: the phone app's first-person view for blue, with the reconstructed finger drag (hands left, right, forward and back) and the left-thumb height slider drawn on the screen. Right: a third-person view of both fencers with the phone's tilt in an inset, and hit and parry labels." loading="lazy" width="800" height="250">
-        <figcaption><div class="ctop"><span class="name">bout n369ut · phone FPV + finger input | third person</span><span class="chip ref">source data</span></div><p>Left: what the phone shows (blue's eyes) and where the fingers would be. One finger dragged sideways moves the hands left or right (40 cm per half screen), dragged up or down moves them forward or back (50 cm); the left thumb's slider sets their height; tilting the phone turns the sword (×1.5). Right: the same moment from the side. The finger is reconstructed from the recorded hand pose through the app's own mapping, as one continuous drag (the app adds swipes up, so the separate swipes are not recorded); only blue's input is drawn.</p></figcaption>
+      <figure class="clip phone">
+        <img src="/static/play_results_n369ut_phone_fpv.gif" alt="Bout n369ut played back in the real site's mobile page on a portrait phone. Left: FPV, the phone's own view, which follows the fencer whose tempo is playing. Right: the third-person view. On both: the finger that drags the hands and the left thumb on the height slider." loading="lazy" width="420" height="472">
+        <figcaption><div class="ctop"><span class="name">bout n369ut · the phone app, FPV | third person</span><span class="chip ref">source data</span></div><p>The real <code>/play-record-mobile</code> page (three.js) on a portrait phone, playing the recorded bout back in its own engine: FPV on the left (it switches to the fencer whose tempo is playing, as the site does), third person on the right. The light circles are the fingers that would have produced the motion: one finger dragged sideways moves the hands left or right (40 cm per half screen), dragged up or down moves them forward or back (50 cm); the left thumb on the height slider sets their height; tilting the phone turns the sword (×1.5). The fingers are worked back from the recorded hand pose through the app's own mapping, as one continuous drag (the app adds swipes up and does not record them separately).</p></figcaption>
       </figure>
     </div>
     <p class="decide">Imitating well is not enough: even the best imitator (LSTM) stops in at least 89 % of bouts, after 3–6 s. Use the seeds as a starting point for RL, rewarding points in the real match.</p>

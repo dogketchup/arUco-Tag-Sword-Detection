@@ -246,6 +246,7 @@ def main():
     anchor = np.array([sx0 + SW * .68, sy0 + SH * .62])   # where the dragging thumb rests at offset 0
     slider_x, sl_y0, sl_y1 = sx0 + 26, sy0 + 40, sy0 + SH - 30
 
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     fw = cv2.VideoWriter(a.out, cv2.VideoWriter_fourcc(*'mp4v'), a.fps, (2 * PW, PH))
     frames_gif, gstep = [], max(1, round(a.fps / a.gif_fps))
     trail = []
