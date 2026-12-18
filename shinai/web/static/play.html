@@ -120,6 +120,8 @@
   body.mobile #rdChoice { z-index: 9; }
   /* /play-tutorial: the step card */
   /* the height slider for the left thumb: see-through, over the left edge of the view (prompt 248) */
+  #gBodies button { margin: 0 4px 0 0; padding: 2px 10px; font-size: 12px; }
+  #gBodies button.on { background: #5fe0ff; color: #111; }
   #mElev { display: none; }
   body.mobile #mElev { display: block; position: fixed; left: 6px; bottom: calc(78px + env(safe-area-inset-bottom)); width: 46px;
     height: min(42dvh, 320px); z-index: 9; border-radius: 23px; background: #ffffff12; border: 1px solid #ffffff38;
@@ -162,6 +164,12 @@
       <legend>Play-back gallery</legend>
       <div class="sub">Recorded exchanges (and demos) as keyframe animation. Pick one, then play, scrub or click a tempo
         / event below to jump there.</div>
+      <label>Fencers
+        <span id="gBodies" style="margin-left:6px"><button data-b="person" class="on">Person</button><button data-b="robot">Arm</button></span></label>
+      <div class="sub" style="margin-top:2px">Arm = the RL-SwordNet robot arm holding each sword where the fencer's is (IK), as in the RL training.</div>
+      <label>Recording <button id="gGif" style="margin:0 0 0 6px;padding:2px 10px">&#11015; Download GIF</button>
+        <span id="gGifMsg" style="font-size:12px;margin-left:6px;opacity:.8"></span></label>
+      <div class="sub" style="margin-top:2px">Plays the loaded exchange from the start and records this view (FPV or orbit, person or arm) as a GIF: 480 px, 10 fps, under 4 MB.</div>
       <label>Demos</label>
       <div id="gDemos"></div>
       <label>On the server <button id="gRefresh" style="margin:0 0 0 6px;padding:1px 8px;font-size:12px">refresh</button></label>

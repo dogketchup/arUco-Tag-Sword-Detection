@@ -12,6 +12,14 @@ function setup(API) {
   const ROBOT_LENGTH = 1.3, HEAD_Y = 1.62, HEAD_R = 0.17;   // the opponent's head target (play.js oppColliders)
   const W_DIR = 1.0, LAMBDA = 0.05, QDOT_MAX = 6.0, IK_ITERS = 4;   // W_DIR: the blade direction weighs like 1 m
   const TOP_HAND = API.HANDLE - 0.05 - 0.06;           // the top (lead) hand on the handle, from the sword's origin
+  let MODEL = null;                                    // the exported arm (fetched once, shared by both robots)
+  const getModel = () => MODEL || (MODEL = Promise.all([
+    fetch('/api/play/robot/model.json').then((r) => { if (!r.ok) throw new Error('no robot export'); return r.json(); }),
+    fetch('/api/play/robot/meshes.bin').then((r) => r.arrayBuffer())]));
+
+  // (prompt 401) one robot per fencer: `group` = where the fencer stands, `follow` = its (hidden) sword: the IK goal and
+  // the model of the sword the arm holds (red for the opponent)
+  function makeRobot(group, follow) {
   const R = { loading: null, ready: false, root: null, joints: [], q: null, ee: null, grip: null, axis: null, scale: 1 };
 
   // the MuJoCo frame is z-up; the scene is y-up: the robot's root turns -90 deg about x
@@ -22,8 +30,7 @@ function setup(API) {
   target.visible = false; scene.add(target);
 
   async function load() {
-    const [mj, bin] = await Promise.all([fetch('/api/play/robot/model.json').then((r) => { if (!r.ok) throw new Error('no robot export'); return r.json(); }),
-                                        fetch('/api/play/robot/meshes.bin').then((r) => r.arrayBuffer())]);
+    const [mj, bin] = await getModel();
     R.scale = ROBOT_LENGTH / mj.outstretched_m;
     const base = new T.Group(); base.rotation.x = -Math.PI / 2; base.scale.setScalar(R.scale); root.add(base);
     const content = { 0: base };                       // body id -> the group its children and meshes hang in
@@ -51,7 +58,8 @@ function setup(API) {
     // the shinai: real size (the wrapper undoes the robot's scale), its top-hand point on the grip, blade along the axis
     const wrap = new T.Group(); wrap.position.copy(R.grip); wrap.scale.setScalar(1 / R.scale);
     wrap.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), R.axis);
-    const sw = sword.clone(true); sw.position.set(0, -TOP_HAND, 0); sw.quaternion.identity(); wrap.add(sw); R.ee.add(wrap);
+    const sw = follow.clone(true); sw.visible = true;      // (the fencer's own sword may be hidden by now)
+    sw.position.set(0, -TOP_HAND, 0); sw.quaternion.identity(); wrap.add(sw); R.ee.add(wrap);
     R.sword = sw;
     R.q = new Float64Array(R.joints.length);
     // a reasonable start: the arm half raised (IK refines it on the first frames)
@@ -102,25 +110,41 @@ function setup(API) {
       R.loading = load().catch((e) => { console.warn('robot:', e); R.loading = null; if (API.msg) API.msg('ctlMsg', 'robot: ' + e.message, 'err'); });
     }
   }
-  addEventListener('play-opp-mode', (e) => show(e.detail.mode === 'robot'));
-  show(API.oppMode && API.oppMode() === 'robot');
+  R.show = show;
+  R.step = (dt) => {
+    if (!(root.visible && R.ready)) return;
+    group.updateMatrixWorld(true);
+    root.position.set(group.position.x, R.floor || 0, group.position.z);     // on the floor where the fencer stands
+    target.position.copy(group.localToWorld(new T.Vector3(0, HEAD_Y, 0)));
+    // the fencer's sword (hidden; knocks move it): its top-hand point and blade direction are the IK goal
+    const goal = follow.localToWorld(new T.Vector3(0, TOP_HAND, 0));
+    const dir = new T.Vector3(0, 1, 0).applyQuaternion(follow.getWorldQuaternion(new T.Quaternion())).normalize();
+    ikStep(goal, dir, dt);
+    R.err = gripWorld().distanceTo(goal);
+    R.angErr = Math.acos(Math.min(1, axisWorld().dot(dir))) * 180 / Math.PI;
+  };
+  return R;
+  }
+
+  // the opponent's robot (the sandbox's "Target: robot", prompt 300) and, for playback, the fencer's own (prompt 401)
+  const opp = makeRobot(API.opp, API.oppSword), self = makeRobot(API.avatar, API.sword);
+  addEventListener('play-opp-mode', (e) => opp.show(e.detail.mode === 'robot'));
+  opp.show(API.oppMode && API.oppMode() === 'robot');
+  // (prompt 401) A (blue) as the arm too: its body, sword and hands are hidden, the arm holds the sword where A's is
+  addEventListener('play-self-mode', (e) => {
+    const robot = e.detail.mode === 'robot';
+    S.selfRobot = robot;
+    API.body.visible = !robot; API.sword.visible = !robot;
+    for (const h of Object.values(API.hands)) h.visible = !robot;
+    self.show(robot);
+  });
 
   let tPrev = performance.now() / 1000;
   (function loop() {
     const t = performance.now() / 1000, dt = Math.min(0.05, t - tPrev); tPrev = t;
-    if (root.visible && R.ready) {
-      const opp = API.opp, osw = API.oppSword;
-      opp.updateMatrixWorld(true);
-      root.position.set(opp.position.x, R.floor || 0, opp.position.z);     // on the floor where the opponent stands
-      target.position.copy(opp.localToWorld(new T.Vector3(0, HEAD_Y, 0)));
-      // the opponent's sword (hidden; knocks move it): its top-hand point and blade direction are the IK goal
-      const goal = osw.localToWorld(new T.Vector3(0, TOP_HAND, 0));
-      const dir = new T.Vector3(0, 1, 0).applyQuaternion(osw.getWorldQuaternion(new T.Quaternion())).normalize();
-      ikStep(goal, dir, dt);
-      S.robotErr = gripWorld().distanceTo(goal);
-      S.robotAngErr = Math.acos(Math.min(1, axisWorld().dot(dir))) * 180 / Math.PI;
-    }
+    opp.step(dt); self.step(dt);
+    S.robotErr = opp.err; S.robotAngErr = opp.angErr;
     requestAnimationFrame(loop);
   })();
-  window.__playRobot = R;
+  window.__playRobot = opp; window.__playRobotSelf = self;
 }

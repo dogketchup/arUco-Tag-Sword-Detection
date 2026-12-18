@@ -238,7 +238,8 @@ function setup(API, MODE) {
     const along = up.clone().applyQuaternion(L.q);
     f.hands[0].position.copy(L.hand).addScaledVector(along, API.HANDLE - 0.05 - 0.06);
     f.hands[1].position.copy(L.hand);
-    f.hands.forEach((h) => (h.visible = true));
+    const arm = f.name === 'A' ? !!S.selfRobot : S.oppMode === 'robot';   // (prompt 401) the arm holds it: no hands
+    f.hands.forEach((h) => (h.visible = !arm));
   }
   const startGhost = API.sword.clone(true);
   startGhost.traverse((o) => { if (o.isMesh) o.material = new T.MeshBasicMaterial({ color: 0x5fe0ff, transparent: true, opacity: 0.4, depthWrite: false }); });
@@ -510,6 +511,7 @@ function setup(API, MODE) {
   const X = { state: 'idle', active: 'A', k: 0, t_s: 0, readySince: null, readyLoop0: 0, recStart: 0,
               moved: false, restSince: null, pendingEnd: null, ex: null, playT: 0, playing: false };
   window.__playRecord = { X, F, sample, classifyCut, CUT_PARAMS, get runScripted() { return runScripted; },
+    load: (j) => loadIntoEngine(j),                     // an exchange JSON into playback (analysis/exchange_web_render.py)
     get engine() { return { startTempo, stepTempo, redoTempo, acceptHit, ZORN_A, ZORN_B, collideRaw, collidersOf, guardWorld, F }; } };   // tests + synthetic data
   function newExchange() {
     X.resume = null; if (typeof showResume === 'function') showResume();
@@ -958,6 +960,7 @@ function setup(API, MODE) {
     X.playLast = now;
     const t = Math.min(X.playT, end);
     place(F.A, sample(F.A, t)); place(F.B, sample(F.B, t));
+    X.placedT = X.playT;                                   // (prompt 401) the GIF recorder waits for this
     $('rdSlider').value = t.toFixed(3);
     markTimeline(t);
     const evs = (X.ex ? X.ex.events : []).filter((e) => e.t <= t && e.t > t - 0.05);
@@ -1263,6 +1266,65 @@ function setup(API, MODE) {
     document.querySelector('#side .sub').textContent = 'Recorded exchanges as keyframe animation.';
     $('gRefresh').onclick = renderGallery;
     renderGallery();
+    // (prompt 401) the fencers as people or as the RL-SwordNet arm (play_robot.js; same swords, collisions, events)
+    const setBodies = (m) => {
+      for (const b of document.querySelectorAll('#gBodies button')) b.classList.toggle('on', b.dataset.b === m);
+      let keep = null; try { keep = localStorage.getItem('play.opp'); } catch (e) { /* no storage */ }
+      API.setOppMode(m === 'robot' ? 'robot' : 'opponent');
+      try { if (keep === null) localStorage.removeItem('play.opp'); else localStorage.setItem('play.opp', keep); } catch (e) { /* no storage */ }
+      dispatchEvent(new CustomEvent('play-self-mode', { detail: { mode: m } }));
+    };
+    for (const b of document.querySelectorAll('#gBodies button')) b.onclick = () => setBodies(b.dataset.b);
+    $('gGif').onclick = recordGif;
+  }
+
+  // (prompt 401) Download GIF: play the loaded exchange from 0 and grab the rendered frames (play.js S.onRender, right
+  // after renderer.render, so no preserveDrawingBuffer is needed) every 0.1 s of exchange time; gifenc encodes them in
+  // the page. 480 px wide, 10 fps (real time whatever the playback speed), stopped early at 4 MB.
+  const GIF_W = 480, GIF_DT = 0.1, GIF_MAX = 4 * 1024 * 1024;
+  async function recordGif() {
+    const m = (t) => { $('gGifMsg').textContent = t; };
+    if (!F.A.track.length) { m('load an exchange first'); return; }
+    if (S.onRender) return;
+    let G;
+    try { G = await import('https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js'); } catch (e) { m('GIF encoder failed to load'); return; }
+    const end = exchangeEnd();
+    if (X.state !== 'playback') startPlayback();
+    // stepped, not real time: the engine places the swords at X.playT, the frame is grabbed after the render that shows
+    // it, then the clock moves on by GIF_DT - every frame is in, however slow the device renders
+    X.playing = false; X.playT = 0; X.placedT = null; X.playEvents = new Set();
+    const enc = G.GIFEncoder(), cv = document.createElement('canvas'), ctx = cv.getContext('2d', { willReadFrequently: true });
+    let n = 0, cut = false, settle = 0;
+    $('gGif').disabled = true;
+    const finish = () => {
+      S.onRender = null; $('gGif').disabled = false;
+      if (!n) { m('nothing recorded'); return; }
+      enc.finish();
+      const blob = new Blob([enc.bytes()], { type: 'image/gif' });
+      const a = document.createElement('a'), url = URL.createObjectURL(blob);
+      const bodies = document.querySelector('#gBodies button.on');
+      a.href = url; a.download = `${(X.ex && X.ex.id) || 'exchange'}_${bodies ? bodies.dataset.b : 'person'}_${API.FPV.on ? 'fpv' : 'orbit'}.gif`;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+      m(`saved ${(blob.size / 1048576).toFixed(1)} MB, ${(n * GIF_DT).toFixed(1)} s${cut ? ' (cut at 4 MB)' : ''}`);
+    };
+    S.onRender = (canvas) => {
+      if (X.state !== 'playback') return finish();
+      if (X.placedT !== X.playT) return;                  // this render is not at the step's time yet
+      if (settle++ < 1) return;                           // one more frame: the camera / arm IK catch up with the step
+      settle = 0;
+      cv.width = GIF_W; cv.height = Math.round(canvas.height * GIF_W / canvas.width);
+      ctx.drawImage(canvas, 0, 0, cv.width, cv.height);
+      const px = ctx.getImageData(0, 0, cv.width, cv.height).data;
+      const pal = G.quantize(px, 128), idx = G.applyPalette(px, pal);
+      enc.writeFrame(idx, cv.width, cv.height, { palette: pal, delay: GIF_DT * 1000 });
+      n++; m(`recording ${X.playT.toFixed(1)} / ${end.toFixed(1)} s`);
+      if (enc.bytesView().length > GIF_MAX * 0.97) { cut = true; return finish(); }
+      if (X.playT >= end) return finish();
+      X.playT = Math.min(end, X.playT + GIF_DT);
+    };
+    m('recording ...');
+  }
+  if (MODE === 'gallery' || MODE === 'tutorial') {        // (the record pages' titles below are not for these)
   } else {
     document.title = API.MOBILE ? 'Play Record (mobile)' : 'Play Record Data';
     document.querySelector('#side h1').textContent = API.MOBILE ? 'Play record (mobile)' : 'Play record data';

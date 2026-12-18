@@ -3162,6 +3162,7 @@ function init() {
     // at most ~60 fps (a 120-144 Hz display would otherwise render 2x as often as anything changes)
     if (now - (S.lastRender || 0) >= 1 / 62) {
       const r0 = performance.now(); renderer.render(scene, camera);
+      if (S.onRender) S.onRender(renderer.domElement, now);   // (prompt 401) the gallery's GIF recorder grabs the frame here
       S.renderMs = S.renderMs ? 0.9 * S.renderMs + 0.1 * (performance.now() - r0) : performance.now() - r0;
       S.renderN = (S.renderN || 0) + 1; S.lastRender = now;
     }
