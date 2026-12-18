@@ -156,6 +156,32 @@ function mediaBlock(it) {
   return el;
 }
 
+// Download a video as a GIF (/gif/ on the server: 480 px, 6 fps, first 60 s; made once, then cached).
+function gifButton(src, dur) {
+  const b = document.createElement('button');
+  const label = `⬇ GIF${dur > 60 ? ' (first 60 s)' : ''}`;
+  b.textContent = label;
+  b.title = 'Download this video as an animated GIF';
+  b.onclick = async e => {
+    e.stopPropagation();
+    b.disabled = true; b.textContent = 'making GIF…';
+    try {
+      const r = await fetch('/gif/' + src.split('/').map(encodeURIComponent).join('/'));
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a');
+      a.href = url; a.download = src.split('/').pop().replace(/\.[^.]+$/, '') + '.gif';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      b.textContent = label;
+    } catch (err) {
+      b.textContent = 'GIF failed'; b.title = String(err);
+      setTimeout(() => { b.textContent = label; }, 4000);
+    } finally { b.disabled = false; }
+  };
+  return b;
+}
+
 function card(it) {
   const c = document.createElement('article');
   c.className = 'card';
@@ -195,6 +221,7 @@ function card(it) {
     b.onclick = () => openLightbox('video', it.src, it.title);
     btns.appendChild(b);
   }
+  if (it.type === 'video') btns.appendChild(gifButton(it.src, it.duration_s));
   if (btns.children.length) body.appendChild(btns);
   if (it.type === 'video' && (it.images || []).length) {
     const th = document.createElement('div');

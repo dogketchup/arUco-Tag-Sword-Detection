@@ -272,6 +272,30 @@ class WebApp:
                     if f is None:
                         return self._send(404, {'error': 'not found'})
                     return self._file(f)
+                if path.startswith('/gif/'):                  # a gallery video as a GIF download (gifs.py)
+                    from urllib.parse import unquote
+                    from . import gifs
+                    rel = os.path.normpath(unquote(path[len('/gif/'):])).replace(os.sep, '/')
+                    f = app.gallery.file(rel)
+                    if f is None or not rel.lower().endswith(('.mp4', '.webm', '.mov', '.avi', '.mkv')):
+                        return self._send(404, {'error': 'not a gallery video'})
+                    try:
+                        g = gifs.get_gif(ROOT, rel)
+                    except Exception as e:
+                        return self._send(500, {'error': f'gif failed: {e}'})
+                    with open(g, 'rb') as fh:
+                        data = fh.read()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/gif')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.send_header('Content-Disposition', f'attachment; filename="{gifs.gif_name(rel)}"')
+                    self.send_header('Cache-Control', 'max-age=300')
+                    self.end_headers()
+                    try:
+                        self.wfile.write(data)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
                 if path.startswith('/static/'):
                     name = os.path.normpath(path[len('/static/'):])
                     if name.startswith('..'):
