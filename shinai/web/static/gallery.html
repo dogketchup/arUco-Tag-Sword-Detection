@@ -156,12 +156,12 @@ function mediaBlock(it) {
   return el;
 }
 
-// Download a video as a GIF (/gif/ on the server: 480 px, 6 fps, first 60 s; made once, then cached).
+// Download a video as a GIF (/gif/ on the server: 480 px, 6 fps, under 4 MB from the start of the video; made once, then cached).
 function gifButton(src, dur) {
   const b = document.createElement('button');
-  const label = `⬇ GIF${dur > 60 ? ' (first 60 s)' : ''}`;
+  const label = '⬇ GIF';
   b.textContent = label;
-  b.title = 'Download this video as an animated GIF';
+  b.title = 'Download as an animated GIF (480 px, 6 fps, under 4 MB: long videos are cut to their first seconds)';
   b.onclick = async e => {
     e.stopPropagation();
     b.disabled = true; b.textContent = 'making GIF…';

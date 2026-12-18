@@ -1,6 +1,6 @@
 """GIF downloads for the tracking gallery (/gallery): any video the gallery manifest lists can be fetched as a GIF from
 /gif/<repo-relative video path>. The GIF is made on first request (OpenCV decode + Pillow palette, 480 px wide, 6 fps, 96-colour fast-octree palette,
-at most MAX_S seconds from the start) and cached in data/gallery/gif_cache/, so later downloads are instant.
+at most MAX_S seconds from the start, shortened further so the file stays under MAX_BYTES = 4 MB) and cached in data/gallery/gif_cache/, so later downloads are instant.
 """
 import hashlib
 import os
@@ -10,6 +10,7 @@ import threading
 import cv2
 
 WIDTH, FPS, COLORS, MAX_S = 480, 6, 96, 60.
+MAX_BYTES = 4096 * 1024                      # a GIF over 4 MB is cut shorter (fewer seconds from the start)
 _locks, _locks_guard = {}, threading.Lock()
 
 
@@ -18,7 +19,7 @@ def cache_path(root, rel):
     gets a new GIF)."""
     src = os.path.join(root, rel)
     st = os.stat(src)
-    key = hashlib.sha1(f'{rel}|{st.st_size}|{st.st_mtime_ns}|{WIDTH}|{FPS}|{COLORS}|{MAX_S}'.encode()).hexdigest()[:10]
+    key = hashlib.sha1(f'{rel}|{st.st_size}|{st.st_mtime_ns}|{WIDTH}|{FPS}|{COLORS}|{MAX_S}|{MAX_BYTES}'.encode()).hexdigest()[:10]
     base = os.path.splitext(os.path.basename(rel))[0]
     return os.path.join(root, 'data', 'gallery', 'gif_cache', f'{base}_{key}.gif')
 
@@ -28,8 +29,8 @@ def gif_name(rel):
     return re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.splitext(os.path.basename(rel))[0]) + '.gif'
 
 
-def make_gif(src, out, width=WIDTH, fps=FPS, max_s=MAX_S):
-    """Video -> GIF (first max_s seconds). Written to a temp file and renamed, so a half-written GIF is never served."""
+def make_gif(src, out, width=WIDTH, fps=FPS, max_s=MAX_S, max_bytes=MAX_BYTES):
+    """Video -> GIF (first max_s seconds, cut shorter if over max_bytes). Written to a temp file and renamed, so a half-written GIF is never served."""
     from PIL import Image
     cap = cv2.VideoCapture(src)
     if not cap.isOpened():
@@ -51,8 +52,14 @@ def make_gif(src, out, width=WIDTH, fps=FPS, max_s=MAX_S):
         raise IOError(f'no frames in {src}')
     os.makedirs(os.path.dirname(out), exist_ok=True)
     tmp = out + f'.{os.getpid()}.{threading.get_ident()}.tmp'
-    frames[0].save(tmp, format='GIF', save_all=True, append_images=frames[1:], duration=round(1000 * step / vfps),
-                   loop=0, optimize=False)        # optimize=True is ~10x slower for little gain
+    n = len(frames)
+    while True:
+        frames[0].save(tmp, format='GIF', save_all=True, append_images=frames[1:n], duration=round(1000 * step / vfps),
+                       loop=0, optimize=False)    # optimize=True is ~10x slower for little gain
+        size = os.path.getsize(tmp)
+        if size <= max_bytes or n <= 1:
+            break
+        n = max(1, min(n - 1, int(n * max_bytes * .97 / size)))   # cut to the frames that fit, from the start
     os.replace(tmp, out)
     return out
 
