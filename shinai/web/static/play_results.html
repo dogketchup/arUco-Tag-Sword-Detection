@@ -114,7 +114,8 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
       <li><a href="#s6">Two networks and a league</a><span>Fewer fouls, CPU too slow</span></li>
       <li><a href="#s7">GPU league, judged in A2</a><span>First GPU nets that work in A2</span></li>
       <li><a href="#s8">Longer run on the best pair</a><span>144 clean hits, leads 416 : 74</span></li>
-      <li class="now"><a href="#s9">Reward parries, penalise idling</a><span>Scores by update 180, 7× sooner</span></li>
+      <li><a href="#s9">Reward parries, penalise idling</a><span>Scores by update 180, 7× sooner</span></li>
+      <li class="now"><a href="#s10">All four pairs in one league</a><span>Update 1280 still leads, 167 hits</span></li>
       <li><a href="#bench">Cross benchmark</a><span>A1 beats A2 and A3; A3 = A2</span></li>
     </ol>
     <p class="note">AI overview, written by Claude from the run logs, seed reports and round robins below.</p>
@@ -377,7 +378,43 @@ ol.path li.now { border-color: var(--accent); background: var(--accent-soft); }
         <figcaption><div class="ctop"><span class="name">a3s_4f9800 (shaped) · update 180 · pair vs itself</span><span class="chip good">30 s, 15 : 0</span></div><p>The shaped run's gate best. The left robot attacks from 7.5 s and keeps scoring; the right robot gives 4 fouls and never answers. No stop.</p></figcaption>
       </figure>
     </div>
-    <p class="decide open">The shaping reached the unshaped run's scoring in 7× fewer updates (180 against 1280). Not yet in a round robin or the A1 benchmark; that is the next comparison.</p>
+    <p class="decide">The shaping reached the unshaped run's scoring in 7× fewer updates (180 against 1280) in its own tests, but in round robin v4 (step 10) it loses to the unshaped update 1280 42 : 10 and lands no hit against it: the fast scoring was mostly against itself.</p>
+  </section>
+
+  <section id="s10">
+    <div class="step-h"><div class="step-n">Step 10</div><h2>All four overfit pairs in one league</h2></div>
+    <p class="why"><b>Why:</b> only 4f9800 learned to score. To see whether training the other overfit pairs together in one league helps them generalise too, all four pairs trained for another 6 h on the GPU (18 Dec), each against the league pool, with the A2 gate every 20 updates. 4f9800, n369ut and ueokno resumed where they stopped; nq8ffl started from its imitation seeds.</p>
+    <p class="note">Round robin v4 on the A2 match, finished 19 Dec 03:13 UTC, same format as steps 7–8 (guard + 4 held-out human starts), 17 pairs, 170 matches per pair. The shaped run's best (step 9) is in it for the first time. W-D-L counts only matches that ran to time with no safety stop.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Pair</th><th>Trained on</th><th class="num">Points for · against</th><th class="num">W-D-L</th><th>Stop rate</th><th class="num">Mean played (s)</th><th class="num">Hits · fouls</th></tr></thead>
+      <tbody>
+        <tr class="hl"><td class="name">a3best_4f9800<span class="tag">GPU</span></td><td>A3, gate best (update 1280)</td><td class="num">581 · 112</td><td class="num">35-39-9</td><td><span class="chip good">0.51</span></td><td class="num">21.3</td><td class="num">167 · 80</td></tr>
+        <tr><td class="name">a3best_nq8ffl<span class="tag">GPU</span></td><td>A3 league, gate best (update 180)</td><td class="num">548 · 139</td><td class="num">29-16-8</td><td><span class="chip warn">0.69</span></td><td class="num">19.6</td><td class="num">2 · 128</td></tr>
+        <tr><td class="name">a3_4f9800_9h<span class="tag">GPU</span></td><td>A3, 9 h (update 1965)</td><td class="num">381 · 167</td><td class="num">31-28-19</td><td><span class="chip good">0.54</span></td><td class="num">22.3</td><td class="num">113 · 122</td></tr>
+        <tr class="hl"><td class="name">a3_4f9800_15h<span class="tag">GPU</span></td><td>A3, 15 h (final, update 2650)</td><td class="num">461 · 289</td><td class="num">28-34-13</td><td><span class="chip good">0.56</span></td><td class="num">21.4</td><td class="num">174 · 155</td></tr>
+        <tr><td class="name">nq8ffl</td><td>A2 league, 3 h</td><td class="num">298 · 220</td><td class="num">14-19-15</td><td><span class="chip warn">0.72</span></td><td class="num">18.1</td><td class="num">10 · 213</td></tr>
+        <tr><td class="name">ueokno</td><td>A2 league, 4 h</td><td class="num">152 · 84</td><td class="num">10-15-11</td><td><span class="chip warn">0.79</span></td><td class="num">13.2</td><td class="num">0 · 75</td></tr>
+        <tr><td class="name">a3sbest_4f9800<span class="tag">GPU</span></td><td>A3 shaped, gate best (update 180)</td><td class="num">338 · 280</td><td class="num">32-17-41</td><td><span class="chip good">0.47</span></td><td class="num">22.6</td><td class="num">82 · 170</td></tr>
+        <tr><td class="name">seed_4f9800</td><td>no RL</td><td class="num">196 · 223</td><td class="num">16-36-17</td><td><span class="chip good">0.59</span></td><td class="num">20.0</td><td class="num">1 · 112</td></tr>
+        <tr><td class="name">a3best_n369ut<span class="tag">GPU</span></td><td>A3, gate best (update 1140)</td><td class="num">251 · 289</td><td class="num">10-19-26</td><td><span class="chip warn">0.68</span></td><td class="num">18.9</td><td class="num">4 · 276</td></tr>
+        <tr><td class="name">a3best_ueokno<span class="tag">GPU</span></td><td>A3, gate best (update 820)</td><td class="num">118 · 172</td><td class="num">12-6-15</td><td><span class="chip bad">0.81</span></td><td class="num">15.3</td><td class="num">3 · 155</td></tr>
+        <tr><td class="name">n369ut</td><td>A2 league, 4 h</td><td class="num">233 · 299</td><td class="num">11-15-25</td><td><span class="chip warn">0.70</span></td><td class="num">17.9</td><td class="num">8 · 280</td></tr>
+        <tr><td class="name">a3_ueokno<span class="tag">GPU</span></td><td>A3, 9 h (final, update 1170)</td><td class="num">216 · 362</td><td class="num">24-13-9</td><td><span class="chip warn">0.73</span></td><td class="num">16.8</td><td class="num">37 · 359</td></tr>
+        <tr><td class="name">seed_nq8ffl</td><td>no RL</td><td class="num">132 · 306</td><td class="num">5-16-9</td><td><span class="chip bad">0.82</span></td><td class="num">14.4</td><td class="num">0 · 298</td></tr>
+        <tr><td class="name">a3_n369ut<span class="tag">GPU</span></td><td>A3, 10 h (final, update 1720)</td><td class="num">169 · 376</td><td class="num">14-12-20</td><td><span class="chip warn">0.73</span></td><td class="num">18.2</td><td class="num">2 · 357</td></tr>
+        <tr><td class="name">seed_n369ut</td><td>no RL</td><td class="num">169 · 380</td><td class="num">6-4-14</td><td><span class="chip bad">0.86</span></td><td class="num">13.8</td><td class="num">10 · 349</td></tr>
+        <tr><td class="name">seed_ueokno</td><td>no RL</td><td class="num">201 · 418</td><td class="num">6-1-18</td><td><span class="chip bad">0.85</span></td><td class="num">11.9</td><td class="num">1 · 395</td></tr>
+        <tr><td class="name">a3_nq8ffl<span class="tag">GPU</span></td><td>A3 league, 6 h (final, update 675)</td><td class="num">157 · 485</td><td class="num">0-10-14</td><td><span class="chip bad">0.86</span></td><td class="num">13.0</td><td class="num">0 · 463</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="find">
+      <li><b>Update 1280 is still the best.</b> a3best_4f9800 leads with 581 points to 112 and 167 clean hits, and beats every other 4f9800 snapshot head to head: the final update 2650 17 : 8 (clean hits 8 : 0), update 1965 58 : 13, the shaped update 180 42 : 10 (28 : 0). No later gate check beat it, so 6 more hours did not give a better pick.</li>
+      <li>The final 4f9800 (update 2650, 15 h) lands the most clean hits, 174, but also fouls 155 times, twice as often as update 1280, and concedes 289 points. More training made it more aggressive, not better.</li>
+      <li>The shaped run's best (update 180) does not hold up: 32 wins but 41 losses, and no clean hits at all against either 4f9800 snapshot from the unshaped run (42 : 10 and 61 : 14 against). Its 82 hits come against weaker pairs.</li>
+      <li>The league did not spread scoring to the other pairs. n369ut, ueokno and nq8ffl land 0–37 hits each and foul 75–463 times. a3best_nq8ffl is second on points (548 : 139) with only 2 clean hits: its points are the opponents' fouls, and 9 of its 10 matches against update 1280 end in a safety stop.</li>
+      <li>Training on the league can make a pair worse: the final nq8ffl (update 675) wins none of its 170 matches and fouls 463 times, worse than its own imitation seed.</li>
+    </ul>
+    <p class="decide open">Keep update 1280 as the champion. Training each overfit pair against the league did not teach the other three to hit; next is to train them directly against the 4f9800 snapshots that do score, and to test update 1280 against A1.</p>
   </section>
 
   <section>
